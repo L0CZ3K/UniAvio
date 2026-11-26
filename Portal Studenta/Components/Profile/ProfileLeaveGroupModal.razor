@@ -1,0 +1,71 @@
+@namespace Portal_Studenta.Components.Profile
+@implements IDisposable
+
+<div class="modal-overlay active" @onclick="OnClose">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-sheet-handle"></div>
+        <button class="close-modal" @onclick="OnClose">&times;</button>
+
+        <h2 class="modal-title" style="color: var(--danger-color);">
+            @(CurrentLang == "en-US" ? "⚠️ Leaving Group" : "⚠️ Opuszczanie grupy")
+        </h2>
+        <p style="color: var(--text-main); margin-bottom: 20px; line-height: 1.5;">
+            @(CurrentLang == "en-US" ? "Are you sure you want to leave group" : "Czy na pewno chcesz opuścić grupę") <strong>@GroupCode</strong>?<br/><br/>
+            @(CurrentLang == "en-US"
+                ? "You will lose access to Starosta announcements and schedule updates."
+                : "Stracisz dostęp do powiadomień Starosty oraz aktualizacji planu zajęć.")
+        </p>
+
+        <div class="modal-actions-row">
+            <button class="btn btn-secondary" style="flex: 1;" @onclick="OnClose">
+                @(CurrentLang == "en-US" ? "Cancel" : "Anuluj")
+            </button>
+            <button class="btn @(CanLeaveNow ? "btn-danger" : "")" style="flex: 1; @(!CanLeaveNow ? "background-color: #6c757d; color: white; opacity: 0.6;" : "")" disabled="@(!CanLeaveNow)" @onclick="OnConfirm">
+                @(CanLeaveNow
+                    ? (CurrentLang == "en-US" ? "Leave Group" : "Opuść Grupę")
+                    : $"{LeaveCountdown}s ({(CurrentLang == "en-US" ? "Wait" : "Czekaj")})")
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string GroupCode { get; set; } = "";
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnConfirm { get; set; }
+
+    private int LeaveCountdown = 5;
+    private bool CanLeaveNow = false;
+    private System.Timers.Timer? _leaveTimer;
+
+    protected override void OnInitialized()
+    {
+        _leaveTimer = new System.Timers.Timer(1000);
+        _leaveTimer.Elapsed += async (s, e) =>
+        {
+            try
+            {
+                LeaveCountdown--;
+                if (LeaveCountdown <= 0)
+                {
+                    CanLeaveNow = true;
+                    _leaveTimer?.Stop();
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ProfileLeaveGroupModal] LeaveTimer error: {ex.Message}");
+            }
+        };
+        _leaveTimer.Start();
+    }
+
+    public void Dispose()
+    {
+        _leaveTimer?.Stop();
+        _leaveTimer?.Dispose();
+        _leaveTimer = null;
+    }
+}

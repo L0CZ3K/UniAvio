@@ -1,0 +1,94 @@
+.profile-container {
+    max-width: 680px;
+    margin: 0 auto;
+    color: var(--text-main);
+}
+
+.profile-hero {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 26px;
+    padding: 4px 6px;
+}
+
+.profile-avatar {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--primary-color), #60a5fa);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    color: white;
+    font-size: 2.2rem;
+    font-weight: 700;
+    box-shadow: 0 4px 14px var(--primary-glow);
+    flex-shrink: 0;
+}
+
+.profile-hero-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.profile-name {
+    margin: 0;
+    font-size: 1.55rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text-main);
+}
+
+.profile-badges-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.profile-pill {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--input-bg);
+    border: 1px solid var(--border-color);
+    color: var(--text-muted);
+}
+
+.profile-pill.pill-uni {
+    background: rgba(10, 132, 255, 0.14);
+    color: var(--primary-color);
+    border-color: rgba(10, 132, 255, 0.25);
+}
+
+.inset-label {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.inset-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.inset-subtext {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
+.uni-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 8px;
+    background: rgba(10, 132, 255, 0.12);
+    border: 1px solid rgba(10, 132, 255, 0.25);
+    color: var(--primary-color);
+    font-weight: 600;
+    font-size: 0.88rem;
+}

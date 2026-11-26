@@ -204,5 +204,79 @@ namespace PortalStudenta.Tests
             Assert.Contains("IsClosed", pollVoteWrite);
             Assert.Contains("root.child('groups')", pollVoteWrite);
         }
+
+        [Fact]
+        public void DatabaseRulesJson_EnforcesAuthUidIsolationAndRoleBasedGroupAccess()
+        {
+            string path = System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "../../../../database.rules.json");
+            if (!System.IO.File.Exists(path))
+            {
+                path = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "../../../database.rules.json");
+            }
+            if (!System.IO.File.Exists(path))
+            {
+                path = "database.rules.json";
+            }
+
+            Assert.True(System.IO.File.Exists(path));
+            string content = System.IO.File.ReadAllText(path);
+            using var doc = System.Text.Json.JsonDocument.Parse(content);
+            var rules = doc.RootElement.GetProperty("rules");
+
+            // 1. Prywatne dane studenta chronione przez auth.uid == $albumNumber
+            var userNode = rules.GetProperty("users").GetProperty("$albumNumber");
+            Assert.Equal("auth != null && auth.uid == $albumNumber", userNode.GetProperty(".read").GetString());
+            Assert.Equal("auth != null && auth.uid == $albumNumber", userNode.GetProperty(".write").GetString());
+            Assert.True(userNode.TryGetProperty("membership", out _));
+            Assert.True(userNode.TryGetProperty("personal_events", out _));
+            Assert.True(userNode.TryGetProperty("modifications", out _));
+            Assert.True(userNode.TryGetProperty("attendances", out _));
+            Assert.True(userNode.TryGetProperty("notes", out _));
+            Assert.True(userNode.TryGetProperty("note_attachments", out _));
+            Assert.True(userNode.TryGetProperty("deleted_notes", out _));
+            Assert.True(userNode.TryGetProperty("notes_meta", out _));
+            Assert.True(userNode.TryGetProperty("camera_sessions", out _));
+
+            // 2. Grupy: indeksowanie OwnerId, brak publicznego zapisu, uprawnienia po mapach ról
+            var groupsNode = rules.GetProperty("groups");
+            Assert.Equal("auth != null", groupsNode.GetProperty(".read").GetString());
+            Assert.Equal("OwnerId", groupsNode.GetProperty(".indexOn")[0].GetString());
+
+            var groupCodeNode = groupsNode.GetProperty("$groupCode");
+            Assert.Equal("auth != null", groupCodeNode.GetProperty(".read").GetString());
+            Assert.NotEqual(System.Text.Json.JsonValueKind.True, groupCodeNode.GetProperty(".write").ValueKind);
+            Assert.NotEqual(System.Text.Json.JsonValueKind.True, groupCodeNode.GetProperty("RedirectTo").GetProperty(".write").ValueKind);
+
+            foreach (var subNodeName in new[] { "events/$eventId", "announcements/$announcementId", "modifications/$lessonKey", "shared_notes/$noteId", "deleted_notes/$noteId" })
+            {
+                var parts = subNodeName.Split('/');
+                var childNode = groupCodeNode.GetProperty(parts[0]).GetProperty(parts[1]);
+                var writeExpr = childNode.GetProperty(".write").GetString();
+                Assert.NotNull(writeExpr);
+                Assert.Contains("auth != null", writeExpr);
+                Assert.Contains("OwnerId", writeExpr);
+                Assert.Contains("StarostaMap", writeExpr);
+                Assert.Contains("AdminMap", writeExpr);
+            }
+
+            // 3. Ankiety: brak ogólnego .write na Votes, głosowanie tylko dla własnego auth.uid przy otwartej ankiecie
+            var votesNode = groupCodeNode.GetProperty("polls").GetProperty("$pollId").GetProperty("Votes");
+            Assert.False(votesNode.TryGetProperty(".write", out _));
+            var voterWrite = votesNode.GetProperty("$albumNumber").GetProperty(".write").GetString();
+            Assert.NotNull(voterWrite);
+            Assert.Contains("auth.uid == $albumNumber", voterWrite);
+            Assert.Contains("IsClosed", voterWrite);
+
+            // 4. deleted_accounts chronione per użytkownik
+            var deletedNode = rules.GetProperty("deleted_accounts").GetProperty("$albumNumber");
+            Assert.Equal("auth != null && auth.uid == $albumNumber", deletedNode.GetProperty(".read").GetString());
+            Assert.Equal("auth != null && auth.uid == $albumNumber", deletedNode.GetProperty(".write").GetString());
+
+            // 5. system_announcements oraz app_config tylko do odczytu
+            Assert.True(rules.GetProperty("system_announcements").GetProperty(".read").GetBoolean());
+            Assert.False(rules.GetProperty("system_announcements").GetProperty(".write").GetBoolean());
+            Assert.True(rules.GetProperty("app_config").GetProperty(".read").GetBoolean());
+            Assert.False(rules.GetProperty("app_config").GetProperty(".write").GetBoolean());
+        }
     }
 }

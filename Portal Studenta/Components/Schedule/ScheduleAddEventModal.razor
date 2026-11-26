@@ -1,0 +1,190 @@
+@namespace Portal_Studenta.Components.Schedule
+
+<div class="modal-overlay active" @onclick="OnClose">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-sheet-handle"></div>
+        <button class="close-modal" @onclick="OnClose">&times;</button>
+
+        <h2 class="modal-title" style="color: var(--primary-color);">
+            📅 @(CurrentLang == "en-US" ? "New Event" : "Nowe Wydarzenie")
+        </h2>
+
+        <div class="form-group">
+            <label>@(CurrentLang == "en-US" ? "Title" : "Tytuł")</label>
+            <input type="text" class="form-control" placeholder='@(CurrentLang == "en-US" ? "e.g. Club meeting" : "np. Spotkanie koła")' @bind="newEvTitle">
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px;">
+            <div>
+                <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "Start (Date & Time):" : "Początek (Data i godzina):")</label>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="date" class="form-control" style="flex: 1.2; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 10px; border-radius: 10px; color-scheme: dark;" @bind="newEvStartDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+                    <div style="display: flex; gap: 4px; align-items: center; flex: 1; min-width: 0;">
+                        <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@newEvStartHour" @onchange="OnNewEvStartHourChanged">
+                            @for (int h = 0; h < 24; h++)
+                            {
+                                <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                            }
+                        </select>
+                        <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                        <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@newEvStartMinute" @onchange="OnNewEvStartMinuteChanged">
+                            @for (int m = 0; m <= 59; m++)
+                            {
+                                <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <div>
+                <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "End (Date & Time):" : "Koniec (Data i godzina):")</label>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="date" class="form-control" style="flex: 1.2; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 10px; border-radius: 10px; color-scheme: dark;" @bind="newEvEndDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+                    <div style="display: flex; gap: 4px; align-items: center; flex: 1; min-width: 0;">
+                        <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@newEvEndHour" @onchange="OnNewEvEndHourChanged">
+                            @for (int h = 0; h < 24; h++)
+                            {
+                                <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                            }
+                        </select>
+                        <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                        <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@newEvEndMinute" @onchange="OnNewEvEndMinuteChanged">
+                            @for (int m = 0; m <= 59; m++)
+                            {
+                                <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label>@(CurrentLang == "en-US" ? "Place / Room" : "Miejsce / Sala")</label>
+            <input type="text" class="form-control" placeholder='@(CurrentLang == "en-US" ? "e.g. MS Teams" : "np. MS TEAMS")' @bind="newEvPlace">
+        </div>
+        <div class="form-group">
+            <label>@(CurrentLang == "en-US" ? "Description (optional)" : "Opis (opcjonalnie)")</label>
+            <textarea class="form-control" rows="2" placeholder='@(CurrentLang == "en-US" ? "Additional info..." : "Dodatkowe informacje...")' @bind="newEvDesc"></textarea>
+        </div>
+
+        <div style="margin-top: 15px; display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <input type="checkbox" style="accent-color: var(--danger-color); width: 18px; height: 18px;" @bind="newEvImportant">
+                <label style="color: var(--danger-color); font-weight: bold; margin: 0;">
+                    🚨 @(CurrentLang == "en-US" ? "Mark as high priority" : "Oznacz jako bardzo ważne")
+                </label>
+            </div>
+
+            @if (HasManagementPrivileges)
+            {
+                <div style="background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px;">
+                    <label style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 8px;">
+                        @(CurrentLang == "en-US" ? "Audience / Visibility:" : "Zasięg wydarzenia:")
+                    </label>
+                    <div style="display: flex; gap: 8px;">
+                        <button type="button" class="btn @(!newEvGlobal ? "btn-primary" : "btn-secondary")" style="flex: 1; font-size: 0.83rem; font-weight: 600; padding: 8px 10px; border-radius: 8px;" @onclick="() => newEvGlobal = false">
+                            👤 @(CurrentLang == "en-US" ? "Personal (Only Me)" : "Prywatne (Tylko ja)")
+                        </button>
+                        <button type="button" class="btn" style="flex: 1; font-size: 0.83rem; font-weight: 600; padding: 8px 10px; border-radius: 8px; @(newEvGlobal ? "background-color: var(--color-starosta); color: white;" : "background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main);")" @onclick="() => newEvGlobal = true">
+                            👥 @(IsStarosta ? (CurrentLang == "en-US" ? "Starosta (Cohort)" : "Starosta (Dla grupy)") : (CurrentLang == "en-US" ? "Admin (Cohort)" : "Admin (Dla grupy)"))
+                        </button>
+                    </div>
+                    <div style="color: var(--text-muted); font-size: 0.8rem; margin-top: 8px; line-height: 1.4;">
+                        @(newEvGlobal
+                            ? (CurrentLang == "en-US" ? "🌐 Published to the cloud and visible to all students in your group." : "🌐 Opublikowane w chmurze i widoczne dla wszystkich studentów w Twojej grupie.")
+                            : (CurrentLang == "en-US" ? "🔒 Saved locally and synced securely across your own devices." : "🔒 Zapisane prywatnie i synchronizowane między Twoimi urządzeniami."))
+                    </div>
+                </div>
+            }
+            else
+            {
+                <div style="background: rgba(10, 132, 255, 0.08); border-left: 3px solid var(--primary-color); padding: 10px 12px; border-radius: 8px; font-size: 0.83rem; color: var(--text-secondary); line-height: 1.4;">
+                    👤 <strong>@(CurrentLang == "en-US" ? "Personal Event:" : "Wydarzenie osobiste:")</strong> @(CurrentLang == "en-US" ? "This event is saved locally and synced across your devices." : "To wydarzenie jest zapisane w Twoim kalendarzu i synchronizowane między Twoimi urządzeniami.")
+                </div>
+            }
+        </div>
+
+        <div class="modal-actions-row" style="margin-top: 20px;">
+            <button class="btn" style="width: 100%; font-weight: 600; background-color: var(--primary-color); color: white;" @onclick="HandleSaveAsync" disabled="@IsBusy">
+                @if (IsBusy)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                    <span>@(CurrentLang == "en-US" ? "Saving..." : "Zapisywanie...")</span>
+                }
+                else
+                {
+                    <span>@(CurrentLang == "en-US" ? "Save event" : "Zapisz wydarzenie")</span>
+                }
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public bool HasManagementPrivileges { get; set; }
+    [Parameter] public bool IsStarosta { get; set; }
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<ScheduleAddEventRequest> OnSave { get; set; }
+
+    private string newEvTitle = "";
+    private string newEvDesc = "";
+    private DateOnly newEvStartDate = DateOnly.FromDateTime(DateTime.Today);
+    private DateOnly newEvEndDate = DateOnly.FromDateTime(DateTime.Today);
+    private int newEvStartHour = 10;
+    private int newEvStartMinute = 0;
+    private int newEvEndHour = 11;
+    private int newEvEndMinute = 30;
+    private string newEvPlace = "";
+    private bool newEvGlobal = false;
+    private bool newEvImportant = false;
+
+    protected override void OnInitialized()
+    {
+        var now = DateTime.Now;
+        newEvStartDate = DateOnly.FromDateTime(now);
+        newEvEndDate = DateOnly.FromDateTime(now);
+        newEvStartHour = now.Hour;
+        newEvStartMinute = (now.Minute / 5) * 5;
+        var endDt = now.AddHours(1);
+        newEvEndHour = endDt.Hour;
+        newEvEndMinute = (endDt.Minute / 5) * 5;
+    }
+
+    private void OnNewEvStartHourChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int h)) newEvStartHour = h;
+    }
+
+    private void OnNewEvStartMinuteChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int m)) newEvStartMinute = m;
+    }
+
+    private void OnNewEvEndHourChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int h)) newEvEndHour = h;
+    }
+
+    private void OnNewEvEndMinuteChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int m)) newEvEndMinute = m;
+    }
+
+    private async Task HandleSaveAsync()
+    {
+        var start = newEvStartDate.ToDateTime(new TimeOnly(newEvStartHour, newEvStartMinute));
+        var end = newEvEndDate.ToDateTime(new TimeOnly(newEvEndHour, newEvEndMinute));
+        await OnSave.InvokeAsync(new ScheduleAddEventRequest(
+            newEvTitle,
+            newEvDesc,
+            start,
+            end,
+            newEvPlace,
+            newEvGlobal,
+            newEvImportant));
+    }
+}

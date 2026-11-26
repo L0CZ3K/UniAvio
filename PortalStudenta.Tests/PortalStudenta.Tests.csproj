@@ -36,6 +36,10 @@
     <Compile Include="..\Portal Studenta\Services\UniversityHealthLogic.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\ProfileLogic.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\NotificationMessageLogic.cs" LinkBase="Services" />
+    <Compile Include="..\Portal Studenta\Services\UsosSecrets.cs" LinkBase="Services" />
+    <Compile Include="..\Portal Studenta\Services\FirebaseAuthService.cs" LinkBase="Services" />
+    <Compile Include="..\Portal Studenta\Services\UsosAuthService.Http.cs" LinkBase="Services" />
+    <Compile Include="..\Portal Studenta\Services\BackgroundSyncScheduler.cs" LinkBase="Services" />
   </ItemGroup>
 
 </Project>

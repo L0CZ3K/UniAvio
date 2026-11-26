@@ -532,6 +532,177 @@ namespace PortalStudenta.Tests
             Assert.Contains(mockSync.DeletedNotes, id => id == noteId);
         }
 
+        [Fact]
+        public async Task SyncWithCloudAsync_DoesNotOverwriteCloudNoteUpdatedAtWithLocalTime()
+        {
+            using var service = new NoteService();
+            var updatedNoteId = Guid.NewGuid();
+            var newCloudNoteId = Guid.NewGuid();
+            var groupNoteId = Guid.NewGuid();
+
+            try
+            {
+                var olderLocalTime = new DateTime(2026, 5, 10, 10, 0, 0, DateTimeKind.Utc);
+                var expectedUserCloudTime = new DateTime(2026, 5, 10, 12, 30, 0, DateTimeKind.Utc);
+                var expectedNewCloudTime = new DateTime(2026, 5, 10, 12, 32, 0, DateTimeKind.Utc);
+                var expectedGroupCloudTime = new DateTime(2026, 5, 10, 12, 35, 0, DateTimeKind.Utc);
+
+                service.AddNote(new Note
+                {
+                    Id = updatedNoteId,
+                    Title = "Starsza lokalna",
+                    Content = "Stara treść",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = olderLocalTime
+                });
+
+                var mockSync = new MockFirebaseNoteSync();
+                mockSync.UserNotes.Add(new Note
+                {
+                    Id = updatedNoteId,
+                    Title = "Nowsza z chmury",
+                    Content = "Treść z chmury",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = expectedUserCloudTime
+                });
+                mockSync.UserNotes.Add(new Note
+                {
+                    Id = newCloudNoteId,
+                    Title = "Nowa z drugiego urządzenia",
+                    Content = "Treść z telefonu",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = expectedNewCloudTime
+                });
+                mockSync.GroupNotes.Add(new Note
+                {
+                    Id = groupNoteId,
+                    Title = "Nowa z grupy",
+                    Content = "Wspólna treść",
+                    SharingMode = NoteSharingMode.SharedWithAll,
+                    UpdatedAt = expectedGroupCloudTime
+                });
+
+                await service.SyncWithCloudAsync(mockSync, "12345", "GR_1", forceFullSync: true);
+
+                var all = service.GetAllNotes();
+                var mergedUpdated = all.First(n => n.Id == updatedNoteId);
+                var mergedNewUser = all.First(n => n.Id == newCloudNoteId);
+                var mergedGroup = all.First(n => n.Id == groupNoteId);
+
+                Assert.Equal(expectedUserCloudTime, mergedUpdated.UpdatedAt);
+                Assert.Equal(expectedNewCloudTime, mergedNewUser.UpdatedAt);
+                Assert.Equal(expectedGroupCloudTime, mergedGroup.UpdatedAt);
+
+                // Druga synchronizacja nie może ponownie wysyłać świeżo pobranych notatek użytkownika z powrotem do chmury
+                mockSync.SyncedNotes.Clear();
+                await service.SyncWithCloudAsync(mockSync, "12345", "GR_1", forceFullSync: true);
+
+                Assert.DoesNotContain(mockSync.SyncedNotes, n => n.Id == updatedNoteId);
+                Assert.DoesNotContain(mockSync.SyncedNotes, n => n.Id == newCloudNoteId);
+            }
+            finally
+            {
+                await service.DeleteNoteAsync(updatedNoteId);
+                await service.DeleteNoteAsync(newCloudNoteId);
+                await service.DeleteNoteAsync(groupNoteId);
+            }
+        }
+
+        [Fact]
+        public async Task SyncWithCloudAsync_ComparesLocalAndUtcTimestampsCorrectly_DoesNotRevertNewerLocalEdit()
+        {
+            using var service = new NoteService();
+            var utcLocalVsLocalCloudId = Guid.NewGuid();
+            var localNewerVsUtcCloudId = Guid.NewGuid();
+            var groupLocalNewerId = Guid.NewGuid();
+
+            try
+            {
+                var baseUtc = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+                var olderLocalKind = baseUtc.AddMinutes(-5).ToLocalTime();
+                var newerLocalKind = baseUtc.ToLocalTime();
+                var olderUtcKind = baseUtc.AddMinutes(-5);
+
+                service.AddNote(new Note
+                {
+                    Id = utcLocalVsLocalCloudId,
+                    Title = "Świeży tytuł lokalny (UTC)",
+                    Content = "Świeża treść lokalna (UTC)",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = baseUtc
+                });
+
+                service.AddNote(new Note
+                {
+                    Id = localNewerVsUtcCloudId,
+                    Title = "Świeży tytuł lokalny (Local)",
+                    Content = "Świeża treść lokalna (Local)",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = newerLocalKind
+                });
+
+                service.AddNote(new Note
+                {
+                    Id = groupLocalNewerId,
+                    Title = "Świeża notatka grupowa (UTC)",
+                    Content = "Nie cofaj grupy",
+                    SharingMode = NoteSharingMode.SharedWithAll,
+                    UpdatedAt = baseUtc
+                });
+
+                var mockSync = new MockFirebaseNoteSync();
+                mockSync.UserNotes.Add(new Note
+                {
+                    Id = utcLocalVsLocalCloudId,
+                    Title = "Stary tytuł z chmury",
+                    Content = "Stara treść z chmury",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = olderLocalKind
+                });
+                mockSync.UserNotes.Add(new Note
+                {
+                    Id = localNewerVsUtcCloudId,
+                    Title = "Stary tytuł z chmury UTC",
+                    Content = "Stara treść z chmury UTC",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = olderUtcKind
+                });
+                mockSync.GroupNotes.Add(new Note
+                {
+                    Id = groupLocalNewerId,
+                    Title = "Stara wersja grupowa",
+                    Content = "Stara treść grupowa",
+                    SharingMode = NoteSharingMode.SharedWithAll,
+                    UpdatedAt = olderLocalKind
+                });
+
+                await service.SyncWithCloudAsync(mockSync, "12345", "GR_1", forceFullSync: true);
+
+                var all = service.GetAllNotes();
+                var firstNote = all.First(n => n.Id == utcLocalVsLocalCloudId);
+                var secondNote = all.First(n => n.Id == localNewerVsUtcCloudId);
+                var groupNote = all.First(n => n.Id == groupLocalNewerId);
+
+                Assert.Equal("Świeży tytuł lokalny (UTC)", firstNote.Title);
+                Assert.Equal("Świeża treść lokalna (UTC)", firstNote.Content);
+
+                Assert.Equal("Świeży tytuł lokalny (Local)", secondNote.Title);
+                Assert.Equal("Świeża treść lokalna (Local)", secondNote.Content);
+
+                Assert.Equal("Świeża notatka grupowa (UTC)", groupNote.Title);
+                Assert.Equal("Nie cofaj grupy", groupNote.Content);
+
+                Assert.Contains(mockSync.SyncedNotes, n => n.Id == utcLocalVsLocalCloudId && n.Title == "Świeży tytuł lokalny (UTC)");
+                Assert.Contains(mockSync.SyncedNotes, n => n.Id == localNewerVsUtcCloudId && n.Title == "Świeży tytuł lokalny (Local)");
+            }
+            finally
+            {
+                await service.DeleteNoteAsync(utcLocalVsLocalCloudId);
+                await service.DeleteNoteAsync(localNewerVsUtcCloudId);
+                await service.DeleteNoteAsync(groupLocalNewerId);
+            }
+        }
+
         private class MockFirebaseNoteSync : IFirebaseNoteSync
         {
             public List<Note> UserNotes { get; } = new();

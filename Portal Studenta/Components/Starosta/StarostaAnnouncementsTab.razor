@@ -1,0 +1,152 @@
+@namespace Portal_Studenta.Components.Starosta
+@using Portal_Studenta.Services
+@inject AnnouncementService AnnouncementService
+@inject AppState AppState
+
+<div class="starosta-card" style="--card-accent: var(--primary-color);">
+    <div class="starosta-card-header">
+        <h2 class="starosta-card-title" style="color: var(--primary-color);">
+            <span>📣</span> @(CurrentLang == "en-US" ? "Publish Urgent Cohort Notice" : "Opublikuj pilny komunikat")
+        </h2>
+        <p class="starosta-card-desc">
+            @(CurrentLang == "en-US" ? "Post an announcement to the group feed. Students will see it instantly on their dashboard." : "Wiadomość trafi bezpośrednio na tablicę ogłoszeń i pulpit główny wszystkich studentów w Twojej grupie.")
+        </p>
+    </div>
+
+    <div class="form-group">
+        <label class="form-label">@(CurrentLang == "en-US" ? "Headline" : "Nagłówek wiadomości")</label>
+        <input type="text" @bind="annTitle" placeholder='@(CurrentLang == "en-US" ? "e.g. Dean office hours updated" : "np. Zmiana godzin dziekańskich, zapisy na przedmioty")' />
+    </div>
+
+    <div class="form-group">
+        <label class="form-label">@(CurrentLang == "en-US" ? "Preview summary" : "Krótka Treść (1 linijka)")</label>
+        <input type="text" @bind="annShort" placeholder='@(CurrentLang == "en-US" ? "Important notice from Dean..." : "Ważne info od Dziekanatu...")' />
+    </div>
+
+    <div class="form-group">
+        <label class="form-label">@(CurrentLang == "en-US" ? "Full announcement body" : "Pełna treść komunikatu")</label>
+        <textarea rows="4" @bind="annDesc" placeholder='@(CurrentLang == "en-US" ? "Detailed explanation..." : "Wpisz treść komunikatu...")'></textarea>
+    </div>
+
+    <div class="form-row-2">
+        <div>
+            <label class="form-label">@(CurrentLang == "en-US" ? "Expires On (Date)" : "Wygasa automatycznie (data)")</label>
+            <input type="date" @bind="annExpireDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+        </div>
+        <div>
+            <label class="form-label">@(CurrentLang == "en-US" ? "Expires On (Time)" : "Wygasa automatycznie (godzina)")</label>
+            <div style="display: flex; gap: 6px; align-items: center; width: 100%;">
+                <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 8px; text-align: center;" value="@annExpireHour" @onchange="OnAnnExpireHourChanged">
+                    @for (int h = 0; h <= 23; h++)
+                    {
+                        <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                    }
+                </select>
+                <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 8px; text-align: center;" value="@annExpireMinute" @onchange="OnAnnExpireMinuteChanged">
+                    @for (int m = 0; m <= 55; m += 5)
+                    {
+                        <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                    }
+                    <option value="59">59</option>
+                </select>
+            </div>
+        </div>
+    </div>
+
+    <div class="priority-card" style="margin-bottom: 18px;" @onclick="() => annPriority = !annPriority">
+        <input type="checkbox" @bind="annPriority" @onclick:stopPropagation="true" />
+        <div>
+            <div style="color: var(--danger-color); font-weight: 700; font-size: 0.92rem;">
+                ⚡ @(CurrentLang == "en-US" ? "High Priority / Sticky Notice" : "Push / Pilny priorytet")
+            </div>
+            <div style="color: var(--text-muted); font-size: 0.8rem; margin-top: 2px;">
+                @(CurrentLang == "en-US" ? "Pinned to the very top of the notices feed." : "Komunikat zostanie wyróżniony i przypięty na samej górze tablicy ogłoszeń.")
+            </div>
+        </div>
+    </div>
+
+    <button class="btn-action" style="background-color: var(--primary-color); color: white;" @onclick="AddAnnouncement" disabled="@isSubmittingAction">
+        @if (isSubmittingAction)
+        {
+            <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+            <span>@(CurrentLang == "en-US" ? "Publishing..." : "Publikowanie...")</span>
+        }
+        else
+        {
+            <span>📣 @(CurrentLang == "en-US" ? "Publish Announcement" : "Opublikuj komunikat dla grupy")</span>
+        }
+    </button>
+</div>
+
+@code {
+    [CascadingParameter] public MainLayout? Layout { get; set; }
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+
+    private string annTitle = "";
+    private string annShort = "";
+    private string annDesc = "";
+    private DateOnly annExpireDate = DateOnly.FromDateTime(DateTime.Today.AddDays(7));
+    private TimeOnly annExpireTime = new(23, 59);
+    private bool annPriority = false;
+    private int annExpireHour = 23;
+    private int annExpireMinute = 59;
+    private bool isSubmittingAction = false;
+
+    private void OnAnnExpireHourChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int h))
+        {
+            annExpireHour = h;
+            annExpireTime = new TimeOnly(annExpireHour, annExpireMinute);
+        }
+    }
+
+    private void OnAnnExpireMinuteChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int m))
+        {
+            annExpireMinute = m;
+            annExpireTime = new TimeOnly(annExpireHour, annExpireMinute);
+        }
+    }
+
+    private async Task AddAnnouncement()
+    {
+        if (!AppState.HasManagementPrivileges || isSubmittingAction) return;
+        if (string.IsNullOrWhiteSpace(annTitle))
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Please enter announcement title!" : "Podaj tytuł ogłoszenia!", MainLayout.ToastType.Error);
+            return;
+        }
+
+        var expire = annExpireDate.ToDateTime(new TimeOnly(annExpireHour, annExpireMinute));
+
+        isSubmittingAction = true;
+        try
+        {
+            await AnnouncementService.AddAnnouncementAsync(new Portal_Studenta.Services.AnnouncementItem
+            {
+                Title = annTitle.Trim(),
+                ShortContent = annShort.Trim(),
+                Content = annDesc.Trim(),
+                Author = AppState.IsStarosta ? "Starosta" : "Admin",
+                IsPriority = annPriority,
+                ExpireDate = expire,
+                IsSystem = false
+            });
+            HapticHelper.TriggerSuccess();
+
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Published successfully!" : "Dodano pomyślnie!", MainLayout.ToastType.Success);
+            annTitle = "";
+            annShort = "";
+            annDesc = "";
+            annPriority = false;
+        }
+        finally
+        {
+            isSubmittingAction = false;
+            StateHasChanged();
+        }
+    }
+}

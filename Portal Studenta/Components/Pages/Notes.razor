@@ -6,8 +6,9 @@
 @inject ScheduleService ScheduleService
 @inject FirebaseService FirebaseService
 @inject AppState AppState
+@inject BackgroundSyncService BackgroundSyncService
 @inject IJSRuntime JS
-@implements IDisposable
+@implements IAsyncDisposable
 
 <div class="notes-container @($"mobile-depth-{mobileDepth}")">
     <!-- ==================================================================== -->
@@ -166,7 +167,7 @@
             }
             @foreach (var note in FilteredNotes)
             {
-                <div class="note-card @(activeNote?.Id == note.Id ? "active" : "")" @onclick="() => SelectNote(note)">
+                <div @key="note.Id" class="note-card @(activeNote?.Id == note.Id ? "active" : "")" @onclick="() => SelectNote(note)">
                     <div class="note-card-title-row">
                         <h4 class="note-card-title">
                             @(string.IsNullOrWhiteSpace(note.Title) ? (CurrentLang == "en-US" ? "New Note" : "Nowa notatka") : note.Title)
@@ -334,16 +335,16 @@
                         <div class="toolbar-separator"></div>
 
                         <!-- Załączniki i aparat -->
-                        <button type="button" class="toolbar-tool-btn" onmousedown="window.notesEditor.saveSelection();" @onclick="CaptureWhiteboardPhotoAsync" title="Zrób zdjęcie tablicy aparatem">
+                        <button type="button" class="toolbar-tool-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="CaptureWhiteboardPhotoAsync" title="Zrób zdjęcie tablicy aparatem">
                             📷
                         </button>
-                        <button type="button" class="toolbar-tool-btn" onmousedown="window.notesEditor.saveSelection();" @onclick="PickWhiteboardPhotoAsync" title="Dodaj zdjęcie z galerii">
+                        <button type="button" class="toolbar-tool-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="PickWhiteboardPhotoAsync" title="Dodaj zdjęcie z galerii">
                             🖼️
                         </button>
-                        <button type="button" class="toolbar-tool-btn" onmousedown="window.notesEditor.saveSelection();" @onclick="PickDocumentAsync" title="Załącz dokument PDF">
+                        <button type="button" class="toolbar-tool-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="PickDocumentAsync" title="Załącz dokument PDF">
                             📎
                         </button>
-                        <button type="button" class="toolbar-tool-btn desktop-only-btn" onmousedown="window.notesEditor.saveSelection();" @onclick="StartRemoteCameraSessionAsync" title="Aparat zdalny: Zrób zdjęcie telefonem (Skrót: Cmd+Shift+C)">
+                        <button type="button" class="toolbar-tool-btn desktop-only-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="StartRemoteCameraSessionAsync" title="Aparat zdalny: Zrób zdjęcie telefonem (Skrót: Cmd+Shift+C)">
                             📱 Z telefonu
                         </button>
                     </div>
@@ -372,12 +373,12 @@
                     </div>
                 }
 
-                <input type="text" class="note-title-input" placeholder='@(CurrentLang == "en-US" ? "Note Title" : "Tytuł notatki")'
+                <input @key="activeNote.Id" type="text" class="note-title-input" placeholder='@(CurrentLang == "en-US" ? "Note Title" : "Tytuł notatki")'
                        readonly="@(!canEditActive)"
                        @bind="activeNote.Title" @bind:event="oninput" @bind:after="OnNoteTitleChanged" />
 
                 <div class="note-meta-breadcrumbs">
-                    <span>📅 @activeNote.UpdatedAt.ToString("dd.MM.yyyy HH:mm")</span>
+                    <span>📅 @FormatNoteTimestamp(activeNote.UpdatedAt)</span>
                     <span class="breadcrumb-tag">👤 @activeNote.Author</span>
                     @if (!string.IsNullOrWhiteSpace(activeNote.Subject))
                     {
@@ -550,6 +551,40 @@
         </div>
     }
 
+    <!-- MODAL APARATU NA KOMPUTERZE (WEBCAM) -->
+    @if (showDesktopCameraModal)
+    {
+        <div class="remote-cam-overlay" @onclick="CloseDesktopCameraModal">
+            <div class="remote-cam-dialog" @onclick:stopPropagation="true" style="max-width: 580px;">
+                <div class="remote-cam-header">
+                    <h4 style="margin: 0; font-size: 1.15rem; font-weight: 700;">📷 @(CurrentLang == "en-US" ? "Take Photo (Webcam)" : "Zrób zdjęcie (Kamera komputera)")</h4>
+                    <button class="lightbox-close-btn" @onclick="CloseDesktopCameraModal">✕</button>
+                </div>
+                <div style="margin-top: 14px; display: flex; flex-direction: column; align-items: center; gap: 12px;">
+                    <video id="notes-webcam-video" autoplay playsinline muted style="width: 100%; max-height: 380px; border-radius: 12px; background: #000; object-fit: cover;"></video>
+                    @if (isWebcamInitializing)
+                    {
+                        <div style="font-size: 0.88rem; color: var(--text-muted);">⏳ @(CurrentLang == "en-US" ? "Starting camera..." : "Uruchamianie kamery...")</div>
+                    }
+                    @if (webcamError)
+                    {
+                        <div style="font-size: 0.84rem; color: var(--danger-color); text-align: center;">
+                            ⚠️ @(CurrentLang == "en-US" ? "Camera not accessible or permission denied." : "Brak dostępu do kamery komputera lub odmowa uprawnień.")
+                        </div>
+                    }
+                    <div style="display: flex; gap: 10px; width: 100%; justify-content: flex-end; margin-top: 6px;">
+                        <button type="button" class="btn btn-outline-secondary" @onclick="PickWhiteboardPhotoFromDesktopDialogAsync" style="border-radius: 9px; font-weight: 600; font-size: 0.88rem;">
+                            📁 @(CurrentLang == "en-US" ? "Choose file" : "Wybierz plik z dysku")
+                        </button>
+                        <button type="button" class="btn btn-primary" @onclick="CaptureDesktopWebcamPhotoAsync" disabled="@(isWebcamInitializing || webcamError)" style="border-radius: 9px; font-weight: 700; font-size: 0.88rem; padding: 8px 18px;">
+                            📸 @(CurrentLang == "en-US" ? "Take Photo" : "Zrób zdjęcie")
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+
     <!-- MODAL WYSYŁANIA ZDJĘCIA Z TELEFONU DO KOMPUTERA (STAŁA SESJA BEZ KODU) -->
     @if (showPhoneTransmitModal)
     {
@@ -658,10 +693,10 @@
                     }
 
                     <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 14px;">
-                        <button type="button" 
-                                class="btn @(isTargetPcListening ? "btn-primary" : "btn-secondary")" 
-                                @onclick="TransmitPhotoFromCurrentDeviceAsync" 
-                                disabled="@(isTransmittingPhoto || !isTargetPcOnline || !isTargetPcListening || isCheckingPcStatus)" 
+                        <button type="button"
+                                class="btn @(isTargetPcListening ? "btn-primary" : "btn-secondary")"
+                                @onclick="TransmitPhotoFromCurrentDeviceAsync"
+                                disabled="@(isTransmittingPhoto || !isTargetPcOnline || !isTargetPcListening || isCheckingPcStatus)"
                                 style="padding: 10px; font-weight: 700; font-size: 0.95rem; border-radius: 10px; @(!isTargetPcListening && isTargetPcOnline ? "background: rgba(234, 179, 8, 0.2); color: #ca8a04; border: 1px solid rgba(234, 179, 8, 0.45); cursor: not-allowed;" : "")">
                             @if (isTransmittingPhoto)
                             {
@@ -680,10 +715,10 @@
                                 <span>📸 Zrób i wyślij zdjęcie na PC</span>
                             }
                         </button>
-                        <button type="button" 
-                                class="btn btn-outline-secondary" 
-                                @onclick="PickAndTransmitFromGalleryAsync" 
-                                disabled="@(isTransmittingPhoto || !isTargetPcOnline || !isTargetPcListening || isCheckingPcStatus)" 
+                        <button type="button"
+                                class="btn btn-outline-secondary"
+                                @onclick="PickAndTransmitFromGalleryAsync"
+                                disabled="@(isTransmittingPhoto || !isTargetPcOnline || !isTargetPcListening || isCheckingPcStatus)"
                                 style="border-radius: 10px; font-size: 0.88rem; @(!isTargetPcListening && isTargetPcOnline ? "opacity: 0.5; cursor: not-allowed;" : "")">
                             🖼️ Wybierz z galerii telefonu
                         </button>
@@ -706,6 +741,7 @@
     private DotNetObjectReference<Notes>? dotNetHelper;
     private bool isJsInitialized = false;
     private Guid? lastLoadedNoteId = null;
+    private volatile bool _isDisposed = false;
 
     private readonly ConcurrentDictionary<string, string> _thumbnailCache = new();
     private CancellationTokenSource? _titleDebounceCts;
@@ -716,7 +752,12 @@
     private bool isCameraWaiting = false;
     private bool isSyncingNotes = false;
     private System.Timers.Timer? cameraPollTimer;
-    private System.Timers.Timer? cloudSyncTimer;
+    private int _isCheckingPcHeartbeat = 0;
+    private int _isCheckingRemoteCamera = 0;
+
+    private bool showDesktopCameraModal = false;
+    private bool isWebcamInitializing = false;
+    private bool webcamError = false;
 
     private bool showPhoneTransmitModal = false;
     private string transmitStatusMessage = "";
@@ -804,11 +845,37 @@
         AppState.OnChange += OnAppStateChanged;
         NoteService.OnNotesChanged += OnNotesServiceChanged;
         ScheduleService.OnScheduleLoaded += OnScheduleServiceLoaded;
+        BackgroundSyncService.OnNotesSyncRequested += HandleBackgroundNotesSyncAsync;
+        BackgroundSyncService.Start();
 
         dotNetHelper = DotNetObjectReference.Create(this);
 
         RefreshHierarchy();
         SelectInitialFolder();
+    }
+
+    private async Task HandleBackgroundNotesSyncAsync(CancellationToken ct)
+    {
+        if (_isDisposed || !BackgroundSyncService.IsOnline()) return;
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var alb = GetCurrentStudentAlbum();
+            var grp = AppState.GroupCode;
+            if (!string.IsNullOrWhiteSpace(alb) || !string.IsNullOrWhiteSpace(grp))
+            {
+                await NoteService.SyncWithCloudAsync(FirebaseService, alb, grp);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Notes] Background cloud sync error: {ex.Message}");
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -824,6 +891,8 @@
             {
                 try
                 {
+                    if (!BackgroundSyncService.IsOnline()) return;
+
                     var alb = GetCurrentStudentAlbum();
                     var grp = AppState.GroupCode;
                     await NoteService.SyncWithCloudAsync(FirebaseService, alb, grp, forceFullSync: true);
@@ -838,52 +907,48 @@
                     Console.WriteLine($"[Notes] Initial cloud sync error: {ex.Message}");
                 }
             });
-
-            cloudSyncTimer = new System.Timers.Timer(5000);
-            cloudSyncTimer.AutoReset = true;
-            cloudSyncTimer.Elapsed += (s, e) =>
-            {
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var alb = GetCurrentStudentAlbum();
-                        var grp = AppState.GroupCode;
-                        if (!string.IsNullOrWhiteSpace(alb) || !string.IsNullOrWhiteSpace(grp))
-                        {
-                            await NoteService.SyncWithCloudAsync(FirebaseService, alb, grp);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[Notes] Background cloud sync error: {ex.Message}");
-                    }
-                });
-            };
-            cloudSyncTimer.Start();
         }
 
-        if (activeNote != null)
+        if (activeNote == null)
         {
-            try
+            isJsInitialized = false;
+            lastLoadedNoteId = null;
+            return;
+        }
+
+        try
+        {
+            if (!isJsInitialized)
             {
-                if (!isJsInitialized)
+                var initNoteId = activeNote.Id.ToString();
+                await JS.InvokeVoidAsync("notesEditor.init", editorElementRef, dotNetHelper, initNoteId);
+                if (activeNote == null || _isDisposed)
                 {
-                    await JS.InvokeVoidAsync("notesEditor.init", editorElementRef, dotNetHelper, activeNote.Id.ToString());
-                    isJsInitialized = true;
-                    lastLoadedNoteId = activeNote.Id;
-                    await UpdateEditorContentAsync();
+                    isJsInitialized = false;
+                    lastLoadedNoteId = null;
+                    return;
                 }
-                else if (lastLoadedNoteId != activeNote.Id)
-                {
-                    lastLoadedNoteId = activeNote.Id;
-                    await UpdateEditorContentAsync();
-                }
+                isJsInitialized = true;
+                lastLoadedNoteId = null;
             }
-            catch (Exception ex)
+
+            if (lastLoadedNoteId != activeNote.Id)
             {
-                Console.WriteLine($"[Notes] JS Init/SetContent error: {ex.Message}");
+                var targetNote = activeNote;
+                lastLoadedNoteId = targetNote.Id;
+                var displayHtml = await PrepareContentForEditorAsync(targetNote);
+
+                if (_isDisposed || activeNote?.Id != targetNote.Id || !isJsInitialized)
+                {
+                    return;
+                }
+
+                await JS.InvokeVoidAsync("notesEditor.setContent", editorElementRef, displayHtml, targetNote.Id.ToString());
             }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Notes] JS Init/SetContent error: {ex.Message}");
         }
     }
 
@@ -936,15 +1001,21 @@
         return null;
     }
 
-    private void SelectFolder(NoteFolderNode folder)
+    private async Task SelectFolder(NoteFolderNode folder)
     {
+        await FlushPendingChangesAsync();
         selectedFolder = folder;
         mobileDepth = 1;
 
-        if (activeNote != null && !FilteredNotes.Any(n => n.Id == activeNote.Id))
+        if (activeNote == null || !FilteredNotes.Any(n => n.Id == activeNote.Id))
         {
             activeNote = FilteredNotes.FirstOrDefault();
-            _ = UpdateEditorContentAsync();
+            lastLoadedNoteId = null;
+            if (activeNote != null)
+            {
+                _ = LoadThumbnailsForActiveNoteAsync();
+                _ = BroadcastCameraStateAsync();
+            }
         }
     }
 
@@ -953,44 +1024,82 @@
         node.IsExpanded = !node.IsExpanded;
     }
 
-    private void SelectNote(Note note)
+    private async Task SelectNote(Note note)
     {
         if (activeNote?.Id != note.Id)
         {
-            if (_titleDebounceCts != null)
-            {
-                _titleDebounceCts.Cancel();
-                _titleDebounceCts.Dispose();
-                _titleDebounceCts = null;
-                if (activeNote != null && CanModifyNote(activeNote) && !activeNote.IsDeleted)
-                {
-                    _ = NoteService.SaveNoteAsync(activeNote);
-                }
-            }
-
+            await FlushPendingChangesAsync();
             activeNote = note;
             lastLoadedNoteId = null;
-            _ = UpdateEditorContentAsync();
             _ = LoadThumbnailsForActiveNoteAsync();
             _ = BroadcastCameraStateAsync();
         }
         mobileDepth = 2;
     }
 
-    private async Task UpdateEditorContentAsync()
+    private bool CancelTitleDebounce()
     {
-        if (activeNote != null && isJsInitialized)
+        var oldCts = Interlocked.Exchange(ref _titleDebounceCts, null);
+        if (oldCts == null) return false;
+
+        try
+        {
+            oldCts.Cancel();
+        }
+        catch (ObjectDisposedException) { }
+
+        try
+        {
+            oldCts.Dispose();
+        }
+        catch (ObjectDisposedException) { }
+
+        return true;
+    }
+
+    private async Task FlushPendingChangesAsync()
+    {
+        bool hadPendingTitle = CancelTitleDebounce();
+        var noteToFlush = activeNote;
+        if (noteToFlush == null || !CanModifyNote(noteToFlush) || noteToFlush.IsDeleted)
+        {
+            return;
+        }
+
+        bool hasChanges = hadPendingTitle;
+
+        if (isJsInitialized)
         {
             try
             {
-                lastLoadedNoteId = activeNote.Id;
-                var displayHtml = await PrepareContentForEditorAsync(activeNote);
-                await JS.InvokeVoidAsync("notesEditor.setContent", editorElementRef, displayHtml, activeNote.Id.ToString());
+                var latestHtml = await JS.InvokeAsync<string?>("notesEditor.consumeContent", noteToFlush.Id.ToString());
+                if (latestHtml != null)
+                {
+                    var cleanLatest = NoteService.StripHeavyDataUris(latestHtml);
+                    var cleanCurrent = NoteService.StripHeavyDataUris(noteToFlush.Content);
+                    if (!string.Equals(cleanLatest, cleanCurrent, StringComparison.Ordinal))
+                    {
+                        noteToFlush.Content = cleanLatest;
+                        hasChanges = true;
+                    }
+                }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Notes] UpdateEditorContentAsync error: {ex.Message}");
+                Console.WriteLine($"[Notes] FlushPendingChangesAsync JS consumeContent error: {ex.Message}");
             }
+        }
+
+        if (hasChanges)
+        {
+            var freshNote = NoteService.GetAllNotes().FirstOrDefault(n => n.Id == noteToFlush.Id);
+            if (freshNote?.Attachments != null && freshNote.Attachments.Count > noteToFlush.Attachments.Count)
+            {
+                noteToFlush.Attachments = freshNote.Attachments;
+            }
+
+            await NoteService.SaveNoteAsync(noteToFlush);
+            SyncNoteIfCloudEnabled(noteToFlush);
         }
     }
 
@@ -1104,18 +1213,21 @@
         return html;
     }
 
-    private void GoBackToFolders()
+    private async Task GoBackToFolders()
     {
+        await FlushPendingChangesAsync();
         mobileDepth = 0;
     }
 
-    private void GoBackToNotesList()
+    private async Task GoBackToNotesList()
     {
+        await FlushPendingChangesAsync();
         mobileDepth = 1;
     }
 
-    private void CreateUncategorizedNote()
+    private async Task CreateUncategorizedNote()
     {
+        await FlushPendingChangesAsync();
         var newNote = new Note
         {
             Title = CurrentLang == "en-US" ? "Quick Note" : "Nowa notatka",
@@ -1132,13 +1244,14 @@
         NoteService.AddNote(newNote);
         SyncNoteIfCloudEnabled(newNote);
         activeNote = newNote;
+        lastLoadedNoteId = null;
         mobileDepth = 2;
-        _ = UpdateEditorContentAsync();
         _ = BroadcastCameraStateAsync();
     }
 
-    private void CreateNewNoteInSelectedFolder()
+    private async Task CreateNewNoteInSelectedFolder()
     {
+        await FlushPendingChangesAsync();
         var newNote = new Note
         {
             Title = CurrentLang == "en-US" ? "New Note" : "Nowa notatka",
@@ -1162,8 +1275,8 @@
         NoteService.AddNote(newNote);
         SyncNoteIfCloudEnabled(newNote);
         activeNote = newNote;
+        lastLoadedNoteId = null;
         mobileDepth = 2;
-        _ = UpdateEditorContentAsync();
         _ = BroadcastCameraStateAsync();
     }
 
@@ -1252,12 +1365,17 @@
 
     private void OnNoteTitleChanged()
     {
-        if (activeNote == null || !CanModifyNote(activeNote) || activeNote.IsDeleted) return;
+        var targetNote = activeNote;
+        if (targetNote == null || !CanModifyNote(targetNote) || targetNote.IsDeleted) return;
 
-        _titleDebounceCts?.Cancel();
-        _titleDebounceCts?.Dispose();
-        _titleDebounceCts = new CancellationTokenSource();
-        var token = _titleDebounceCts.Token;
+        var newCts = new CancellationTokenSource();
+        var oldCts = Interlocked.Exchange(ref _titleDebounceCts, newCts);
+        if (oldCts != null)
+        {
+            try { oldCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { oldCts.Dispose(); } catch (ObjectDisposedException) { }
+        }
+        var token = newCts.Token;
 
         _ = Task.Run(async () =>
         {
@@ -1266,17 +1384,24 @@
                 await Task.Delay(300, token);
                 if (token.IsCancellationRequested) return;
 
-                if (activeNote != null)
+                if (!ReferenceEquals(Interlocked.CompareExchange(ref _titleDebounceCts, null, newCts), newCts))
                 {
-                    await NoteService.SaveNoteAsync(activeNote);
-                    SyncNoteIfCloudEnabled(activeNote);
-                    _ = BroadcastCameraStateAsync();
+                    return;
                 }
+
+                await NoteService.SaveNoteAsync(targetNote);
+                SyncNoteIfCloudEnabled(targetNote);
+                _ = BroadcastCameraStateAsync();
             }
             catch (TaskCanceledException) { }
+            catch (ObjectDisposedException) { }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Notes] OnNoteTitleChanged error: {ex.Message}");
+            }
+            finally
+            {
+                try { newCts.Dispose(); } catch (ObjectDisposedException) { }
             }
         });
     }
@@ -1378,7 +1503,7 @@
                 if (mode == NoteSharingMode.LocalOnly)
                 {
                     if (!string.IsNullOrWhiteSpace(album))
-                        await FirebaseService.DeleteNoteFromCloudAsync(album, noteSnap.Id);
+                        await FirebaseService.UnsyncNoteFromCloudAsync(album, noteSnap.Id);
                     if (!string.IsNullOrWhiteSpace(group))
                         await FirebaseService.UnshareNoteFromGroupLobbyAsync(group, noteSnap.Id);
                 }
@@ -1465,6 +1590,7 @@
         }
         if (!CanModifyNote(activeNote)) return;
 
+        CancelTitleDebounce();
         var noteToTrash = activeNote;
         await NoteService.MoveToTrashAsync(noteToTrash.Id);
 
@@ -1487,13 +1613,13 @@
 
         RefreshHierarchy();
         activeNote = FilteredNotes.FirstOrDefault();
+        lastLoadedNoteId = null;
         if (activeNote == null)
         {
             mobileDepth = 1;
         }
         else
         {
-            _ = UpdateEditorContentAsync();
             _ = LoadThumbnailsForActiveNoteAsync();
         }
         StateHasChanged();
@@ -1507,13 +1633,13 @@
         SyncNoteIfCloudEnabled(restoredNote);
         RefreshHierarchy();
         activeNote = FilteredNotes.FirstOrDefault();
+        lastLoadedNoteId = null;
         if (activeNote == null)
         {
             mobileDepth = 1;
         }
         else
         {
-            _ = UpdateEditorContentAsync();
             _ = LoadThumbnailsForActiveNoteAsync();
         }
         StateHasChanged();
@@ -1522,8 +1648,10 @@
     private async Task PermanentDeleteActiveNoteAsync()
     {
         if (activeNote == null) return;
+        CancelTitleDebounce();
         var noteToDelete = activeNote;
         activeNote = null;
+        lastLoadedNoteId = null;
         await NoteService.DeleteNoteAsync(noteToDelete.Id);
 
         var alb = GetCurrentStudentAlbum();
@@ -1545,13 +1673,13 @@
 
         RefreshHierarchy();
         activeNote = FilteredNotes.FirstOrDefault();
+        lastLoadedNoteId = null;
         if (activeNote == null)
         {
             mobileDepth = 1;
         }
         else
         {
-            _ = UpdateEditorContentAsync();
             _ = LoadThumbnailsForActiveNoteAsync();
         }
         StateHasChanged();
@@ -1559,6 +1687,7 @@
 
     private async Task EmptyTrashFolderAsync()
     {
+        CancelTitleDebounce();
         var deletedNotes = await NoteService.EmptyTrashAsync();
         var alb = GetCurrentStudentAlbum();
         var grp = AppState.GroupCode;
@@ -1578,6 +1707,7 @@
         });
 
         activeNote = null;
+        lastLoadedNoteId = null;
         RefreshHierarchy();
         StateHasChanged();
     }
@@ -1712,70 +1842,84 @@
         if (activeNote == null || !CanModifyNote(activeNote) || activeNote.IsDeleted) return;
         try
         {
-            FileResult? photo = null;
-
-            // On macOS (MacCatalyst) or Desktop idiom:
-            // MediaPicker.CapturePhotoAsync is NOT supported by macOS UI, causing freezes or inability to cancel.
-            // Always use native FilePicker on MacCatalyst/Desktop.
-            if (DeviceInfo.Current.Platform == DevicePlatform.MacCatalyst || DeviceInfo.Current.Idiom == DeviceIdiom.Desktop)
+            // Na komputerze (Mac Catalyst, Desktop, Windows) uruchamiamy bezpośredni podgląd kamery / kamery internetowej (Webcam)
+            if (DeviceInfo.Current.Platform == DevicePlatform.MacCatalyst || DeviceInfo.Current.Idiom == DeviceIdiom.Desktop || DeviceInfo.Current.Platform == DevicePlatform.WinUI)
             {
-                photo = await FilePicker.Default.PickAsync(new PickOptions
+                showDesktopCameraModal = true;
+                isWebcamInitializing = true;
+                webcamError = false;
+                StateHasChanged();
+
+                _ = Task.Run(async () =>
                 {
-                    PickerTitle = CurrentLang == "en-US" ? "Select whiteboard photo" : "Wybierz zdjęcie tablicy",
-                    FileTypes = FilePickerFileType.Images
+                    await Task.Delay(200);
+                    try
+                    {
+                        bool ok = await JS.InvokeAsync<bool>("window.notesEditor.startWebcamPreview", "notes-webcam-video");
+                        await InvokeAsync(() =>
+                        {
+                            isWebcamInitializing = false;
+                            webcamError = !ok;
+                            StateHasChanged();
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[Notes] Webcam init error: {ex.Message}");
+                        await InvokeAsync(() =>
+                        {
+                            isWebcamInitializing = false;
+                            webcamError = true;
+                            StateHasChanged();
+                        });
+                    }
                 });
+                return;
             }
-            else
+
+            // Mobile platforms (iOS / Android) — muszą być wywołane na MainThread dla UIKit
+            FileResult? photo = await MainThread.InvokeOnMainThreadAsync(async () =>
             {
-                // Mobile platforms (iOS / Android) — muszą być wywołane na MainThread dla UIKit
-                photo = await MainThread.InvokeOnMainThreadAsync(async () =>
+                var status = await Permissions.CheckStatusAsync<Permissions.Camera>();
+                if (status != PermissionStatus.Granted)
                 {
-                    var status = await Permissions.CheckStatusAsync<Permissions.Camera>();
-                    if (status != PermissionStatus.Granted)
+                    status = await Permissions.RequestAsync<Permissions.Camera>();
+                }
+
+                if (status == PermissionStatus.Granted && MediaPicker.Default.IsCaptureSupported)
+                {
+                    return await MediaPicker.Default.CapturePhotoAsync();
+                }
+
+                if (status != PermissionStatus.Granted)
+                {
+                    bool openSettings = false;
+                    if (Application.Current?.Windows.FirstOrDefault()?.Page != null)
                     {
-                        status = await Permissions.RequestAsync<Permissions.Camera>();
+                        openSettings = await Application.Current.Windows[0].Page!.DisplayAlertAsync(
+                            CurrentLang == "en-US" ? "Camera Access Required" : "Dostęp do aparatu",
+                            CurrentLang == "en-US"
+                                ? "UniAvio needs camera access to take whiteboard photos. Please enable Camera in iOS Settings -> UniAvio."
+                                : "UniAvio potrzebuje dostępu do aparatu, aby robić zdjęcia tablicy. Włącz aparat w Ustawienia -> UniAvio -> Aparat.",
+                            CurrentLang == "en-US" ? "Open Settings" : "Otwórz Ustawienia",
+                            CurrentLang == "en-US" ? "Use Gallery" : "Użyj galerii"
+                        );
                     }
 
-                    if (status == PermissionStatus.Granted && MediaPicker.Default.IsCaptureSupported)
+                    if (openSettings)
                     {
-                        return await MediaPicker.Default.CapturePhotoAsync();
-                    }
-
-                    if (status != PermissionStatus.Granted)
-                    {
-                        bool openSettings = false;
-                        if (Application.Current?.Windows.FirstOrDefault()?.Page != null)
-                        {
-                            openSettings = await Application.Current.Windows[0].Page!.DisplayAlertAsync(
-                                CurrentLang == "en-US" ? "Camera Access Required" : "Dostęp do aparatu",
-                                CurrentLang == "en-US"
-                                    ? "UniAvio needs camera access to take whiteboard photos. Please enable Camera in iOS Settings -> UniAvio."
-                                    : "UniAvio potrzebuje dostępu do aparatu, aby robić zdjęcia tablicy. Włącz aparat w Ustawienia -> UniAvio -> Aparat.",
-                                CurrentLang == "en-US" ? "Open Settings" : "Otwórz Ustawienia",
-                                CurrentLang == "en-US" ? "Use Gallery" : "Użyj galerii"
-                            );
-                        }
-
-                        if (openSettings)
-                        {
-                            AppInfo.Current.ShowSettingsUI();
-                            return null;
-                        }
-
-                        return await PickSinglePhotoAsync();
+                        AppInfo.Current.ShowSettingsUI();
+                        return null;
                     }
 
                     return await PickSinglePhotoAsync();
-                });
-            }
+                }
+
+                return await PickSinglePhotoAsync();
+            });
 
             if (photo != null)
             {
-                string? dataUri = null;
-                string? attachmentId = null;
-                var fileName = photo.FileName;
-                var contentType = photo.ContentType;
-
                 byte[] photoBytes;
                 using (var rawStream = await MainThread.InvokeOnMainThreadAsync(async () => await photo.OpenReadAsync()))
                 using (var ms = new MemoryStream())
@@ -1783,45 +1927,117 @@
                     await rawStream.CopyToAsync(ms);
                     photoBytes = ms.ToArray();
                 }
-
-                await Task.Run(async () =>
-                {
-                    using var stream = new MemoryStream(photoBytes);
-                    var savedAtt = await NoteService.AddAttachmentAsync(activeNote.Id, stream, fileName, contentType);
-                    if (savedAtt != null && !string.IsNullOrEmpty(savedAtt.LocalPath))
-                    {
-                        attachmentId = savedAtt.Id;
-                        dataUri = await NoteService.GetAttachmentDataUriAsync(savedAtt.LocalPath, savedAtt.ContentType);
-                        lock (activeNote)
-                        {
-                            var attList = activeNote.Attachments;
-                            if (!attList.Any(a => a.Id == savedAtt.Id))
-                            {
-                                attList.Add(savedAtt);
-                                activeNote.Attachments = attList;
-                            }
-                        }
-                    }
-                });
-
-                if (!string.IsNullOrEmpty(dataUri) && !string.IsNullOrEmpty(attachmentId))
-                {
-                    await JS.InvokeVoidAsync("notesEditor.insertInlineImage", attachmentId, dataUri, fileName);
-                }
-                SyncNoteIfCloudEnabled(activeNote);
-                await LoadThumbnailsForActiveNoteAsync();
-                await InvokeAsync(StateHasChanged);
+                await InsertPhotoBytesIntoActiveNoteAsync(photoBytes, photo.FileName, photo.ContentType);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or TaskCanceledException)
         {
-            // Użytkownik anulował wybór zdjęcia (np. na Macu w Finderze) — czyste wyjście
             Console.WriteLine("[Notes] Photo picking cancelled by user.");
         }
         catch (Exception ex)
         {
             Console.WriteLine($"[Notes] CaptureWhiteboardPhoto error: {ex.Message}");
         }
+    }
+
+    private async Task CaptureDesktopWebcamPhotoAsync()
+    {
+        if (activeNote == null) return;
+        try
+        {
+            var dataUri = await JS.InvokeAsync<string>("window.notesEditor.captureWebcamFrame", "notes-webcam-video");
+            showDesktopCameraModal = false;
+            StateHasChanged();
+
+            if (!string.IsNullOrEmpty(dataUri))
+            {
+                var base64Part = dataUri;
+                var commaIdx = dataUri.IndexOf(',');
+                if (commaIdx >= 0) base64Part = dataUri.Substring(commaIdx + 1);
+
+                byte[] photoBytes = Convert.FromBase64String(base64Part);
+                var fileName = $"zdjecie_kam_{DateTime.Now:yyyyMMdd_HHmmss}.jpg";
+                await InsertPhotoBytesIntoActiveNoteAsync(photoBytes, fileName, "image/jpeg");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Notes] CaptureDesktopWebcamPhoto error: {ex.Message}");
+            showDesktopCameraModal = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task PickWhiteboardPhotoFromDesktopDialogAsync()
+    {
+        CloseDesktopCameraModal();
+        try
+        {
+            var photo = await FilePicker.Default.PickAsync(new PickOptions
+            {
+                PickerTitle = CurrentLang == "en-US" ? "Select whiteboard photo" : "Wybierz zdjęcie tablicy",
+                FileTypes = FilePickerFileType.Images
+            });
+            if (photo != null)
+            {
+                byte[] bytes;
+                using (var s = await photo.OpenReadAsync())
+                using (var ms = new MemoryStream())
+                {
+                    await s.CopyToAsync(ms);
+                    bytes = ms.ToArray();
+                }
+                await InsertPhotoBytesIntoActiveNoteAsync(bytes, photo.FileName, photo.ContentType);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Notes] Desktop photo filepicker error: {ex.Message}");
+        }
+    }
+
+    private void CloseDesktopCameraModal()
+    {
+        showDesktopCameraModal = false;
+        isWebcamInitializing = false;
+        webcamError = false;
+        _ = JS.InvokeVoidAsync("window.notesEditor.stopWebcamPreview", "notes-webcam-video");
+        StateHasChanged();
+    }
+
+    private async Task InsertPhotoBytesIntoActiveNoteAsync(byte[] photoBytes, string fileName, string contentType)
+    {
+        if (activeNote == null || photoBytes.Length == 0) return;
+        string? dataUri = null;
+        string? attachmentId = null;
+
+        await Task.Run(async () =>
+        {
+            using var stream = new MemoryStream(photoBytes);
+            var savedAtt = await NoteService.AddAttachmentAsync(activeNote.Id, stream, fileName, contentType);
+            if (savedAtt != null && !string.IsNullOrEmpty(savedAtt.LocalPath))
+            {
+                attachmentId = savedAtt.Id;
+                dataUri = await NoteService.GetAttachmentDataUriAsync(savedAtt.LocalPath, savedAtt.ContentType);
+                lock (activeNote)
+                {
+                    var attList = activeNote.Attachments;
+                    if (!attList.Any(a => a.Id == savedAtt.Id))
+                    {
+                        attList.Add(savedAtt);
+                        activeNote.Attachments = attList;
+                    }
+                }
+            }
+        });
+
+        if (!string.IsNullOrEmpty(dataUri) && !string.IsNullOrEmpty(attachmentId))
+        {
+            await JS.InvokeVoidAsync("notesEditor.insertInlineImage", attachmentId, dataUri, fileName);
+        }
+        SyncNoteIfCloudEnabled(activeNote);
+        await LoadThumbnailsForActiveNoteAsync();
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task PickWhiteboardPhotoAsync()
@@ -1848,11 +2064,6 @@
 
             if (photo != null)
             {
-                string? dataUri = null;
-                string? attachmentId = null;
-                var fileName = photo.FileName;
-                var contentType = photo.ContentType;
-
                 byte[] photoBytes;
                 using (var rawStream = await MainThread.InvokeOnMainThreadAsync(async () => await photo.OpenReadAsync()))
                 using (var ms = new MemoryStream())
@@ -1860,34 +2071,7 @@
                     await rawStream.CopyToAsync(ms);
                     photoBytes = ms.ToArray();
                 }
-
-                await Task.Run(async () =>
-                {
-                    using var stream = new MemoryStream(photoBytes);
-                    var savedAtt = await NoteService.AddAttachmentAsync(activeNote.Id, stream, fileName, contentType);
-                    if (savedAtt != null && !string.IsNullOrEmpty(savedAtt.LocalPath))
-                    {
-                        attachmentId = savedAtt.Id;
-                        dataUri = await NoteService.GetAttachmentDataUriAsync(savedAtt.LocalPath, savedAtt.ContentType);
-                        lock (activeNote)
-                        {
-                            var attList = activeNote.Attachments;
-                            if (!attList.Any(a => a.Id == savedAtt.Id))
-                            {
-                                attList.Add(savedAtt);
-                                activeNote.Attachments = attList;
-                            }
-                        }
-                    }
-                });
-
-                if (!string.IsNullOrEmpty(dataUri) && !string.IsNullOrEmpty(attachmentId))
-                {
-                    await JS.InvokeVoidAsync("notesEditor.insertInlineImage", attachmentId, dataUri, fileName);
-                }
-                SyncNoteIfCloudEnabled(activeNote);
-                await LoadThumbnailsForActiveNoteAsync();
-                await InvokeAsync(StateHasChanged);
+                await InsertPhotoBytesIntoActiveNoteAsync(photoBytes, photo.FileName, photo.ContentType);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or TaskCanceledException)
@@ -2224,12 +2408,18 @@
                 pcHeartbeatTimer = new System.Timers.Timer(8000);
                 pcHeartbeatTimer.Elapsed += async (s, e) =>
                 {
+                    if (_isDisposed || !BackgroundSyncService.IsOnline()) return;
+                    if (Interlocked.CompareExchange(ref _isCheckingPcHeartbeat, 1, 0) != 0) return;
                     try
                     {
                         var alb = GetCurrentStudentAlbum();
                         await FirebaseService.UpdatePermanentRemoteCameraHeartbeatAsync(alb);
                     }
                     catch {}
+                    finally
+                    {
+                        Interlocked.Exchange(ref _isCheckingPcHeartbeat, 0);
+                    }
                 };
                 pcHeartbeatTimer.AutoReset = true;
                 pcHeartbeatTimer.Start();
@@ -2360,7 +2550,19 @@
         cameraPollTimer?.Stop();
         cameraPollTimer?.Dispose();
         cameraPollTimer = new System.Timers.Timer(2000);
-        cameraPollTimer.Elapsed += async (s, e) => await CheckRemoteCameraUploadAsync(album, FirebaseService.PermanentCameraSessionId);
+        cameraPollTimer.Elapsed += async (s, e) =>
+        {
+            if (_isDisposed || !BackgroundSyncService.IsOnline()) return;
+            if (Interlocked.CompareExchange(ref _isCheckingRemoteCamera, 1, 0) != 0) return;
+            try
+            {
+                await CheckRemoteCameraUploadAsync(album, FirebaseService.PermanentCameraSessionId);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _isCheckingRemoteCamera, 0);
+            }
+        };
         cameraPollTimer.AutoReset = true;
         cameraPollTimer.Start();
         StateHasChanged();
@@ -2872,13 +3074,20 @@
         return plain.Length > 70 ? plain.Substring(0, 70) + "…" : plain;
     }
 
+    private static DateTime ToDisplayLocalTime(DateTime date)
+        => date.Kind == DateTimeKind.Utc ? date.ToLocalTime() : date;
+
+    private static string FormatNoteTimestamp(DateTime date)
+        => ToDisplayLocalTime(date).ToString("dd.MM.yyyy HH:mm");
+
     private static string FormatNoteDate(DateTime date)
     {
+        var localDate = ToDisplayLocalTime(date);
         var now = DateTime.Now;
-        if (date.Date == now.Date) return date.ToString("HH:mm");
-        if (date.Date == now.Date.AddDays(-1)) return "Wczoraj";
-        if (date.Year == now.Year) return date.ToString("dd.MM");
-        return date.ToString("dd.MM.yyyy");
+        if (localDate.Date == now.Date) return localDate.ToString("HH:mm");
+        if (localDate.Date == now.Date.AddDays(-1)) return "Wczoraj";
+        if (localDate.Year == now.Year) return localDate.ToString("dd.MM");
+        return localDate.ToString("dd.MM.yyyy");
     }
 
     private static string FormatShortBadge(string subject, string? type, string? group)
@@ -2896,76 +3105,146 @@
 
     private void OnAppStateChanged()
     {
-        CurrentLang = AppState.Language;
-        if (AppState.PendingOpenNoteId.HasValue)
+        if (_isDisposed) return;
+        _ = InvokeAsync(async () =>
         {
-            var pendingId = AppState.PendingOpenNoteId.Value;
-            AppState.PendingOpenNoteId = null;
-            var targetNote = NoteService.GetAllNotes().FirstOrDefault(n => n.Id == pendingId);
-            if (targetNote != null)
+            if (_isDisposed) return;
+            try
             {
-                selectedFolder = folderHierarchy.FirstOrDefault(f => f.FolderType == NoteFolderType.All) ?? selectedFolder;
-                SelectNote(targetNote);
+                CurrentLang = AppState.Language;
+                if (AppState.PendingOpenNoteId.HasValue)
+                {
+                    var pendingId = AppState.PendingOpenNoteId.Value;
+                    AppState.PendingOpenNoteId = null;
+                    var targetNote = NoteService.GetAllNotes().FirstOrDefault(n => n.Id == pendingId);
+                    if (targetNote != null)
+                    {
+                        selectedFolder = folderHierarchy.FirstOrDefault(f => f.FolderType == NoteFolderType.All) ?? selectedFolder;
+                        await SelectNote(targetNote);
+                    }
+                }
+                StateHasChanged();
             }
-        }
-        InvokeAsync(StateHasChanged);
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Notes] OnAppStateChanged error: {ex.Message}");
+            }
+        });
     }
 
     private void OnNotesServiceChanged()
     {
-        InvokeAsync(async () =>
+        if (_isDisposed) return;
+        _ = InvokeAsync(async () =>
         {
-            RefreshHierarchy();
-            if (activeNote != null && !NoteService.GetAllNotes().Any(n => n.Id == activeNote.Id))
+            if (_isDisposed) return;
+            try
             {
-                activeNote = FilteredNotes.FirstOrDefault();
+                RefreshHierarchy();
                 if (activeNote != null)
                 {
-                    await UpdateEditorContentAsync();
-                    await LoadThumbnailsForActiveNoteAsync();
-                }
-                else
-                {
-                    if (isJsInitialized)
+                    var currentId = activeNote.Id;
+                    var serviceNote = NoteService.GetAllNotes().FirstOrDefault(n => n.Id == currentId)
+                                      ?? NoteService.GetTrashedNotes().FirstOrDefault(n => n.Id == currentId);
+
+                    if (serviceNote == null)
                     {
-                        try { await JS.InvokeVoidAsync("notesEditor.setContent", editorElementRef, "", ""); }
-                        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[Notes] Reset editor content: {ex.Message}"); }
+                        activeNote = FilteredNotes.FirstOrDefault();
+                        lastLoadedNoteId = null;
+                        if (activeNote != null)
+                        {
+                            _ = LoadThumbnailsForActiveNoteAsync();
+                        }
+                        else
+                        {
+                            mobileDepth = 1;
+                        }
                     }
-                    mobileDepth = 1;
+                    else if (!ReferenceEquals(serviceNote, activeNote) &&
+                             serviceNote.UpdatedAt.ToUniversalTime() > activeNote.UpdatedAt.ToUniversalTime() &&
+                             (!string.Equals(serviceNote.Content, activeNote.Content, StringComparison.Ordinal) ||
+                              !string.Equals(serviceNote.Title, activeNote.Title, StringComparison.Ordinal)))
+                    {
+                        bool hasLocalEdits = Volatile.Read(ref _titleDebounceCts) != null;
+                        if (!hasLocalEdits && isJsInitialized)
+                        {
+                            try
+                            {
+                                hasLocalEdits = await JS.InvokeAsync<bool>("notesEditor.hasPendingChanges");
+                            }
+                            catch (Exception jsEx)
+                            {
+                                System.Diagnostics.Debug.WriteLine($"[Notes] hasPendingChanges check error: {jsEx.Message}");
+                            }
+                        }
+
+                        if (!_isDisposed && !hasLocalEdits && activeNote?.Id == currentId)
+                        {
+                            activeNote = serviceNote;
+                            lastLoadedNoteId = null;
+                            _ = LoadThumbnailsForActiveNoteAsync();
+                        }
+                    }
+                }
+                if (!_isDisposed)
+                {
+                    StateHasChanged();
                 }
             }
-            StateHasChanged();
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Notes] OnNotesServiceChanged error: {ex.Message}");
+            }
         });
     }
 
     private void OnScheduleServiceLoaded()
     {
-        InvokeAsync(() =>
+        if (_isDisposed) return;
+        _ = InvokeAsync(() =>
         {
+            if (_isDisposed) return;
             RefreshHierarchy();
             StateHasChanged();
         });
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
+        if (_isDisposed) return;
+        _isDisposed = true;
+
         AppState.OnChange -= OnAppStateChanged;
         NoteService.OnNotesChanged -= OnNotesServiceChanged;
         ScheduleService.OnScheduleLoaded -= OnScheduleServiceLoaded;
-        dotNetHelper?.Dispose();
+        BackgroundSyncService.OnNotesSyncRequested -= HandleBackgroundNotesSyncAsync;
 
-        _titleDebounceCts?.Cancel();
-        _titleDebounceCts?.Dispose();
-        _titleDebounceCts = null;
-
-        _thumbnailCache.Clear();
-
-        if (cloudSyncTimer != null)
+        try
         {
-            cloudSyncTimer.Stop();
-            cloudSyncTimer.Dispose();
-            cloudSyncTimer = null;
+            await FlushPendingChangesAsync();
         }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Notes] DisposeAsync flush error: {ex.Message}");
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("notesEditor.detach");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Notes] DisposeAsync detach error: {ex.Message}");
+        }
+
+        isJsInitialized = false;
+        lastLoadedNoteId = null;
+
+        dotNetHelper?.Dispose();
+        dotNetHelper = null;
+
+        CancelTitleDebounce();
+        _thumbnailCache.Clear();
 
         if (cameraPollTimer != null)
         {
@@ -3011,13 +3290,13 @@
             });
         }
     }
-    
-   
+
+
         // Sprawdza czy urządzenie to telefon
         private bool IsPhone => DeviceInfo.Current.Idiom == DeviceIdiom.Phone;
         // Albo czy to komputer (Desktop / MacCatalyst / Windows)
-        private bool IsDesktop => DeviceInfo.Current.Idiom == DeviceIdiom.Desktop 
+        private bool IsDesktop => DeviceInfo.Current.Idiom == DeviceIdiom.Desktop
                                   || DeviceInfo.Current.Platform == DevicePlatform.MacCatalyst
                                   || DeviceInfo.Current.Platform == DevicePlatform.WinUI;
-    
+
 }

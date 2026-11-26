@@ -1,0 +1,234 @@
+@namespace Portal_Studenta.Components.Starosta
+@using Portal_Studenta.Models
+@using Portal_Studenta.Services
+@inject AppState AppState
+@inject FirebaseService FirebaseService
+
+<div class="starosta-card" style="--card-accent: #BF5AF2;">
+    <div class="starosta-card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+        <div>
+            <h2 class="starosta-card-title" style="color: #BF5AF2;">
+                <span>🗳️</span> @(CurrentLang == "en-US" ? "Cohort Polls & Live Voting" : "Ankiety i głosowania grupy")
+            </h2>
+            <p class="starosta-card-desc">
+                @(CurrentLang == "en-US"
+                    ? "Create live votes for your group. Results calculate in real-time."
+                    : "Twórz błyskawiczne głosowania dla studentów na roku. Wyniki odświeżają się na żywo.")
+            </p>
+        </div>
+        <button class="btn btn-primary" style="background-color: #BF5AF2; border: none; font-size: 0.85rem; font-weight: 600; padding: 8px 14px; border-radius: 8px;" @onclick="() => isCreatingPoll = !isCreatingPoll">
+            @(isCreatingPoll ? (CurrentLang == "en-US" ? "✕ Cancel" : "✕ Anuluj") : (CurrentLang == "en-US" ? "+ New Poll" : "+ Nowa ankieta"))
+        </button>
+    </div>
+
+    @if (isCreatingPoll)
+    {
+        <div style="background: rgba(191, 90, 242, 0.06); border: 1px solid rgba(191, 90, 242, 0.25); border-radius: 12px; padding: 18px; margin-bottom: 22px;">
+            <h4 style="margin: 0 0 14px 0; color: #BF5AF2; font-size: 1rem; font-weight: 700;">
+                ➕ @(CurrentLang == "en-US" ? "Create New Group Poll" : "Utwórz nową ankietę")
+            </h4>
+            <div class="form-group">
+                <label class="form-label">@(CurrentLang == "en-US" ? "Poll Question" : "Pytanie ankiety")</label>
+                <input type="text" placeholder='@(CurrentLang == "en-US" ? "e.g. When should we reschedule the exam?" : "np. Na kiedy przekładamy kolokwium z analizy?")' @bind="newPollQuestion" />
+            </div>
+            <div class="form-group">
+                <label class="form-label">@(CurrentLang == "en-US" ? "Options to choose from:" : "Warianty odpowiedzi:")</label>
+                @for (int i = 0; i < newPollOptions.Count; i++)
+                {
+                    var optIdx = i;
+                    <div style="display: flex; gap: 8px; margin-bottom: 8px; align-items: center;">
+                        <input type="text" placeholder='@(CurrentLang == "en-US" ? $"Option {optIdx + 1}" : $"Opcja {optIdx + 1}")' @bind="newPollOptions[optIdx]" />
+                        @if (newPollOptions.Count > 2)
+                        {
+                            <button type="button" class="btn btn-secondary" style="color: var(--danger-color); padding: 8px 12px; border-radius: 8px; min-height: unset;" @onclick="() => RemovePollOption(optIdx)">✕</button>
+                        }
+                    </div>
+                }
+                @if (newPollOptions.Count < 6)
+                {
+                    <button type="button" class="btn" style="background: rgba(255, 255, 255, 0.06); border: 1px dashed var(--border-color); color: var(--text-main); width: 100%; padding: 8px; border-radius: 8px; font-size: 0.85rem; font-weight: 600; margin-top: 4px;" @onclick="AddPollOption">
+                        + @(CurrentLang == "en-US" ? "Add another option" : "Dodaj kolejną opcję")
+                    </button>
+                }
+            </div>
+            <button class="btn-action" style="background-color: #BF5AF2; color: white;" @onclick="CreatePollAsync" disabled="@isSubmittingPoll">
+                @(isSubmittingPoll ? "..." : (CurrentLang == "en-US" ? "Publish Poll to Group" : "Opublikuj ankietę w grupie"))
+            </button>
+        </div>
+    }
+
+    <!-- LISTA ANKIET -->
+    @if (GroupPolls.Any())
+    {
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+            @foreach (var poll in GroupPolls)
+            {
+                <div style="background: var(--input-bg); border: 1px solid @(poll.IsClosed ? "var(--border-color)" : "rgba(191, 90, 242, 0.3)"); border-radius: 12px; padding: 18px;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 10px;">
+                        <div>
+                            <h3 style="margin: 0 0 4px 0; font-size: 1.08rem; font-weight: 700; color: var(--text-main);">@poll.Question</h3>
+                            <div style="font-size: 0.8rem; color: var(--text-muted); display: flex; align-items: center; gap: 8px;">
+                                <span>📅 @(poll.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm"))</span> •
+                                <strong style="color: #BF5AF2;">@poll.TotalVotes @(CurrentLang == "en-US" ? "votes" : "głosów")</strong>
+                                @if (poll.IsClosed)
+                                {
+                                    <span style="color: var(--danger-color); font-weight: 700; background: rgba(255, 69, 58, 0.12); padding: 2px 6px; border-radius: 4px;">
+                                        @(CurrentLang == "en-US" ? "CLOSED" : "ZAKOŃCZONA")
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span style="color: var(--success-color); font-weight: 700; background: rgba(48, 209, 88, 0.12); padding: 2px 6px; border-radius: 4px;">
+                                        @(CurrentLang == "en-US" ? "ACTIVE" : "AKTYWNA")
+                                    </span>
+                                }
+                            </div>
+                        </div>
+                        <div style="display: flex; gap: 6px;">
+                            @if (!poll.IsClosed)
+                            {
+                                <button class="btn btn-secondary" style="font-size: 0.78rem; padding: 5px 10px; border-radius: 6px; min-height: unset;" @onclick="() => ClosePollAsync(poll.Id)">
+                                    🔒 @(CurrentLang == "en-US" ? "Close" : "Zakończ")
+                                </button>
+                            }
+                            <button class="btn btn-danger" style="font-size: 0.78rem; padding: 5px 10px; border-radius: 6px; min-height: unset;" @onclick="() => DeletePollAsync(poll.Id)">
+                                🗑️
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- WYKRES WYNIKÓW -->
+                    <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 14px;">
+                        @if (poll.Options != null)
+                        {
+                            @for (int i = 0; i < poll.Options.Count; i++)
+                            {
+                                var opt = poll.Options[i];
+                                var votes = poll.GetVoteCountForOption(i);
+                                var pct = poll.GetPercentageForOption(i);
+                                <div>
+                                    <div style="display: flex; justify-content: space-between; font-size: 0.88rem; margin-bottom: 4px;">
+                                        <span style="font-weight: 600; color: var(--text-main);">@opt</span>
+                                        <span style="color: var(--text-muted); font-size: 0.82rem;"><strong>@pct%</strong> (@votes)</span>
+                                    </div>
+                                    <div style="height: 8px; background: rgba(255, 255, 255, 0.08); border-radius: 999px; overflow: hidden;">
+                                        <div style="height: 100%; width: @pct%; background: linear-gradient(90deg, #BF5AF2, #5E5CE6); border-radius: 999px; transition: width 0.3s ease;"></div>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        <div style="text-align: center; padding: 32px 20px; color: var(--text-muted); font-size: 0.9rem;">
+            <div style="font-size: 2.2rem; margin-bottom: 8px;">🗳️</div>
+            <p style="margin: 0;">@(CurrentLang == "en-US" ? "No active polls in your cohort. Click above to create the first vote!" : "Brak ankiet w Twojej grupie. Kliknij '+ Nowa ankieta' powyżej, aby utworzyć pierwsze głosowanie!")</p>
+        </div>
+    }
+</div>
+
+@code {
+    [CascadingParameter] public MainLayout? Layout { get; set; }
+    [Parameter] public List<GroupPoll> GroupPolls { get; set; } = new();
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public EventCallback OnPollsChanged { get; set; }
+
+    private bool isCreatingPoll = false;
+    private bool isSubmittingPoll = false;
+    private string newPollQuestion = "";
+    private List<string> newPollOptions = new() { "", "" };
+
+    private void AddPollOption()
+    {
+        if (newPollOptions.Count < 6) newPollOptions.Add("");
+    }
+
+    private void RemovePollOption(int idx)
+    {
+        if (newPollOptions.Count > 2 && idx >= 0 && idx < newPollOptions.Count)
+        {
+            newPollOptions.RemoveAt(idx);
+        }
+    }
+
+    private async Task CreatePollAsync()
+    {
+        if (!AppState.HasManagementPrivileges || isSubmittingPoll) return;
+        if (string.IsNullOrWhiteSpace(newPollQuestion))
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Enter poll question!" : "Wpisz pytanie ankiety!", MainLayout.ToastType.Warning);
+            return;
+        }
+
+        var validOptions = newPollOptions.Where(o => !string.IsNullOrWhiteSpace(o)).Select(o => o.Trim()).ToList();
+        if (validOptions.Count < 2)
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Please provide at least 2 non-empty options!" : "Podaj co najmniej 2 warianty odpowiedzi!", MainLayout.ToastType.Warning);
+            return;
+        }
+
+        isSubmittingPoll = true;
+        try
+        {
+            var poll = new GroupPoll
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                GroupCode = AppState.GroupCode,
+                Question = newPollQuestion.Trim(),
+                Options = validOptions,
+                CreatedBy = AppState.IsStarosta ? "Starosta" : "Admin",
+                CreatedAt = DateTime.UtcNow
+            };
+
+            bool success = await FirebaseService.CreateGroupPollAsync(AppState.GroupCode, poll);
+            if (success)
+            {
+                HapticHelper.TriggerSuccess();
+                Layout?.ShowToast(CurrentLang == "en-US" ? "Poll published to group!" : "Ankieta została opublikowana!", MainLayout.ToastType.Success);
+                newPollQuestion = "";
+                newPollOptions = new() { "", "" };
+                isCreatingPoll = false;
+                await OnPollsChanged.InvokeAsync();
+            }
+            else
+            {
+                Layout?.ShowToast(CurrentLang == "en-US" ? "Failed to publish poll." : "Nie udało się opublikować ankiety.", MainLayout.ToastType.Error);
+            }
+        }
+        finally
+        {
+            isSubmittingPoll = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ClosePollAsync(string pollId)
+    {
+        if (!AppState.HasManagementPrivileges) return;
+        bool success = await FirebaseService.CloseGroupPollAsync(AppState.GroupCode, pollId);
+        if (success)
+        {
+            HapticHelper.TriggerClick();
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Poll closed." : "Ankieta została zakończona.", MainLayout.ToastType.Info);
+            await OnPollsChanged.InvokeAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task DeletePollAsync(string pollId)
+    {
+        if (!AppState.HasManagementPrivileges) return;
+        bool success = await FirebaseService.DeleteGroupPollAsync(AppState.GroupCode, pollId);
+        if (success)
+        {
+            HapticHelper.TriggerWarning();
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Poll deleted." : "Ankieta została usunięta.", MainLayout.ToastType.Warning);
+            await OnPollsChanged.InvokeAsync();
+            StateHasChanged();
+        }
+    }
+}

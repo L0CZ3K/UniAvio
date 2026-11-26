@@ -54,6 +54,7 @@ namespace Portal_Studenta.Services
         private long _lastSyncedUserCloudTicks;
         private long _lastSyncedGroupCloudTicks;
         private volatile bool _hasPendingLocalSyncChanges = true;
+        private long _localChangeVersion;
 
         /// <summary>
         /// Event fired whenever notes collection is modified (created, edited, deleted, pinned).
@@ -222,7 +223,7 @@ namespace Portal_Studenta.Services
             {
                 return _notes.Where(n => !n.IsDeleted)
                              .OrderByDescending(n => n.IsPinned)
-                             .ThenByDescending(n => n.UpdatedAt)
+                             .ThenByDescending(n => n.UpdatedAt.ToUniversalTime())
                              .ToList();
             }
         }
@@ -276,6 +277,7 @@ namespace Portal_Studenta.Services
             if (note == null) throw new ArgumentNullException(nameof(note), "Note cannot be null.");
             _locallyDeletedNoteIds.TryRemove(note.Id, out _);
             _hasPendingLocalSyncChanges = true;
+            Interlocked.Increment(ref _localChangeVersion);
             note.Content = StripHeavyDataUris(note.Content);
 
             lock (_notes)
@@ -309,6 +311,7 @@ namespace Portal_Studenta.Services
         public void DeleteNote(Guid id)
         {
             _locallyDeletedNoteIds[id] = DateTime.UtcNow;
+            Interlocked.Increment(ref _localChangeVersion);
             Note? note;
             lock (_notes)
             {
@@ -354,6 +357,7 @@ namespace Portal_Studenta.Services
             if (note == null) throw new ArgumentNullException(nameof(note));
             _locallyDeletedNoteIds.TryRemove(note.Id, out _);
             _hasPendingLocalSyncChanges = true;
+            Interlocked.Increment(ref _localChangeVersion);
             _ = RemoveLocalTombstoneAsync(note.Id);
             note.UpdatedAt = DateTime.Now;
             note.Content = StripHeavyDataUris(note.Content);
@@ -390,6 +394,7 @@ namespace Portal_Studenta.Services
             if (note != null)
             {
                 _hasPendingLocalSyncChanges = true;
+                Interlocked.Increment(ref _localChangeVersion);
                 await PersistNoteToDbAsync(note);
                 OnNotesChanged?.Invoke();
             }
@@ -415,6 +420,7 @@ namespace Portal_Studenta.Services
             if (note != null)
             {
                 _hasPendingLocalSyncChanges = true;
+                Interlocked.Increment(ref _localChangeVersion);
                 await RemoveLocalTombstoneAsync(id);
                 await PersistNoteToDbAsync(note);
                 OnNotesChanged?.Invoke();
@@ -432,6 +438,32 @@ namespace Portal_Studenta.Services
                 await DeleteNoteAsync(n.Id);
             }
             return trashed;
+        }
+
+        /// <summary>
+        /// Usuwa z urządzenia notatki powiązane z grupą, które nie zostały utworzone przez bieżącego użytkownika (czyszczenie po opuszczeniu grupy).
+        /// </summary>
+        public async Task PurgeGroupNotesAsync(string? currentAlbumNumber)
+        {
+            var idsToDelete = new List<Guid>();
+            lock (_notes)
+            {
+                foreach (var note in _notes)
+                {
+                    bool isMyNote = (!string.IsNullOrWhiteSpace(currentAlbumNumber) && string.Equals(note.AuthorAlbum?.Trim(), currentAlbumNumber.Trim(), StringComparison.OrdinalIgnoreCase))
+                                 || string.Equals(note.Author?.Trim(), "Ja", StringComparison.OrdinalIgnoreCase);
+
+                    if (!isMyNote && (note.SharingMode == NoteSharingMode.SharedWithAll || note.IsSharedWithGroup))
+                    {
+                        idsToDelete.Add(note.Id);
+                    }
+                }
+            }
+
+            foreach (var id in idsToDelete)
+            {
+                await DeleteNoteAsync(id);
+            }
         }
 
         /// <summary>
@@ -465,6 +497,7 @@ namespace Portal_Studenta.Services
         {
             _locallyDeletedNoteIds[id] = DateTime.UtcNow;
             _hasPendingLocalSyncChanges = true;
+            Interlocked.Increment(ref _localChangeVersion);
             Note? n;
             lock (_notes)
             {
@@ -534,9 +567,25 @@ namespace Portal_Studenta.Services
             if (note != null)
             {
                 _hasPendingLocalSyncChanges = true;
+                Interlocked.Increment(ref _localChangeVersion);
                 await PersistNoteToDbAsync(note);
                 OnNotesChanged?.Invoke();
             }
+        }
+
+        private async Task ApplyCloudNoteAsync(Note cloudNote)
+        {
+            if (cloudNote == null) return;
+            cloudNote.Content = StripHeavyDataUris(cloudNote.Content);
+
+            lock (_notes)
+            {
+                var idx = _notes.FindIndex(n => n.Id == cloudNote.Id);
+                if (idx >= 0) _notes[idx] = cloudNote;
+                else _notes.Add(cloudNote);
+            }
+
+            await PersistNoteToDbAsync(cloudNote);
         }
 
         private async Task PersistNoteToDbAsync(Note note)
@@ -1184,6 +1233,7 @@ namespace Portal_Studenta.Services
             try
             {
                 await EnsureInitializedAsync();
+                long syncStartVersion = Interlocked.Read(ref _localChangeVersion);
                 var localNotesSnapshot = GetAllNotesIncludingTrash();
                 bool anyChangesApplied = false;
                 bool hadPendingLocal = _hasPendingLocalSyncChanges;
@@ -1205,6 +1255,10 @@ namespace Portal_Studenta.Services
                         // A. Usuń notatki trwale skasowane w chmurze
                         foreach (var localNote in localNotesSnapshot)
                         {
+                            // Notatki oznaczone jako LocalOnly są przechowywane wyłącznie na tym urządzeniu i nie mogą być usuwane przez zdalny tombstone
+                            if (localNote.SharingMode == NoteSharingMode.LocalOnly)
+                                continue;
+
                             if (cloudDeletedIds.Contains(localNote.Id) || _locallyDeletedNoteIds.ContainsKey(localNote.Id))
                             {
                                 await DeleteNoteAsync(localNote.Id);
@@ -1227,25 +1281,40 @@ namespace Portal_Studenta.Services
                                 continue;
                             }
 
-                            var localMatch = localNotesSnapshot.FirstOrDefault(l => l.Id == cloudNote.Id);
+                            Note? localMatch;
+                            lock (_notes)
+                            {
+                                localMatch = _notes.FirstOrDefault(l => l.Id == cloudNote.Id);
+                            }
+
                             if (localMatch == null)
                             {
+                                if (_locallyDeletedNoteIds.ContainsKey(cloudNote.Id))
+                                {
+                                    await firebaseService.DeleteNoteFromCloudAsync(albumNumber, cloudNote.Id);
+                                    continue;
+                                }
                                 // Nowa notatka z drugiego urządzenia (np. utworzona na telefonie)
-                                AddNote(cloudNote);
+                                await ApplyCloudNoteAsync(cloudNote);
                                 anyChangesApplied = true;
                             }
-                            else if (cloudNote.UpdatedAt > localMatch.UpdatedAt)
+                            else
                             {
-                                // Zachowaj lokalne ścieżki załączników, jeśli są już pobrane na tym urządzeniu
-                                MergeLocalAttachmentPaths(localMatch, cloudNote);
-                                await SaveNoteAsync(cloudNote);
-                                anyChangesApplied = true;
-                            }
-                            else if (localMatch.UpdatedAt > cloudNote.UpdatedAt && localMatch.SharingMode != NoteSharingMode.LocalOnly)
-                            {
-                                // Notatka lokalna jest nowsza – zaktualizuj chmurę oraz wyślij załączniki
-                                await firebaseService.SyncNoteToCloudAsync(albumNumber, localMatch);
-                                await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
+                                var cloudUtc = cloudNote.UpdatedAt.ToUniversalTime();
+                                var localUtc = localMatch.UpdatedAt.ToUniversalTime();
+                                if (cloudUtc > localUtc)
+                                {
+                                    // Zachowaj lokalne ścieżki załączników, jeśli są już pobrane na tym urządzeniu
+                                    MergeLocalAttachmentPaths(localMatch, cloudNote);
+                                    await ApplyCloudNoteAsync(cloudNote);
+                                    anyChangesApplied = true;
+                                }
+                                else if (localUtc > cloudUtc && localMatch.SharingMode != NoteSharingMode.LocalOnly)
+                                {
+                                    // Notatka lokalna jest nowsza – zaktualizuj chmurę oraz wyślij załączniki
+                                    await firebaseService.SyncNoteToCloudAsync(albumNumber, localMatch);
+                                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
+                                }
                             }
                         }
 
@@ -1290,7 +1359,6 @@ namespace Portal_Studenta.Services
                         }
 
                         var groupNotes = await firebaseService.GetGroupSharedNotesAsync(groupCode);
-                        localNotesSnapshot = GetAllNotesIncludingTrash();
 
                         foreach (var gNote in groupNotes)
                         {
@@ -1299,18 +1367,27 @@ namespace Portal_Studenta.Services
                                 continue;
                             }
 
-                            var localMatch = localNotesSnapshot.FirstOrDefault(l => l.Id == gNote.Id);
+                            Note? localMatch;
+                            lock (_notes)
+                            {
+                                localMatch = _notes.FirstOrDefault(l => l.Id == gNote.Id);
+                            }
+
                             if (localMatch == null)
                             {
+                                if (_locallyDeletedNoteIds.ContainsKey(gNote.Id))
+                                {
+                                    continue;
+                                }
                                 gNote.SharingMode = NoteSharingMode.SharedWithAll;
-                                AddNote(gNote);
+                                await ApplyCloudNoteAsync(gNote);
                                 anyChangesApplied = true;
                             }
-                            else if (gNote.UpdatedAt > localMatch.UpdatedAt)
+                            else if (gNote.UpdatedAt.ToUniversalTime() > localMatch.UpdatedAt.ToUniversalTime())
                             {
                                 gNote.SharingMode = NoteSharingMode.SharedWithAll;
                                 MergeLocalAttachmentPaths(localMatch, gNote);
-                                await SaveNoteAsync(gNote);
+                                await ApplyCloudNoteAsync(gNote);
                                 anyChangesApplied = true;
                             }
                         }
@@ -1319,7 +1396,10 @@ namespace Portal_Studenta.Services
                     }
                 }
 
-                _hasPendingLocalSyncChanges = false;
+                if (Interlocked.Read(ref _localChangeVersion) == syncStartVersion)
+                {
+                    _hasPendingLocalSyncChanges = false;
+                }
                 if (anyChangesApplied)
                 {
                     OnNotesChanged?.Invoke();

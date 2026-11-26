@@ -5,6 +5,11 @@ using Portal_Studenta.Models;
 
 #if IOS || MACCATALYST
 using UserNotifications;
+#elif ANDROID
+using Android.App;
+using Android.Content;
+using Android.OS;
+using AndroidX.Core.App;
 #endif
 
 namespace Portal_Studenta.Services
@@ -86,6 +91,31 @@ namespace Portal_Studenta.Services
 
 #if IOS || MACCATALYST
         public static readonly ForegroundNotificationDelegate NotificationDelegate = new ForegroundNotificationDelegate();
+#elif ANDROID
+        public const string ChannelId = "uniavio_notifications";
+        public const string ChannelName = "Powiadomienia UniAvio";
+        private static int _notificationIdCounter = 1000;
+
+        private static void EnsureAndroidNotificationChannel()
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(26))
+            {
+                var context = Android.App.Application.Context;
+                var manager = (NotificationManager?)context.GetSystemService(Context.NotificationService);
+                if (manager != null)
+                {
+                    var existing = manager.GetNotificationChannel(ChannelId);
+                    if (existing == null)
+                    {
+                        var channel = new NotificationChannel(ChannelId, ChannelName, NotificationImportance.High);
+                        channel.Description = "Powiadomienia o zmianach sal, odwołaniach zajęć i komunikatach starosty";
+                        channel.EnableLights(true);
+                        channel.EnableVibration(true);
+                        manager.CreateNotificationChannel(channel);
+                    }
+                }
+            }
+        }
 #endif
 
         public NotificationService()
@@ -98,6 +128,15 @@ namespace Portal_Studenta.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"[NotificationService] Delegate setup error: {ex.Message}");
+            }
+#elif ANDROID
+            try
+            {
+                EnsureAndroidNotificationChannel();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Android channel init error: {ex.Message}");
             }
 #endif
         }
@@ -115,6 +154,21 @@ namespace Portal_Studenta.Services
                     tcs.TrySetResult(authorized);
                 });
                 return await tcs.Task;
+            }
+            catch
+            {
+                return false;
+            }
+#elif ANDROID
+            try
+            {
+                if (OperatingSystem.IsAndroidVersionAtLeast(33))
+                {
+                    var status = await Permissions.CheckStatusAsync<Permissions.PostNotifications>();
+                    return status == PermissionStatus.Granted;
+                }
+                var manager = NotificationManagerCompat.From(Android.App.Application.Context);
+                return manager != null && manager.AreNotificationsEnabled();
             }
             catch
             {
@@ -148,6 +202,26 @@ namespace Portal_Studenta.Services
                 Console.WriteLine($"[NotificationService] EnsurePermissionRequestedAsync error: {ex.Message}");
                 return false;
             }
+#elif ANDROID
+            try
+            {
+                if (OperatingSystem.IsAndroidVersionAtLeast(33))
+                {
+                    var status = await Permissions.CheckStatusAsync<Permissions.PostNotifications>();
+                    if (status != PermissionStatus.Granted)
+                    {
+                        return await RequestPermissionAsync();
+                    }
+                    return true;
+                }
+                var manager = NotificationManagerCompat.From(Android.App.Application.Context);
+                return manager != null && manager.AreNotificationsEnabled();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Android EnsurePermission error: {ex.Message}");
+                return false;
+            }
 #else
             await Task.CompletedTask;
             return true;
@@ -179,6 +253,26 @@ namespace Portal_Studenta.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"[NotificationService] RequestPermissionAsync error: {ex.Message}");
+                return false;
+            }
+#elif ANDROID
+            try
+            {
+                if (OperatingSystem.IsAndroidVersionAtLeast(33))
+                {
+                    var status = await Permissions.RequestAsync<Permissions.PostNotifications>();
+                    bool granted = status == PermissionStatus.Granted;
+                    IsEnabled = granted;
+                    return granted;
+                }
+                var manager = NotificationManagerCompat.From(Android.App.Application.Context);
+                bool enabled = manager != null && manager.AreNotificationsEnabled();
+                IsEnabled = enabled;
+                return enabled;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Android RequestPermission error: {ex.Message}");
                 return false;
             }
 #else
@@ -246,6 +340,56 @@ namespace Portal_Studenta.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"[NotificationService] SendNotification error: {ex.Message}");
+                return false;
+            }
+#elif ANDROID
+            try
+            {
+                EnsureAndroidNotificationChannel();
+
+                var context = Android.App.Application.Context;
+                var manager = (NotificationManager?)context.GetSystemService(Context.NotificationService);
+                if (manager == null) return false;
+
+                var intent = new Intent(context, typeof(MainActivity));
+                intent.AddFlags(ActivityFlags.ClearTop | ActivityFlags.SingleTop);
+                var pendingIntent = PendingIntent.GetActivity(
+                    context,
+                    0,
+                    intent,
+                    PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable);
+
+                int iconResId = context.ApplicationInfo?.Icon ?? Android.Resource.Drawable.SymDefAppIcon;
+
+                var builder = new NotificationCompat.Builder(context, ChannelId);
+                builder.SetContentTitle(title);
+                builder.SetContentText(body);
+                using (var bigText = new NotificationCompat.BigTextStyle())
+                {
+                    bigText.BigText(body);
+                    builder.SetStyle(bigText);
+                }
+                builder.SetSmallIcon(iconResId);
+                builder.SetAutoCancel(true);
+                if (pendingIntent != null)
+                {
+                    builder.SetContentIntent(pendingIntent);
+                }
+                builder.SetPriority(NotificationCompat.PriorityHigh);
+                builder.SetDefaults((int)(NotificationDefaults.Sound | NotificationDefaults.Vibrate));
+
+                var notification = builder.Build();
+                if (notification != null)
+                {
+                    var id = System.Threading.Interlocked.Increment(ref _notificationIdCounter);
+                    manager.Notify(id, notification);
+                    return true;
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Android SendNotification error: {ex.Message}");
                 return false;
             }
 #else
@@ -331,6 +475,34 @@ namespace Portal_Studenta.Services
             }
 #else
             await Task.CompletedTask;
+#endif
+        }
+
+        public void CancelClassReminder(Lesson? lesson)
+        {
+            if (lesson == null) return;
+
+#if IOS || MACCATALYST
+            try
+            {
+                var ids = new List<string>(2);
+                if (lesson.Start != default)
+                {
+                    ids.Add($"lesson_alarm_{lesson.Id}_{lesson.Start:yyyyMMddHHmm}");
+                }
+                if (lesson.OriginalStart != default && lesson.OriginalStart != lesson.Start)
+                {
+                    ids.Add($"lesson_alarm_{lesson.Id}_{lesson.OriginalStart:yyyyMMddHHmm}");
+                }
+                if (ids.Count > 0)
+                {
+                    UNUserNotificationCenter.Current.RemovePendingNotificationRequests(ids.ToArray());
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Błąd anulowania przypomnienia o zajęciach: {ex.Message}");
+            }
 #endif
         }
 

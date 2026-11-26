@@ -644,8 +644,9 @@
 
 .notes-rich-editor h1 { font-size: 1.8rem; font-weight: 800; margin-top: 14px; margin-bottom: 8px; }
 .notes-rich-editor h2 { font-size: 1.4rem; font-weight: 700; margin-top: 12px; margin-bottom: 6px; }
-.notes-rich-editor p { margin: 6px 0; }
-.notes-rich-editor ul, .notes-rich-editor ol { padding-left: 24px; margin: 8px 0; }
+.notes-rich-editor p { margin: 6px 0; padding: 0; text-indent: 0; }
+.notes-rich-editor ul, .notes-rich-editor ol { padding-left: 24px; margin: 6px 0; }
+.notes-rich-editor li { margin: 2px 0; }
 .notes-rich-editor blockquote {
     border-left: 3px solid var(--primary-color);
     padding-left: 12px;
@@ -744,17 +745,22 @@
     font-size: 0.78rem;
     font-weight: 600;
     color: var(--text-muted);
-    user-select: none;
+    user-select: none !important;
+    -webkit-user-select: none !important;
 }
 
 .code-header-left {
     display: flex;
     align-items: center;
     gap: 6px;
+    user-select: none !important;
+    -webkit-user-select: none !important;
 }
 
 .code-lang-badge {
     font-size: 0.85rem;
+    user-select: none !important;
+    -webkit-user-select: none !important;
 }
 
 .code-lang-select {
@@ -767,12 +773,16 @@
     border-radius: 5px;
     outline: none;
     cursor: pointer;
+    user-select: none !important;
+    -webkit-user-select: none !important;
 }
 
 .code-header-actions {
     display: flex;
     align-items: center;
     gap: 6px;
+    user-select: none !important;
+    -webkit-user-select: none !important;
 }
 
 .code-format-btn, .code-copy-btn {
@@ -783,8 +793,10 @@
     font-weight: 600;
     padding: 2px 8px;
     border-radius: 5px;
-    cursor: pointer;
+    cursor: pointer !important;
     transition: all 0.15s ease;
+    user-select: none !important;
+    -webkit-user-select: none !important;
 }
 
 .code-format-btn:hover, .code-copy-btn:hover {

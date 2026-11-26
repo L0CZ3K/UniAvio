@@ -197,7 +197,7 @@ namespace Portal_Studenta.Services
 #endif
 
         /// <summary>
-        /// Strips dangerous tags (<script>, <iframe>, <object>, <embed>) and inline event attributes (on*) from note HTML.
+        /// Strips dangerous tags (script, iframe, object, embed) and inline event attributes (on*) from note HTML.
         /// </summary>
         private static string SanitizeNoteHtml(string html)
         {

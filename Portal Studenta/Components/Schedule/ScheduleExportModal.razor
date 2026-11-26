@@ -1,0 +1,68 @@
+@namespace Portal_Studenta.Components.Schedule
+
+<div class="modal-overlay active" @onclick="OnClose">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-sheet-handle"></div>
+        <button class="close-modal" @onclick="OnClose">&times;</button>
+
+        <h2 class="modal-title" style="color: var(--primary-color); display: flex; align-items: center; gap: 8px;">
+            <span>📅</span> @(CurrentLang == "en-US" ? "Export to Calendar" : "Eksport do Kalendarza")
+        </h2>
+        <p style="color: var(--text-muted); font-size: 0.9rem; margin-top: -4px; margin-bottom: 18px;">
+            @(CurrentLang == "en-US" ? "Import your timetable into your device calendar or share an .ics file." : "Dodaj plan zajęć do kalendarza w swoim telefonie lub udostępnij plik .ics.")
+        </p>
+
+        <div style="background: var(--input-bg); border-radius: 12px; padding: 14px; margin-bottom: 16px; border: 1px solid var(--border-color);">
+            <div style="font-size: 0.8rem; font-weight: 600; color: var(--text-muted); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.04em;">
+                @(CurrentLang == "en-US" ? "Export Scope:" : "Zakres zajęć:")
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+                <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--text-main); font-weight: 500;">
+                    <input type="radio" name="exportScope" value="week" checked="@(exportScope == "week")" @onchange='() => exportScope = "week"' style="accent-color: var(--primary-color);" />
+                    <span>@(CurrentLang == "en-US" ? "Current week only" : "Tylko bieżący tydzień") (@CurrentWeekStart.ToString("dd.MM") – @CurrentWeekStart.AddDays(DaysToDisplay - 1).ToString("dd.MM"))</span>
+                </label>
+                <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; color: var(--text-main); font-weight: 500;">
+                    <input type="radio" name="exportScope" value="all" checked="@(exportScope == "all")" @onchange='() => exportScope = "all"' style="accent-color: var(--primary-color);" />
+                    <span>@(CurrentLang == "en-US" ? "All loaded classes (full timetable)" : "Wszystkie pobrane zajęcia (cały plan)")</span>
+                </label>
+            </div>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; background: var(--input-bg); border-radius: 12px; margin-bottom: 20px; border: 1px solid var(--border-color);">
+            <div>
+                <div style="font-weight: 600; color: var(--text-main); font-size: 0.92rem;">
+                    @(CurrentLang == "en-US" ? "Reminders before classes" : "Przypomnienia przed zajęciami")
+                </div>
+                <div style="font-size: 0.8rem; color: var(--text-muted);">
+                    @(CurrentLang == "en-US" ? "Alarm 15 minutes before class starts" : "Powiadomienie na 15 minut przed rozpoczęciem")
+                </div>
+            </div>
+            <input type="checkbox" @bind="exportWithAlarms" style="width: 20px; height: 20px; accent-color: var(--primary-color); cursor: pointer;" />
+        </div>
+
+        <div class="modal-actions-row" style="flex-direction: column; gap: 10px;">
+            <button class="btn btn-primary" style="width: 100%; padding: 13px; font-weight: 600; border-radius: 12px; display: flex; align-items: center; justify-content: center; gap: 8px;" @onclick="HandleExportCalendarAsync">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 18px; height: 18px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                <span>@(CurrentLang == "en-US" ? "Open in Calendar" : "Otwórz w Kalendarzu")</span>
+            </button>
+            <button class="btn btn-secondary" style="width: 100%; padding: 11px; font-weight: 600; border-radius: 12px; background: transparent; border: 1px solid var(--border-color); color: var(--text-main);" @onclick="HandleShareIcsAsync">
+                @(CurrentLang == "en-US" ? "Share .ics file (AirDrop / Files)" : "Udostępnij plik .ics (AirDrop / Pliki)")
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public DateTime CurrentWeekStart { get; set; }
+    [Parameter] public int DaysToDisplay { get; set; } = 5;
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<ScheduleExportRequest> OnExportCalendar { get; set; }
+    [Parameter] public EventCallback<ScheduleExportRequest> OnShareIcs { get; set; }
+
+    private string exportScope = "all";
+    private bool exportWithAlarms = true;
+
+    private Task HandleExportCalendarAsync() => OnExportCalendar.InvokeAsync(new ScheduleExportRequest(exportScope, exportWithAlarms));
+    private Task HandleShareIcsAsync() => OnShareIcs.InvokeAsync(new ScheduleExportRequest(exportScope, exportWithAlarms));
+}

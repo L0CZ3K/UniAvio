@@ -1,0 +1,63 @@
+@namespace Portal_Studenta.Components.Schedule
+
+<div class="modal-overlay active" @onclick="OnClose">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-sheet-handle"></div>
+        <button class="close-modal" @onclick="OnClose">&times;</button>
+
+        <h2 class="modal-title" style="color: var(--primary-color);">
+            📍 @(CurrentLang == "en-US" ? "Change classroom" : "Zmień salę")
+        </h2>
+        <div class="form-group">
+            <label>@(CurrentLang == "en-US" ? "New room / MS Teams link:" : "Nowa sala (lub link do MS Teams):")</label>
+            <input type="text" class="form-control" placeholder='@(CurrentLang == "en-US" ? "e.g. Room 404 (MS)" : "np. Sala 404 (MS)")' @bind="newRoom">
+        </div>
+
+        @if (HasManagementPrivileges)
+        {
+            <div class="form-group" style="margin-top: 10px;">
+                <label style="font-size: 0.82rem; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "Scope of room change:" : "Zasięg zmiany sali:")</label>
+                <select class="form-control" @bind="roomModalScope" style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 8px 10px; border-radius: 8px; width: 100%; font-weight: 600;">
+                    <option value="one">@(CurrentLang == "en-US" ? "📍 Single Class (only this date)" : "📍 Jednorazowo (tylko ten termin)")</option>
+                    <option value="all">@(CurrentLang == "en-US" ? "🔄 Entire Semester (all future classes)" : "🔄 Do końca semestru (wszystkie przyszłe zajęcia)")</option>
+                </select>
+            </div>
+        }
+
+        <div class="modal-actions-row" style="margin-top: 20px;">
+            <button class="btn" style="background-color: var(--primary-color); color: white; font-weight: 600; width: 100%;" @onclick="HandleSaveAsync" disabled="@IsBusy">
+                @if (IsBusy)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                    <span>@(CurrentLang == "en-US" ? "Saving..." : "Zapisywanie...")</span>
+                }
+                else
+                {
+                    <span>@(CurrentLang == "en-US" ? "Save room change" : "Zapisz zmianę sali")</span>
+                }
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string InitialRoom { get; set; } = "";
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public bool HasManagementPrivileges { get; set; }
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<ScheduleRoomRequest> OnSave { get; set; }
+
+    private string newRoom = "";
+    private string roomModalScope = "one";
+
+    protected override void OnInitialized()
+    {
+        newRoom = InitialRoom;
+    }
+
+    private async Task HandleSaveAsync()
+    {
+        await OnSave.InvokeAsync(new ScheduleRoomRequest(newRoom, roomModalScope));
+    }
+}

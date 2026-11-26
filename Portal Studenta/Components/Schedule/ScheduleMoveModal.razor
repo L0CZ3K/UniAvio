@@ -1,0 +1,124 @@
+@namespace Portal_Studenta.Components.Schedule
+@using Portal_Studenta.Models
+
+<div class="modal-overlay active" @onclick="OnClose">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-sheet-handle"></div>
+        <button class="close-modal" @onclick="OnClose">&times;</button>
+
+        <h2 class="modal-title" style="color: var(--primary-color);">
+            🕒 @(CurrentLang == "en-US" ? "Reschedule class" : "Przesuń termin")
+        </h2>
+        <div class="form-group" style="margin-bottom: 12px;">
+            <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "New date:" : "Nowa data:")</label>
+            <input type="date" class="form-control" style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px; border-radius: 10px; width: 100%; color-scheme: dark;" @bind="moveDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px;">
+            <div class="form-group" style="margin-bottom: 0;">
+                <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "Start time:" : "Godzina startu:")</label>
+                <div style="display: flex; gap: 4px; align-items: center;">
+                    <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@moveStartTime.Hour" @onchange="OnMoveStartHourChanged">
+                        @for (int h = 0; h <= 23; h++)
+                        {
+                            <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                        }
+                    </select>
+                    <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                    <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@moveStartTime.Minute" @onchange="OnMoveStartMinuteChanged">
+                        @for (int m = 0; m <= 59; m++)
+                        {
+                            <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                        }
+                    </select>
+                </div>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+                <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "End time:" : "Godzina końca:")</label>
+                <div style="display: flex; gap: 4px; align-items: center;">
+                    <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@moveEndTime.Hour" @onchange="OnMoveEndHourChanged">
+                        @for (int h = 0; h <= 23; h++)
+                        {
+                            <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                        }
+                    </select>
+                    <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                    <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@moveEndTime.Minute" @onchange="OnMoveEndMinuteChanged">
+                        @for (int m = 0; m <= 59; m++)
+                        {
+                            <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                        }
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <div class="modal-actions-row" style="margin-top: 20px;">
+            <button class="btn" style="background-color: var(--primary-color); color: white; font-weight: 600; width: 100%;" @onclick="HandleSaveAsync" disabled="@IsBusy">
+                @if (IsBusy)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                    <span>@(CurrentLang == "en-US" ? "Updating..." : "Zapisywanie...")</span>
+                }
+                else
+                {
+                    <span>@(CurrentLang == "en-US" ? "Update timetable" : "Zaktualizuj termin")</span>
+                }
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public Lesson? Lesson { get; set; }
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<ScheduleMoveRequest> OnSave { get; set; }
+
+    private DateOnly moveDate = DateOnly.FromDateTime(DateTime.Today);
+    private TimeOnly moveStartTime = new(10, 0);
+    private TimeOnly moveEndTime = new(11, 30);
+
+    protected override void OnInitialized()
+    {
+        if (Lesson != null)
+        {
+            var start = Lesson.Start.Year < 2024 ? DateTime.Today.AddHours(Lesson.Start.Hour).AddMinutes(Lesson.Start.Minute) : Lesson.Start;
+            var end = Lesson.End.Year < 2024 ? start.AddHours(1.5) : Lesson.End;
+            moveDate = DateOnly.FromDateTime(start);
+            moveStartTime = TimeOnly.FromDateTime(start);
+            moveEndTime = TimeOnly.FromDateTime(end);
+        }
+    }
+
+    private void OnMoveStartHourChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int h))
+            moveStartTime = new TimeOnly(h, moveStartTime.Minute);
+    }
+
+    private void OnMoveStartMinuteChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int m))
+            moveStartTime = new TimeOnly(moveStartTime.Hour, m);
+    }
+
+    private void OnMoveEndHourChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int h))
+            moveEndTime = new TimeOnly(h, moveEndTime.Minute);
+    }
+
+    private void OnMoveEndMinuteChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int m))
+            moveEndTime = new TimeOnly(moveEndTime.Hour, m);
+    }
+
+    private async Task HandleSaveAsync()
+    {
+        var newStart = moveDate.ToDateTime(moveStartTime);
+        var newEnd = moveDate.ToDateTime(moveEndTime);
+        await OnSave.InvokeAsync(new ScheduleMoveRequest(newStart, newEnd));
+    }
+}

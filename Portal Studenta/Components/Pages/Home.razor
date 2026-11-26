@@ -9,6 +9,7 @@
 @inject Portal_Studenta.Services.ProfileService ProfileService
 @inject Portal_Studenta.Services.FirebaseService FirebaseService
 @inject Portal_Studenta.Services.NotificationService NotificationService
+@inject Portal_Studenta.Services.BackgroundSyncService BackgroundSyncService
 @inject IJSRuntime JS
 
 <style>
@@ -442,6 +443,35 @@
                 </div>
             </div>
 
+            @if (SelectedLesson.HasTask || SelectedLesson.HasExam)
+            {
+                bool isGlobalEntry = SelectedLesson.IsTaskOrExamGlobal;
+                bool canDeleteTaskOrExam = LessonModification.CanDeleteTaskOrExam(isGlobalEntry, AppState.HasManagementPrivileges);
+                <div style="background: rgba(255, 69, 58, 0.08); border: 1px solid rgba(255, 69, 58, 0.2); padding: 12px 14px; border-radius: 10px; margin-bottom: 14px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <div style="color: @(SelectedLesson.HasExam ? "var(--danger-color)" : "var(--warning-color)"); font-weight: 700; font-size: 0.85rem;">
+                                @(SelectedLesson.HasExam 
+                                    ? (CurrentLang == "en-US" ? "🚨 EXAM / TEST:" : "🚨 KOLOKWIUM / EGZAMIN:") 
+                                    : (CurrentLang == "en-US" ? "📝 HOMEWORK / TASK:" : "📝 ZADANIE DOMOWE:"))
+                            </div>
+                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalEntry ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalEntry ? "var(--color-starosta)" : "var(--primary-color)");">
+                                @(isGlobalEntry
+                                    ? (CurrentLang == "en-US" ? "👑 Starosta / Group" : "👑 Starosta / Grupa")
+                                    : (CurrentLang == "en-US" ? "👤 Private" : "👤 Prywatne"))
+                            </span>
+                        </div>
+                        @if (canDeleteTaskOrExam)
+                        {
+                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="ActionRemoveTaskOrExam" @onclick:stopPropagation="true">
+                                🗑️ @(CurrentLang == "en-US" ? "Delete" : "Usuń")
+                            </button>
+                        }
+                    </div>
+                    <p style="margin: 0; color: var(--text-main); font-size: 0.88rem; white-space: pre-wrap;">@SelectedLesson.TaskDetails</p>
+                </div>
+            }
+
             @if (!string.IsNullOrWhiteSpace(SelectedLesson.Desc))
             {
                 <div style="background: rgba(255,255,255,0.04); padding: 14px; border-radius: 10px; margin-bottom: 18px; border-left: 3px solid var(--border-color);">
@@ -449,21 +479,48 @@
                 </div>
             }
 
-            @if (AppState.HasManagementPrivileges)
+            @if (!SelectedLesson.IsCanceled && !SelectedLesson.IsPersonal)
+            {
+                <div class="modal-actions-row" style="margin-bottom: 12px; gap: 8px;">
+                    <button class="btn btn-primary" style="flex: 1; font-weight: 600;" @onclick="OpenNotesForLesson">
+                        📖 @(CurrentLang == "en-US" ? "Notes" : "Notatki")
+                    </button>
+                </div>
+            }
+
+            @{
+                bool isPersonalCustomEvent = SelectedLesson.IsPersonal || SelectedLesson.Type == "WŁASNE";
+                bool isStarCustomEvent = !isPersonalCustomEvent && SelectedLesson.Type == "STAR";
+            }
+            @if (AppState.HasManagementPrivileges || isPersonalCustomEvent)
             {
                 <h4 style="margin-top: 10px; margin-bottom: 12px; color: var(--color-starosta); font-size: 0.88rem; text-transform: uppercase; letter-spacing: 0.04em;">
-                    @(AppState.IsStarosta ? (CurrentLang == "en-US" ? "Starosta Actions" : "Akcje Starosty") : (CurrentLang == "en-US" ? "Admin Actions" : "Akcje Administratora"))
+                    @(isPersonalCustomEvent || isStarCustomEvent
+                        ? (CurrentLang == "en-US" ? "Event Actions" : "Akcje Wydarzenia")
+                        : (AppState.IsStarosta ? (CurrentLang == "en-US" ? "Starosta Actions" : "Akcje Starosty") : (CurrentLang == "en-US" ? "Admin Actions" : "Akcje Administratora")))
                 </h4>
                 <div class="modal-actions-row">
-                    <button class="btn btn-danger" @onclick="ToggleCancelLesson">
-                        @(SelectedLesson.IsCanceled ? (CurrentLang == "en-US" ? "Restore" : "Przywróć") : (CurrentLang == "en-US" ? "Cancel class" : "Odwołaj"))
-                    </button>
-                    <button class="btn" style="background-color: var(--color-wyklad); color: white;" @onclick="OpenMoveModal">
-                        @(CurrentLang == "en-US" ? "Reschedule" : "Przesuń")
-                    </button>
-                    <button class="btn" style="background-color: var(--color-lab); color: white;" @onclick="OpenRoomModal">
-                        @(CurrentLang == "en-US" ? "Change room" : "Zmień salę")
-                    </button>
+                    @if (isPersonalCustomEvent || isStarCustomEvent)
+                    {
+                        @if (isPersonalCustomEvent || (isStarCustomEvent && AppState.HasManagementPrivileges))
+                        {
+                            <button class="btn btn-danger" style="width: 100%; font-weight: 600;" @onclick="ActionDelete" @onclick:stopPropagation="true">
+                                🗑️ @(CurrentLang == "en-US" ? "Delete event" : "Usuń to wydarzenie")
+                            </button>
+                        }
+                    }
+                    else
+                    {
+                        <button class="btn btn-danger" @onclick="ToggleCancelLesson">
+                            @(SelectedLesson.IsCanceled ? (CurrentLang == "en-US" ? "Restore" : "Przywróć") : (CurrentLang == "en-US" ? "Cancel class" : "Odwołaj"))
+                        </button>
+                        <button class="btn" style="background-color: var(--color-wyklad); color: white;" @onclick="OpenMoveModal">
+                            @(CurrentLang == "en-US" ? "Reschedule" : "Przesuń")
+                        </button>
+                        <button class="btn" style="background-color: var(--color-lab); color: white;" @onclick="OpenRoomModal">
+                            @(CurrentLang == "en-US" ? "Change room" : "Zmień salę")
+                        </button>
+                    }
                 </div>
             }
         </div>
@@ -625,14 +682,14 @@
             moveEndTime = new TimeOnly(moveEndTime.Hour, m);
     }
     
-    private System.Timers.Timer? _timer;
-    private bool _isBackgroundRefreshing = false;
-
     protected override async Task OnInitializedAsync()
     {
         CurrentLang = AppState.Language;
         AppState.OnChange += OnAppStateChanged;
         ScheduleService.OnScheduleLoaded += OnScheduleDataChanged;
+        BackgroundSyncService.OnUiTick += OnBackgroundUiTick;
+        BackgroundSyncService.OnPollsUpdated += OnPollsUpdated;
+        BackgroundSyncService.Start();
 
         // Natychmiastowe wyświetlenie danych z pamięci podręcznej bez czekania na sieć (0 ms delay)
         var cachedEvents = ScheduleService.GetAllEvents();
@@ -646,33 +703,48 @@
             isSkeletonVisible = true;
         }
 
+        if (BackgroundSyncService.HasCachedPollsForCurrentGroup())
+        {
+            ApplyPolls(BackgroundSyncService.LatestPolls);
+        }
+
         // Asynchroniczne pobieranie danych i ankiet w tle bez blokowania pierwszego renderu
         _ = LoadDataAsync();
-        _ = LoadActivePollAsync();
+        _ = BackgroundSyncService.RefreshPollsNowAsync();
 
-        // Timer (10s) aktualizuje licznik trwających zajęć i odliczanie, sprawdza USOS oraz odświeża ankietę co 30s
-        _timer = new System.Timers.Timer(10000);
-        int pollCounter = 0;
-        _timer.Elapsed += async (s, e) => await InvokeAsync(async () =>
+        await Task.CompletedTask;
+    }
+
+    private void OnBackgroundUiTick()
+    {
+        _ = InvokeAsync(() =>
         {
             try
             {
                 RecalculateScheduleView();
-                CheckHourlyCacheRefresh();
-                if (++pollCounter % 3 == 0)
-                {
-                    await LoadActivePollAsync();
-                }
                 StateHasChanged();
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[Home] Timer refresh error: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"[Home] Background UI tick error: {ex.Message}");
             }
         });
-        _timer.Start();
+    }
 
-        await Task.CompletedTask;
+    private void OnPollsUpdated(IReadOnlyList<GroupPoll> polls)
+    {
+        _ = InvokeAsync(() =>
+        {
+            try
+            {
+                ApplyPolls(polls);
+                StateHasChanged();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Home] OnPollsUpdated error: {ex.Message}");
+            }
+        });
     }
 
     private void OnScheduleDataChanged()
@@ -687,7 +759,14 @@
     private void OnAppStateChanged()
     {
         CurrentLang = AppState.Language;
-        _ = LoadActivePollAsync();
+        if (string.IsNullOrEmpty(AppState.GroupCode))
+        {
+            ActivePoll = null;
+        }
+        else
+        {
+            _ = BackgroundSyncService.RefreshPollsNowAsync();
+        }
         InvokeAsync(StateHasChanged);
     }
 
@@ -748,7 +827,7 @@
             });
 
             // Jeśli minęła ponad godzina od ostatniego pobrania, odświeżamy w tle
-            CheckHourlyCacheRefresh();
+            _ = BackgroundSyncService.TriggerHourlyUsosRefreshIfNeededAsync();
         }
 
         // Pobranie ogłoszeń z Firebase
@@ -770,42 +849,6 @@
         RecalculateScheduleView();
         isSkeletonVisible = false;
         await InvokeAsync(StateHasChanged);
-    }
-
-    private void CheckHourlyCacheRefresh()
-    {
-        if (ScheduleService.HasUsosAuthError)
-        {
-            return;
-        }
-
-        if (!ScheduleService.IsCacheFresh && !_isBackgroundRefreshing)
-        {
-            _isBackgroundRefreshing = true;
-            int diff = (7 + (DateTime.Today.DayOfWeek - DayOfWeek.Monday)) % 7;
-            var thisMonday = DateTime.Today.AddDays(-diff);
-
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await ScheduleService.EnsureDataLoadedAsync(UsosApiService, thisMonday, 14, force: true);
-                }
-                catch (UnauthorizedAccessException authEx)
-                {
-                    Console.WriteLine($"[Home] Sesja USOS wygasła podczas odświeżania w tle: {authEx.Message}");
-                    UsosAuthService.NotifySessionExpired();
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[Home] Błąd godzinnego odświeżania USOS w tle: {ex.Message}");
-                }
-                finally
-                {
-                    _isBackgroundRefreshing = false;
-                }
-            });
-        }
     }
 
     private void RecalculateScheduleView()
@@ -968,6 +1011,59 @@
         }
     }
 
+    private async Task ActionRemoveTaskOrExam()
+    {
+        if (SelectedLesson == null) return;
+        bool removed = await ScheduleService.RemoveTaskOrExamAsync(SelectedLesson);
+        if (!removed)
+        {
+            Layout?.ShowToast(
+                CurrentLang == "en-US"
+                    ? "You do not have permission to delete a group entry."
+                    : "Brak uprawnień do usunięcia wpisu grupowego starosty.",
+                MainLayout.ToastType.Warning);
+            return;
+        }
+
+        Layout?.ShowToast(
+            CurrentLang == "en-US" ? "Exam / task removed." : "Kolokwium / zadanie zostało usunięte.",
+            MainLayout.ToastType.Info);
+        await LoadDataAsync();
+        AppState.NotifyStateChanged();
+    }
+
+    private async Task ActionDelete()
+    {
+        if (SelectedLesson != null)
+        {
+            bool isPersonalCustomEvent = SelectedLesson.IsPersonal || SelectedLesson.Type == "WŁASNE";
+            if (!isPersonalCustomEvent && !AppState.HasManagementPrivileges)
+            {
+                Layout?.ShowToast(
+                    CurrentLang == "en-US"
+                        ? "Only Starosta or Admin can delete group events."
+                        : "Tylko Starosta lub Admin może usunąć wydarzenie grupowe.",
+                    MainLayout.ToastType.Warning);
+                return;
+            }
+
+            await ScheduleService.DeleteCustomEventAsync(SelectedLesson);
+            CloseModals();
+            await LoadDataAsync();
+            AppState.NotifyStateChanged();
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Event deleted." : "Wydarzenie zostało usunięte.", MainLayout.ToastType.Info);
+        }
+    }
+
+    private void OpenNotesForLesson()
+    {
+        if (SelectedLesson != null)
+        {
+            CloseModals();
+            NavigationManager.NavigateTo("/notes");
+        }
+    }
+
     private async Task DeleteAnnouncement()
     {
         if (SelectedAnnouncement != null)
@@ -993,7 +1089,7 @@
         return id;
     }
 
-    private async Task LoadActivePollAsync()
+    private void ApplyPolls(IReadOnlyList<GroupPoll> polls)
     {
         if (string.IsNullOrEmpty(AppState.GroupCode))
         {
@@ -1003,7 +1099,6 @@
 
         try
         {
-            var polls = await FirebaseService.GetGroupPollsAsync(AppState.GroupCode);
             ActivePoll = polls.FirstOrDefault(p => !p.IsClosed);
             if (ActivePoll != null)
             {
@@ -1022,7 +1117,7 @@
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Home] Błąd LoadActivePollAsync: {ex.Message}");
+            Console.WriteLine($"[Home] Błąd ApplyPolls: {ex.Message}");
         }
     }
 
@@ -1051,9 +1146,8 @@
 
     public void Dispose()
     {
-        _timer?.Stop();
-        _timer?.Dispose();
-        _timer = null;
+        BackgroundSyncService.OnUiTick -= OnBackgroundUiTick;
+        BackgroundSyncService.OnPollsUpdated -= OnPollsUpdated;
         AppState.OnChange -= OnAppStateChanged;
         ScheduleService.OnScheduleLoaded -= OnScheduleDataChanged;
     }

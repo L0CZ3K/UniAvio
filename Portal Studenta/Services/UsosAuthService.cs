@@ -1,12 +1,13 @@
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Web;
 using Microsoft.Maui.Authentication;
 
 namespace Portal_Studenta.Services
 {
-    public class UsosAuthService
+    public partial class UsosAuthService
     {
         public static string ConsumerKey => UsosSecrets.ConsumerKey;
         public static string ConsumerSecret => UsosSecrets.ConsumerSecret;
@@ -14,10 +15,16 @@ namespace Portal_Studenta.Services
         public static readonly string CallbackUrl = "uniavio://callback";
 
         private readonly HttpClient _httpClient;
+        private readonly FirebaseAuthService? _firebaseAuthService;
 
-        public UsosAuthService()
+        public UsosAuthService(FirebaseAuthService? firebaseAuthService = null)
         {
-            _httpClient = new HttpClient();
+            _firebaseAuthService = firebaseAuthService;
+            _httpClient = CreateUsosHttpClient();
+            if (_firebaseAuthService != null)
+            {
+                OnSessionExpired += _firebaseAuthService.SignOut;
+            }
         }
 
         private static readonly byte[] FallbackEntropy = SHA256.HashData(Encoding.UTF8.GetBytes("UniAvio_OAuth_Fallback_Key_v1_" + Environment.MachineName));
@@ -169,30 +176,52 @@ namespace Portal_Studenta.Services
 
             try
             {
-                string url = $"{BaseUrl}/services/users/user?fields=id";
-                string header = GenerateOAuthHeader("GET", url, ConsumerKey, ConsumerSecret, token, secret, null, null, null);
-
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                req.Headers.Add("Authorization", header);
-
+                HttpResponseMessage resp;
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-                using var resp = await _httpClient.SendAsync(req, cts.Token);
 
-                if (resp.IsSuccessStatusCode)
+                if (UsosSecrets.IsProxyConfigured)
                 {
+                    var payload = JsonSerializer.Serialize(new
+                    {
+                        uni = "polsl",
+                        endpoint = "services/users/user?fields=id",
+                        token,
+                        tokenSecret = secret
+                    });
+                    using var req = new HttpRequestMessage(HttpMethod.Post, $"{UsosSecrets.OAuthProxyBaseUrl}/usos/proxy")
+                    {
+                        Content = new StringContent(payload, Encoding.UTF8, "application/json")
+                    };
+                    resp = await _httpClient.SendAsync(req, cts.Token);
+                }
+                else
+                {
+                    string url = $"{BaseUrl}/services/users/user?fields=id";
+                    string header = GenerateOAuthHeader("GET", url, ConsumerKey, ConsumerSecret, token, secret, null, null, null);
+
+                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                    req.Headers.Add("Authorization", header);
+                    resp = await _httpClient.SendAsync(req, cts.Token);
+                }
+
+                using (resp)
+                {
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        return true;
+                    }
+
+                    if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+                    {
+                        Console.WriteLine("[UsosAuthService] Wykryto unieważniony lub wygasły token USOS (401 Unauthorized). Reset sesji.");
+                        await LogoutAsync();
+                        NotifySessionExpired();
+                        return false;
+                    }
+
+                    // Inne kody (500, 502, 503) oznaczają chwilową niedostępność serwera USOS — nie wylogowujemy użytkownika
                     return true;
                 }
-
-                if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-                {
-                    Console.WriteLine("[UsosAuthService] Wykryto unieważniony lub wygasły token USOS (401 Unauthorized). Reset sesji.");
-                    await LogoutAsync();
-                    NotifySessionExpired();
-                    return false;
-                }
-
-                // Inne kody (500, 502, 503) oznaczają chwilową niedostępność serwera USOS — nie wylogowujemy użytkownika
-                return true;
             }
             catch (Exception ex)
             {
@@ -202,10 +231,12 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task LogoutAsync()
+        public Task LogoutAsync()
         {
             RemoveToken("usos_access_token");
             RemoveToken("usos_access_token_secret");
+            _firebaseAuthService?.SignOut();
+            return Task.CompletedTask;
         }
 
         public async Task<(bool success, string error)> AuthenticateAsync()
@@ -213,10 +244,12 @@ namespace Portal_Studenta.Services
             try
             {
                 // 1. Zdobądź Request Token
-                var (requestToken, requestTokenSecret) = await GetRequestTokenAsync();
+                var (requestToken, requestTokenSecret, proxyAuthorizeUrl) = await GetRequestTokenAsync();
 
                 // 2. Otwórz przeglądarkę dla użytkownika
-                string authUrl = $"{BaseUrl}/services/oauth/authorize?oauth_token={requestToken}";
+                string authUrl = !string.IsNullOrWhiteSpace(proxyAuthorizeUrl)
+                    ? proxyAuthorizeUrl
+                    : $"{BaseUrl}/services/oauth/authorize?oauth_token={requestToken}";
                 
                 string verifier = "";
 
@@ -261,6 +294,19 @@ namespace Portal_Studenta.Services
                 // 4. Zapisz Access Token
                 await SetTokenAsync("usos_access_token", accessToken);
                 await SetTokenAsync("usos_access_token_secret", accessTokenSecret);
+
+                // 5. Jeśli skonfigurowano Cloudflare Worker + Firebase Web API Key, wymień sesję USOS na Firebase idToken
+                if (_firebaseAuthService != null && UsosSecrets.IsProxyConfigured && !string.IsNullOrWhiteSpace(UsosSecrets.FirebaseWebApiKey))
+                {
+                    try
+                    {
+                        await _firebaseAuthService.ExchangeUsosTokensAsync(accessToken, accessTokenSecret, "polsl");
+                    }
+                    catch (Exception fbEx)
+                    {
+                        Console.WriteLine($"[UsosAuthService] Wymiana tokena Firebase przy logowaniu nie powiodła się: {fbEx.GetType().Name}");
+                    }
+                }
 
                 return (true, "");
             }
@@ -400,38 +446,154 @@ namespace Portal_Studenta.Services
             return tcs.Task;
         }
 
-        private async Task<(string token, string secret)> GetRequestTokenAsync()
+        private static void TrySyncServerTime(HttpResponseMessage response, string? responseBody = null)
         {
-            string url = $"{BaseUrl}/services/oauth/request_token";
+            try
+            {
+                if (response.Headers.Date.HasValue)
+                {
+                    var serverUtc = response.Headers.Date.Value.ToUnixTimeSeconds();
+                    var localUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    OAuth1Helper.ServerTimeOffsetSeconds = serverUtc - localUtc;
+                }
+                
+                if (!string.IsNullOrEmpty(responseBody))
+                {
+                    var match = System.Text.RegularExpressions.Regex.Match(responseBody, @"now\s+(\d+)");
+                    if (match.Success && long.TryParse(match.Groups[1].Value, out var serverNow))
+                    {
+                        var localUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        OAuth1Helper.ServerTimeOffsetSeconds = serverNow - localUtc;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private async Task<(string token, string secret, string? authorizeUrl)> GetRequestTokenAsync(bool isRetry = false)
+        {
             string scopes = "offline_access|studies|grades|cards";
+
+            if (UsosSecrets.IsProxyConfigured)
+            {
+                var payloadJson = JsonSerializer.Serialize(new
+                {
+                    uni = "polsl",
+                    callbackUrl = CallbackUrl,
+                    scopes
+                });
+
+                using var proxyRequest = new HttpRequestMessage(HttpMethod.Post, $"{UsosSecrets.OAuthProxyBaseUrl}/oauth/request-token")
+                {
+                    Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
+                };
+
+                using var proxyResponse = await _httpClient.SendAsync(proxyRequest);
+                var proxyBody = await proxyResponse.Content.ReadAsStringAsync();
+                if (!proxyResponse.IsSuccessStatusCode)
+                {
+                    throw new Exception(proxyBody);
+                }
+
+                using var doc = JsonDocument.Parse(proxyBody);
+                var root = doc.RootElement;
+                var oauthToken = root.GetProperty("oauth_token").GetString()!;
+                var oauthTokenSecret = root.GetProperty("oauth_token_secret").GetString()!;
+                var authorizeUrl = root.TryGetProperty("authorize_url", out var authUrlEl) && authUrlEl.ValueKind == JsonValueKind.String
+                    ? authUrlEl.GetString()
+                    : null;
+
+                return (oauthToken, oauthTokenSecret, authorizeUrl);
+            }
+
+            string url = $"{BaseUrl}/services/oauth/request_token";
             string header = GenerateOAuthHeader("POST", url, ConsumerKey, ConsumerSecret, null, null, CallbackUrl, null, scopes);
             
-            var request = new HttpRequestMessage(HttpMethod.Post, $"{url}?scopes={Uri.EscapeDataString(scopes)}");
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{url}?scopes={Uri.EscapeDataString(scopes)}")
+            {
+                Content = new ByteArrayContent(Array.Empty<byte>())
+                {
+                    Headers = { ContentType = new MediaTypeHeaderValue("application/x-www-form-urlencoded") }
+                }
+            };
             request.Headers.Add("Authorization", header);
 
             var response = await _httpClient.SendAsync(request);
+            TrySyncServerTime(response);
+
             if (!response.IsSuccessStatusCode) {
                 var err = await response.Content.ReadAsStringAsync();
+                TrySyncServerTime(response, err);
+
+                if (!isRetry && (err.Contains("Expired timestamp", StringComparison.OrdinalIgnoreCase) || err.Contains("timestamp", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.WriteLine($"[UsosAuthService] Wykryto przesunięcie czasu urządzenia ({OAuth1Helper.ServerTimeOffsetSeconds}s). Ponawiam próbę z synchronizacją.");
+                    return await GetRequestTokenAsync(isRetry: true);
+                }
+
                 throw new Exception(err);
             }
             
             var content = await response.Content.ReadAsStringAsync();
             var parsed = HttpUtility.ParseQueryString(content);
             
-            return (parsed["oauth_token"]!, parsed["oauth_token_secret"]!);
+            return (parsed["oauth_token"]!, parsed["oauth_token_secret"]!, null);
         }
 
-        private async Task<(string token, string secret)> GetAccessTokenAsync(string requestToken, string requestTokenSecret, string verifier)
+        private async Task<(string token, string secret)> GetAccessTokenAsync(string requestToken, string requestTokenSecret, string verifier, bool isRetry = false)
         {
+            if (UsosSecrets.IsProxyConfigured)
+            {
+                var payloadJson = JsonSerializer.Serialize(new
+                {
+                    uni = "polsl",
+                    oauthToken = requestToken,
+                    oauthTokenSecret = requestTokenSecret,
+                    oauthVerifier = verifier
+                });
+
+                using var proxyRequest = new HttpRequestMessage(HttpMethod.Post, $"{UsosSecrets.OAuthProxyBaseUrl}/oauth/access-token")
+                {
+                    Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
+                };
+
+                using var proxyResponse = await _httpClient.SendAsync(proxyRequest);
+                var proxyBody = await proxyResponse.Content.ReadAsStringAsync();
+                if (!proxyResponse.IsSuccessStatusCode)
+                {
+                    throw new Exception(proxyBody);
+                }
+
+                using var doc = JsonDocument.Parse(proxyBody);
+                var root = doc.RootElement;
+                return (root.GetProperty("oauth_token").GetString()!, root.GetProperty("oauth_token_secret").GetString()!);
+            }
+
             string url = $"{BaseUrl}/services/oauth/access_token";
             string header = GenerateOAuthHeader("POST", url, ConsumerKey, ConsumerSecret, requestToken, requestTokenSecret, null, verifier, null);
             
-            var request = new HttpRequestMessage(HttpMethod.Post, url);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new ByteArrayContent(Array.Empty<byte>())
+                {
+                    Headers = { ContentType = new MediaTypeHeaderValue("application/x-www-form-urlencoded") }
+                }
+            };
             request.Headers.Add("Authorization", header);
 
             var response = await _httpClient.SendAsync(request);
+            TrySyncServerTime(response);
+
             if (!response.IsSuccessStatusCode) {
                 var err = await response.Content.ReadAsStringAsync();
+                TrySyncServerTime(response, err);
+
+                if (!isRetry && (err.Contains("Expired timestamp", StringComparison.OrdinalIgnoreCase) || err.Contains("timestamp", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.WriteLine($"[UsosAuthService] Wykryto przesunięcie czasu urządzenia ({OAuth1Helper.ServerTimeOffsetSeconds}s). Ponawiam próbę wymiany tokenu.");
+                    return await GetAccessTokenAsync(requestToken, requestTokenSecret, verifier, isRetry: true);
+                }
+
                 throw new Exception(err);
             }
             

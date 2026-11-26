@@ -6,6 +6,7 @@
 @inject Portal_Studenta.Services.FirebaseService FirebaseService
 @inject Portal_Studenta.Services.ScheduleService ScheduleService
 @inject Portal_Studenta.Services.NotificationService NotificationService
+@inject Portal_Studenta.Services.BackgroundSyncService BackgroundSyncService
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IDisposable
@@ -405,6 +406,8 @@
             return;
         }
 
+        BackgroundSyncService.Start();
+
         // Asynchroniczna weryfikacja aktywności tokenu w USOS przy starcie
         _ = Task.Run(async () =>
         {
@@ -452,6 +455,18 @@
             catch (Exception ex)
             {
                 Console.WriteLine($"[MainLayout] Startup user session check error: {ex.Message}");
+            }
+        });
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await CheckAppVersionAsync();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[MainLayout] Startup version check error: {ex.Message}");
             }
         });
     }
@@ -522,9 +537,106 @@
         InvokeAsync(StateHasChanged);
     }
 
+    private static bool _versionCheckPerformed = false;
+
+    private async Task CheckAppVersionAsync()
+    {
+        if (_versionCheckPerformed) return;
+        _versionCheckPerformed = true;
+
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
+            client.DefaultRequestHeaders.Add("User-Agent", "UniAvio");
+
+            var response = await client.GetAsync("https://api.github.com/repos/L0CZ3K/UniAvio/releases?per_page=1");
+            if (response.IsSuccessStatusCode)
+            {
+                var json = await response.Content.ReadAsStringAsync();
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0)
+                {
+                    var latestRelease = doc.RootElement[0];
+                    if (latestRelease.TryGetProperty("tag_name", out var tagProp))
+                    {
+                        var latestTag = tagProp.GetString() ?? "";
+                        string currentVersion;
+                        try
+                        {
+                            currentVersion = AppInfo.Current.VersionString;
+                        }
+                        catch
+                        {
+                            currentVersion = "1.0.0-preview.1";
+                        }
+
+                        if (IsVersionNewer(currentVersion, latestTag))
+                        {
+                            await InvokeAsync(() =>
+                            {
+                                ShowToast(
+                                    CurrentLang == "en-US"
+                                        ? $"UniAvio is outdated! New version available: {latestTag}"
+                                        : $"Aplikacja jest nieaktualna! Dostępna nowa wersja: {latestTag}",
+                                    ToastType.Warning
+                                );
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[MainLayout] CheckAppVersion error: {ex.Message}");
+        }
+    }
+
+    private static bool IsVersionNewer(string currentVer, string remoteVer)
+    {
+        if (string.IsNullOrWhiteSpace(remoteVer)) return false;
+        if (string.IsNullOrWhiteSpace(currentVer)) return true;
+
+        currentVer = currentVer.Trim().TrimStart('v', 'V');
+        remoteVer = remoteVer.Trim().TrimStart('v', 'V');
+
+        if (string.Equals(currentVer, remoteVer, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var curParts = currentVer.Split('-', 2);
+        var remParts = remoteVer.Split('-', 2);
+
+        if (Version.TryParse(curParts[0], out var curV) && Version.TryParse(remParts[0], out var remV))
+        {
+            if (remV > curV) return true;
+            if (remV < curV) return false;
+        }
+
+        if (remParts.Length > 1 && curParts.Length > 1)
+        {
+            int curNum = ExtractTrailingNumber(curParts[1]);
+            int remNum = ExtractTrailingNumber(remParts[1]);
+            if (remNum > curNum) return true;
+            if (remNum < curNum) return false;
+        }
+        else if (remParts.Length == 1 && curParts.Length > 1)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static int ExtractTrailingNumber(string s)
+    {
+        var digits = new string(s.Where(char.IsDigit).ToArray());
+        return int.TryParse(digits, out int val) ? val : 0;
+    }
+
     private async Task PerformLogoutAsync()
     {
         FirebaseService.UnsubscribeAllSubscriptions();
+        BackgroundSyncService.ClearCachedState();
         await AuthService.LogoutAsync();
         ProfileService.Clear();
         ScheduleService.Clear();

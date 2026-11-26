@@ -24,6 +24,8 @@ namespace Portal_Studenta.Models
         public bool HasExam { get; set; }
         public bool HasTask { get; set; }
         public string TaskDetails { get; set; } = string.Empty;
+        public bool IsTaskOrExamGlobal { get; set; }
+        public string TaskAuthorId { get; set; } = string.Empty;
 
         // --- ID KURSU I JEDNOSTKI USOS ---
         public string CourseId { get; set; } = string.Empty;

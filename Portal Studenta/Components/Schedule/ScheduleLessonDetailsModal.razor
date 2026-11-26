@@ -1,0 +1,193 @@
+@namespace Portal_Studenta.Components.Schedule
+@using Portal_Studenta.Models
+
+@if (Lesson != null)
+{
+    var actStart = ShowModified ? Lesson.Start : (Lesson.OriginalStart != default ? Lesson.OriginalStart : Lesson.Start);
+    var actEnd = ShowModified ? Lesson.End : (Lesson.OriginalEnd != default ? Lesson.OriginalEnd : Lesson.End);
+    var actPlace = ShowModified ? Lesson.Place : (!string.IsNullOrEmpty(Lesson.OriginalPlace) ? Lesson.OriginalPlace : Lesson.Place);
+
+    <div class="modal-overlay active" @onclick="OnClose">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-sheet-handle"></div>
+            <button class="close-modal" @onclick="OnClose">&times;</button>
+
+            <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+                <span class="type-pill" style="background-color: @BorderColor; color: @(Lesson.Type.ToUpper() == "CW" ? "#000" : "#fff"); font-weight: 600;">@Lesson.Type</span>
+                @if (Lesson.IsCanceled && ShowModified)
+                {
+                    <span class="type-pill" style="background: rgba(255, 69, 58, 0.15); color: var(--danger-color); font-weight: 600;">
+                        @(CurrentLang == "en-US" ? "CANCELLED" : "ODWOŁANE")
+                    </span>
+                }
+                @if (Lesson.IsPersonal)
+                {
+                    <span class="type-pill" style="background: rgba(10, 132, 255, 0.15); color: var(--primary-color); font-weight: 600;">
+                        @(CurrentLang == "en-US" ? "CUSTOM" : "WŁASNE")
+                    </span>
+                }
+            </div>
+
+            <h2 class="modal-title">@Lesson.Title</h2>
+
+            <div class="modal-info-box">
+                <div class="modal-info-row">
+                    <span class="modal-info-label">🕒 @(CurrentLang == "en-US" ? "Time:" : "Godzina:")</span>
+                    <span class="modal-info-value">@actStart.ToString("HH:mm") – @actEnd.ToString("HH:mm") (@actStart.ToString("dd.MM.yyyy"))</span>
+                </div>
+                <div class="modal-info-row">
+                    <span class="modal-info-label">📍 @(CurrentLang == "en-US" ? "Room:" : "Sala:")</span>
+                    <span class="modal-info-value">@actPlace</span>
+                </div>
+                <div class="modal-info-row">
+                    <span class="modal-info-label">👤 @(CurrentLang == "en-US" ? "Lecturer:" : "Wykładowca:")</span>
+                    <span class="modal-info-value">@Lesson.Person</span>
+                </div>
+                <div class="modal-info-row">
+                    <span class="modal-info-label">👥 @(CurrentLang == "en-US" ? "Group:" : "Grupa:")</span>
+                    <span class="modal-info-value">Gr. @Lesson.Group</span>
+                </div>
+            </div>
+
+            @if (!string.IsNullOrEmpty(Lesson.Desc))
+            {
+                <div style="background: rgba(255,255,255,0.04); padding: 12px 14px; border-radius: 10px; margin-bottom: 16px; border-left: 3px solid var(--border-color);">
+                    <p style="color: var(--text-muted); font-size: 0.9rem; margin: 0; line-height: 1.5; white-space: pre-wrap;">@Lesson.Desc</p>
+                </div>
+            }
+
+            @if ((Lesson.HasTask || Lesson.HasExam) && ShowModified)
+            {
+                bool isGlobalEntry = Lesson.IsTaskOrExamGlobal;
+                bool canDeleteTaskOrExam = LessonModification.CanDeleteTaskOrExam(isGlobalEntry, HasManagementPrivileges);
+                <div style="background: rgba(255, 159, 10, 0.1); border-left: 3px solid @(Lesson.HasExam ? "var(--danger-color)" : "var(--warning-color)"); padding: 12px 14px; border-radius: 10px; margin-bottom: 16px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <h4 style="color: @(Lesson.HasExam ? "var(--danger-color)" : "var(--warning-color)"); margin: 0; font-size: 0.95rem;">
+                                @(Lesson.HasExam
+                                    ? (CurrentLang == "en-US" ? "🚨 Exam!" : "🚨 Kolokwium!")
+                                    : (CurrentLang == "en-US" ? "📝 Homework / Task" : "📝 Zadanie domowe"))
+                            </h4>
+                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalEntry ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalEntry ? "var(--color-starosta)" : "var(--primary-color)");">
+                                @(isGlobalEntry
+                                    ? (CurrentLang == "en-US" ? "👑 Starosta / Group" : "👑 Starosta / Grupa")
+                                    : (CurrentLang == "en-US" ? "👤 Private" : "👤 Prywatne"))
+                            </span>
+                        </div>
+                        @if (canDeleteTaskOrExam)
+                        {
+                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="OnRemoveTaskOrExam" @onclick:stopPropagation="true" disabled="@IsBusy">
+                                🗑️ @(CurrentLang == "en-US" ? "Delete" : "Usuń")
+                            </button>
+                        }
+                    </div>
+                    <p style="margin: 0; color: var(--text-main); font-size: 0.88rem; white-space: pre-wrap;">@Lesson.TaskDetails</p>
+                </div>
+            }
+
+            <div style="padding-top: 8px;">
+                @if ((!Lesson.IsCanceled || !ShowModified) && !Lesson.IsPersonal)
+                {
+                    <div class="modal-actions-row" style="margin-bottom: 12px; gap: 8px;">
+                        <button class="btn btn-warning" style="flex: 1; font-weight: 600;" @onclick="OnOpenTask">
+                            📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")
+                        </button>
+                        <button class="btn btn-danger" style="flex: 1; font-weight: 600;" @onclick="OnOpenExam">
+                            🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolokwium")
+                        </button>
+                        <button class="btn btn-primary" style="flex: 1; font-weight: 600;" @onclick="OnOpenNotes">
+                            📖 @(CurrentLang == "en-US" ? "Notes" : "Notatki")
+                        </button>
+                    </div>
+                }
+
+                @{
+                    bool isPersonalCustomEvent = Lesson.IsPersonal || Lesson.Type == "WŁASNE";
+                    bool isStarCustomEvent = !isPersonalCustomEvent && Lesson.Type == "STAR";
+                }
+                @if (HasManagementPrivileges || isPersonalCustomEvent)
+                {
+                    bool isPastLesson = Lesson.End < DateTime.Now;
+                    <div style="background: rgba(249, 115, 22, 0.08); border: 1px solid rgba(249, 115, 22, 0.2); padding: 14px; border-radius: 12px; margin-top: 8px;">
+                        <p style="color: var(--color-starosta); font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em; margin: 0 0 10px 0; text-transform: uppercase;">
+                            @if (isPersonalCustomEvent)
+                            {
+                                <span>👤 @(CurrentLang == "en-US" ? "Personal Event" : "Twoje wydarzenie osobiste")</span>
+                            }
+                            else if (IsStarosta)
+                            {
+                                <span>👑 @(CurrentLang == "en-US" ? "Starosta Controls" : "Zarządzanie Starosty")</span>
+                            }
+                            else
+                            {
+                                <span>🛡️ @(CurrentLang == "en-US" ? "Admin Controls" : "Zarządzanie Admina")</span>
+                            }
+                        </p>
+                        @if (isPersonalCustomEvent || isStarCustomEvent)
+                        {
+                            @if (isPersonalCustomEvent || (isStarCustomEvent && HasManagementPrivileges))
+                            {
+                                <div class="modal-actions-row" style="flex-direction: column; gap: 8px;">
+                                    <button class="btn btn-danger" style="width: 100%; font-weight: 600;" @onclick="OnDeleteEvent" @onclick:stopPropagation="true" disabled="@IsBusy">
+                                        🗑️ @(CurrentLang == "en-US" ? "Delete event" : "Usuń to wydarzenie")
+                                    </button>
+                                </div>
+                            }
+                        }
+                        else if (isPastLesson)
+                        {
+                            <div style="background: rgba(255, 255, 255, 0.05); border: 1px dashed var(--border-color); border-radius: 8px; padding: 12px; text-align: center; color: var(--text-muted); font-size: 0.84rem; line-height: 1.4;">
+                                ⏳ @(CurrentLang == "en-US" ? "This class has already taken place. Modifications are locked." : "Te zajęcia już się odbyły. Modyfikacja w chmurze została zablokowana.")
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="modal-actions-row" style="flex-direction: column; gap: 8px;">
+                                @if (Lesson.IsCanceled)
+                                {
+                                    <button class="btn" style="width: 100%; background-color: var(--color-wyklad); color: white; font-weight: 600;" @onclick="OnCancelOrRestore" disabled="@IsBusy">
+                                        ↩️ @(CurrentLang == "en-US" ? "Restore class" : "Cofnij odwołanie")
+                                    </button>
+                                }
+                                else
+                                {
+                                    <div style="display: flex; gap: 8px; width: 100%;">
+                                        <button class="btn btn-danger" style="flex: 1; font-weight: 600;" @onclick="OnCancelOrRestore" disabled="@IsBusy">
+                                            @(CurrentLang == "en-US" ? "Cancel class" : "Odwołaj zajęcia")
+                                        </button>
+                                        <button class="btn" style="flex: 1; background-color: var(--color-starosta); color: white; font-weight: 600;" @onclick="OnOpenMove" disabled="@IsBusy">
+                                            @(CurrentLang == "en-US" ? "Reschedule" : "Przesuń termin")
+                                        </button>
+                                    </div>
+                                    <button class="btn" style="width: 100%; background-color: var(--primary-color); font-weight: 600; color: white;" @onclick="OnOpenRoom" disabled="@IsBusy">
+                                        @(CurrentLang == "en-US" ? "Change room" : "Zmień salę")
+                                    </button>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public Lesson? Lesson { get; set; }
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public bool ShowModified { get; set; } = true;
+    [Parameter] public string BorderColor { get; set; } = "var(--border-color, #334155)";
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public bool HasManagementPrivileges { get; set; }
+    [Parameter] public bool IsStarosta { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnOpenTask { get; set; }
+    [Parameter] public EventCallback OnOpenExam { get; set; }
+    [Parameter] public EventCallback OnOpenNotes { get; set; }
+    [Parameter] public EventCallback OnRemoveTaskOrExam { get; set; }
+    [Parameter] public EventCallback OnDeleteEvent { get; set; }
+    [Parameter] public EventCallback OnCancelOrRestore { get; set; }
+    [Parameter] public EventCallback OnOpenMove { get; set; }
+    [Parameter] public EventCallback OnOpenRoom { get; set; }
+}

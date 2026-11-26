@@ -1,0 +1,92 @@
+@namespace Portal_Studenta.Components.Profile
+@using Portal_Studenta.Services
+
+<div class="modal-overlay active" @onclick="OnClose">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-sheet-handle"></div>
+        <button class="close-modal" @onclick="OnClose">&times;</button>
+
+        <h2 class="modal-title">
+            @(CurrentLang == "en-US" ? "🎓 Select University" : "🎓 Wybór uczelni")
+        </h2>
+        <p style="color: var(--text-muted); font-size: 0.88rem; margin-top: -6px; margin-bottom: 16px;">
+            @(CurrentLang == "en-US" ? "Choose your active university to connect with USOS." : "Wybierz swoją uczelnię, aby połączyć się z USOS.")
+        </p>
+
+        <!-- Pasek wyszukiwania uczelni -->
+        <div style="position: relative; margin-bottom: 14px;">
+            <input type="text" class="form-control"
+                   style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 14px 10px 38px; border-radius: 10px; width: 100%; font-size: 0.92rem;"
+                   placeholder='@(CurrentLang == "en-US" ? "Search university or city..." : "Szukaj uczelni lub miasta...")'
+                   @bind="uniSearchQuery"
+                   @bind:event="oninput" />
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                 style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--text-muted); pointer-events: none;">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; max-height: 320px; overflow-y: auto;">
+            @if (!FilteredUnis.Any())
+            {
+                <div style="text-align: center; padding: 28px 16px; color: var(--text-muted); font-size: 0.9rem;">
+                    @(CurrentLang == "en-US" ? "No universities found matching your search." : "Nie znaleziono uczelni pasującej do wyszukiwania.")
+                </div>
+            }
+            else
+            {
+                @foreach (var uni in FilteredUnis)
+                {
+                    var isSelected = SelectedUni.Code.Equals(uni.Code, StringComparison.OrdinalIgnoreCase);
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-radius: 12px; background: var(--input-bg); border: 1px solid @(isSelected ? "var(--primary-color)" : "var(--border-color)"); cursor: pointer; transition: all 0.15s ease;"
+                         @onclick="() => OnSelectUniversity.InvokeAsync(uni)">
+                        <div style="display: flex; flex-direction: column; gap: 2px;">
+                            <span style="font-weight: 600; color: var(--text-main); font-size: 0.95rem;">@uni.FullName</span>
+                            <span style="font-size: 0.78rem; color: var(--text-muted);">@uni.Cities</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            @if (isSelected)
+                            {
+                                <span class="profile-pill pill-uni">✓ @(CurrentLang == "en-US" ? "Active" : "Aktywna")</span>
+                            }
+                            else if (uni.IsSupported)
+                            {
+                                <span class="profile-pill">@uni.ShortName</span>
+                            }
+                            else
+                            {
+                                <span class="profile-pill" style="opacity: 0.6;">@(CurrentLang == "en-US" ? "Beta" : "Wkrótce")</span>
+                            }
+                        </div>
+                    </div>
+                }
+            }
+        </div>
+
+        <div class="modal-actions-row">
+            <button class="btn btn-secondary" style="width: 100%;" @onclick="OnClose">
+                @(CurrentLang == "en-US" ? "Close" : "Zamknij")
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public List<UniversityInfo> AvailableUnis { get; set; } = new();
+    [Parameter] public UniversityInfo SelectedUni { get; set; } = new();
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<UniversityInfo> OnSelectUniversity { get; set; }
+
+    private string uniSearchQuery = "";
+
+    private IEnumerable<UniversityInfo> FilteredUnis =>
+        string.IsNullOrWhiteSpace(uniSearchQuery)
+            ? AvailableUnis
+            : AvailableUnis.Where(u =>
+                (u.FullName?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (u.ShortName?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (u.Code?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (u.Cities?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false));
+}

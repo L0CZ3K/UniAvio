@@ -260,5 +260,235 @@ namespace PortalStudenta.Tests
 
             Assert.Equal(100, generatedIds.Count);
         }
+
+        // --- TESTY FILTROWANIA POWIADOMIEŃ I DOPASOWANIA MODYFIKACJI DO PLANU STUDENTA ---
+
+        [Theory]
+        [InlineData(null, "ALL")]
+        [InlineData("", "ALL")]
+        [InlineData("   ", "ALL")]
+        [InlineData("ALL", "ALL")]
+        [InlineData("all", "ALL")]
+        [InlineData("Cały rok", "ALL")]
+        [InlineData("caly rok", "ALL")]
+        [InlineData("1", "1")]
+        [InlineData("Gr. 1", "1")]
+        [InlineData("gr 1", "1")]
+        [InlineData("Gr.1", "1")]
+        [InlineData("Gr1", "1")]
+        [InlineData("Grupa 2", "2")]
+        [InlineData("GR__1", "1")]
+        [InlineData("G/1", "G/1")]
+        public void NormalizeGroupIdentifier_CleansPrefixesAndMapsEmptyOrAllToAll(string? input, string expected)
+        {
+            Assert.Equal(expected, ScheduleLogic.NormalizeGroupIdentifier(input));
+        }
+
+        [Fact]
+        public void FindMatchingStudentLesson_DifferentGroupAndDifferentDay_ReturnsNull()
+        {
+            // Student ma zajęcia z Grupy 2 w środę o 12:00
+            var studentLessons = new List<Lesson>
+            {
+                new Lesson
+                {
+                    Id = 101,
+                    Title = "Algorytmy i Struktury Danych",
+                    Type = "LAB",
+                    Start = new DateTime(2026, 11, 18, 12, 0, 0),
+                    End = new DateTime(2026, 11, 18, 13, 30, 0),
+                    Group = "2"
+                }
+            };
+
+            // Odwołanie dotyczy Grupy 1 we wtorek o 10:00 tego samego przedmiotu
+            var match = ScheduleLogic.FindMatchingStudentLesson(
+                studentLessons,
+                "Algorytmy i Struktury Danych",
+                "LAB",
+                new DateTime(2026, 11, 17, 10, 0, 0),
+                "1");
+
+            Assert.Null(match);
+        }
+
+        [Fact]
+        public void FindMatchingStudentLesson_SameTimeDifferentLabGroup_ReturnsNull()
+        {
+            // Student ma laboratorium Grupy 2 we wtorek o 10:00
+            var studentLessons = new List<Lesson>
+            {
+                new Lesson
+                {
+                    Id = 102,
+                    Title = "Programowanie Obiektowe",
+                    Type = "LAB",
+                    Start = new DateTime(2026, 11, 17, 10, 0, 0),
+                    End = new DateTime(2026, 11, 17, 11, 30, 0),
+                    Group = "2"
+                }
+            };
+
+            // Odwołanie dotyczy Grupy 1 o dokładnie tej samej godzinie (wtorek 10:00)
+            var match = ScheduleLogic.FindMatchingStudentLesson(
+                studentLessons,
+                "Programowanie Obiektowe",
+                "LAB",
+                new DateTime(2026, 11, 17, 10, 0, 0),
+                "1");
+
+            Assert.Null(match);
+        }
+
+        [Theory]
+        [InlineData("1", "1")]
+        [InlineData("1", "Gr. 1")]
+        [InlineData("Gr. 1", "gr 1")]
+        [InlineData("Grupa 1", "1")]
+        [InlineData("Gr1", "Gr. 1")]
+        public void FindMatchingStudentLesson_SameGroupAndTime_MatchesAcrossGroupFormats(string studentGroup, string eventTargetGroup)
+        {
+            var slotStart = new DateTime(2026, 11, 17, 10, 0, 0);
+            var expectedLesson = new Lesson
+            {
+                Id = 103,
+                Title = "Systemy Operacyjne",
+                Type = "LAB",
+                Start = slotStart,
+                End = slotStart.AddMinutes(90),
+                Group = studentGroup
+            };
+            var studentLessons = new List<Lesson> { expectedLesson };
+
+            var match = ScheduleLogic.FindMatchingStudentLesson(
+                studentLessons,
+                "Systemy Operacyjne",
+                "LAB",
+                slotStart,
+                eventTargetGroup);
+
+            Assert.Same(expectedLesson, match);
+        }
+
+        [Fact]
+        public void FindMatchingStudentLesson_AllTargetGroup_MatchesSameTimeOnly()
+        {
+            var tuesday10 = new DateTime(2026, 11, 17, 10, 0, 0);
+            var tuesday14 = new DateTime(2026, 11, 17, 14, 0, 0);
+
+            var lessonAt10 = new Lesson
+            {
+                Id = 201,
+                Title = "Matematyka Dyskretna",
+                Type = "WYK",
+                Start = tuesday10,
+                End = tuesday10.AddMinutes(90),
+                Group = "1"
+            };
+            var lessonAt14 = new Lesson
+            {
+                Id = 202,
+                Title = "Matematyka Dyskretna",
+                Type = "WYK",
+                Start = tuesday14,
+                End = tuesday14.AddMinutes(90),
+                Group = "1"
+            };
+
+            // Student z wykładem o 10:00 pasuje do odwołania TargetGroup="ALL" o 10:00
+            var matchForStudentAt10 = ScheduleLogic.FindMatchingStudentLesson(
+                new[] { lessonAt10 },
+                "Matematyka Dyskretna",
+                "WYK",
+                tuesday10,
+                "ALL");
+            Assert.Same(lessonAt10, matchForStudentAt10);
+
+            // Student z wykładem o 14:00 NIE pasuje do odwołania TargetGroup="ALL" o 10:00
+            var matchForStudentAt14 = ScheduleLogic.FindMatchingStudentLesson(
+                new[] { lessonAt14 },
+                "Matematyka Dyskretna",
+                "WYK",
+                tuesday10,
+                "ALL");
+            Assert.Null(matchForStudentAt14);
+        }
+
+        [Fact]
+        public void ApplyModifications_AllTargetGroupModification_AppliesOnlyToMatchingSlot()
+        {
+            var tuesday10 = new DateTime(2026, 11, 17, 10, 0, 0);
+            var tuesday14 = new DateTime(2026, 11, 17, 14, 0, 0);
+
+            var lecture10 = new Lesson
+            {
+                Title = "Matematyka Dyskretna",
+                Type = "WYK",
+                Start = tuesday10,
+                End = tuesday10.AddMinutes(90),
+                Group = "1"
+            };
+            var lecture14 = new Lesson
+            {
+                Title = "Matematyka Dyskretna",
+                Type = "WYK",
+                Start = tuesday14,
+                End = tuesday14.AddMinutes(90),
+                Group = "1"
+            };
+
+            var modKeyAll = ScheduleLogic.GetGroupEventLessonKey("Matematyka Dyskretna", "WYK", tuesday10, "ALL");
+            var modifications = new Dictionary<string, LessonModification>(StringComparer.OrdinalIgnoreCase)
+            {
+                [modKeyAll] = new LessonModification
+                {
+                    LessonKey = modKeyAll,
+                    Title = "Matematyka Dyskretna",
+                    OriginalStart = tuesday10,
+                    IsCanceled = true,
+                    CancelReason = "Konferencja naukowa"
+                }
+            };
+
+            ScheduleLogic.ApplyModifications(new List<Lesson> { lecture10, lecture14 }, modifications);
+
+            Assert.True(lecture10.IsCanceled);
+            Assert.Equal("Konferencja naukowa", lecture10.Desc);
+            Assert.False(lecture14.IsCanceled);
+        }
+
+        [Fact]
+        public void FindMatchingStudentLesson_NullOrEmptyLessons_ReturnsNullSafely()
+        {
+            var slotStart = new DateTime(2026, 11, 17, 10, 0, 0);
+
+            Assert.Null(ScheduleLogic.FindMatchingStudentLesson(null, "Fizyka", "WYK", slotStart, "1"));
+            Assert.Null(ScheduleLogic.FindMatchingStudentLesson(Array.Empty<Lesson>(), "Fizyka", "WYK", slotStart, "1"));
+            Assert.Null(ScheduleLogic.FindMatchingStudentLesson(new Lesson?[] { null! }!, "Fizyka", "WYK", slotStart, "1"));
+        }
+
+        [Theory]
+        [InlineData("Język angielski B2.1", "LEKT", "Gr. 1")]
+        [InlineData("Analiza 1/2", "WYK", "ALL")]
+        [InlineData("C# .NET / Zaawansowane [sem. 3]", "ĆW.", "G/1")]
+        public void GetGroupEventLessonKey_SpecialCharactersInTitle_MatchesGetLessonKey(string title, string type, string group)
+        {
+            var baseStart = new DateTime(2026, 11, 19, 10, 15, 0);
+            var lesson = new Lesson
+            {
+                Title = title,
+                Type = type,
+                Start = baseStart,
+                Group = group
+            };
+
+            var lessonKey = ScheduleLogic.GetLessonKey(lesson);
+            var groupEventKey = ScheduleLogic.GetGroupEventLessonKey(title, type, baseStart, group);
+
+            Assert.Equal(lessonKey, groupEventKey);
+            Assert.DoesNotContain(".", lessonKey);
+            Assert.DoesNotContain("/", lessonKey);
+            Assert.DoesNotContain(" ", lessonKey);
+        }
     }
 }

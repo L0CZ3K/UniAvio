@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Portal_Studenta.Models;
 
 namespace Portal_Studenta.Services
@@ -12,6 +13,47 @@ namespace Portal_Studenta.Services
     {
         public const int DefaultCacheValidityMinutes = 60;
 
+        private static readonly Regex GroupPrefixRegex = new(
+            @"^(?:grupa|group|gr)(?:[\s\._]+|(?=\d))",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        /// <summary>
+        /// Normalizuje identyfikator grupy zajęciowej do porównań (usuwa prefiksy typu "Gr.", "Grupa", pusty lub "ALL" mapuje na "ALL").
+        /// </summary>
+        public static string NormalizeGroupIdentifier(string? group)
+        {
+            if (string.IsNullOrWhiteSpace(group)) return "ALL";
+
+            var trimmed = group.Trim();
+            if (trimmed.Equals("ALL", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Equals("CAŁY ROK", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Equals("CALY ROK", StringComparison.OrdinalIgnoreCase))
+            {
+                return "ALL";
+            }
+
+            var cleaned = GroupPrefixRegex.Replace(trimmed, string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(cleaned) || cleaned.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+            {
+                return "ALL";
+            }
+
+            return cleaned.ToUpperInvariant();
+        }
+
+        /// <summary>
+        /// Generuje stabilny, bezpieczny klucz wydarzenia grupowego / modyfikacji zajęć spójny z GetLessonKey.
+        /// </summary>
+        public static string GetGroupEventLessonKey(string? title, string? type, DateTime baseStart, string? targetGroup)
+        {
+            var safeTitle = string.IsNullOrWhiteSpace(title) ? "UNTITLED" : title.Trim();
+            var safeType = string.IsNullOrWhiteSpace(type) ? "EVENT" : type.Trim();
+            var safeGroup = string.IsNullOrWhiteSpace(targetGroup) ? "ALL" : targetGroup.Trim();
+
+            var rawKey = $"{safeTitle}_{safeType}_{baseStart:yyyyMMddHHmm}_{safeGroup}".ToUpperInvariant();
+            return FirebaseSecurityHelper.SanitizeKey(rawKey);
+        }
+
         /// <summary>
         /// Generuje stabilny, bezpieczny klucz lekcji (odporny na znaki specjalne Firebase i wartości null).
         /// </summary>
@@ -19,13 +61,150 @@ namespace Portal_Studenta.Services
         {
             if (l == null) return "EMPTY_LESSON";
 
-            var title = string.IsNullOrWhiteSpace(l.Title) ? "UNTITLED" : l.Title.Trim();
-            var type = string.IsNullOrWhiteSpace(l.Type) ? "EVENT" : l.Type.Trim();
             var baseStart = l.OriginalStart != default ? l.OriginalStart : l.Start;
-            var grp = string.IsNullOrWhiteSpace(l.Group) ? "ALL" : l.Group.Trim();
+            return GetGroupEventLessonKey(l.Title, l.Type, baseStart, l.Group);
+        }
 
-            var rawKey = $"{title}_{type}_{baseStart:yyyyMMddHHmm}_{grp}".ToUpperInvariant();
-            return FirebaseSecurityHelper.SanitizeKey(rawKey);
+        /// <summary>
+        /// Sprawdza, czy modyfikacja (odwołanie, zmiana sali, przełożenie) dotyczy wskazanej lekcji studenta.
+        /// Wymaga zgodności przedmiotu, typu, minuty rozpoczęcia oraz grupy (z obsługą zakresu ogólnego "ALL").
+        /// </summary>
+        public static bool DoesModificationMatchLesson(
+            Lesson? lesson,
+            string? title,
+            string? type,
+            DateTime originalStart,
+            string? targetGroup)
+        {
+            if (lesson == null || string.IsNullOrWhiteSpace(title) || originalStart == default)
+                return false;
+
+            if (!string.Equals((lesson.Title ?? string.Empty).Trim(), title.Trim(), StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (!string.IsNullOrWhiteSpace(type))
+            {
+                if (string.IsNullOrWhiteSpace(lesson.Type))
+                    return false;
+
+                bool exactTypeMatch = string.Equals(lesson.Type.Trim(), type.Trim(), StringComparison.OrdinalIgnoreCase);
+                bool parsedTypeMatch = string.Equals(ParseClassType(lesson.Type), ParseClassType(type), StringComparison.OrdinalIgnoreCase);
+                if (!exactTypeMatch && !parsedTypeMatch)
+                    return false;
+            }
+
+            var lessonBaseStart = lesson.OriginalStart != default ? lesson.OriginalStart : lesson.Start;
+            if (lessonBaseStart == default
+                || !string.Equals(lessonBaseStart.ToString("yyyyMMddHHmm"), originalStart.ToString("yyyyMMddHHmm"), StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var normTarget = NormalizeGroupIdentifier(targetGroup);
+            var normLesson = NormalizeGroupIdentifier(lesson.Group);
+            if (normTarget == "ALL" || normLesson == "ALL")
+                return true;
+
+            return string.Equals(normTarget, normLesson, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Wyszukuje w osobistym planie studenta lekcję odpowiadającą modyfikacji z chmury (bez rzucania wyjątków dla null/pustej listy).
+        /// </summary>
+        public static Lesson? FindMatchingStudentLesson(
+            IEnumerable<Lesson>? studentLessons,
+            string? title,
+            string? type,
+            DateTime originalStart,
+            string? targetGroup)
+        {
+            if (studentLessons == null || string.IsNullOrWhiteSpace(title) || originalStart == default)
+                return null;
+
+            var expectedKey = GetGroupEventLessonKey(title, type, originalStart, targetGroup);
+            foreach (var lesson in studentLessons)
+            {
+                if (lesson == null) continue;
+                if (string.Equals(GetLessonKey(lesson), expectedKey, StringComparison.OrdinalIgnoreCase))
+                    return lesson;
+            }
+
+            foreach (var lesson in studentLessons)
+            {
+                if (lesson == null) continue;
+                if (DoesModificationMatchLesson(lesson, title, type, originalStart, targetGroup))
+                    return lesson;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Wyszukuje modyfikację pasującą do lekcji (dokładny klucz, klucz "ALL", znormalizowana grupa oraz bezpieczny fallback po kluczu).
+        /// </summary>
+        public static LessonModification? FindMatchingModification(Lesson? lesson, IDictionary<string, LessonModification>? modifications)
+        {
+            if (lesson == null || modifications == null || modifications.Count == 0)
+                return null;
+
+            var exactKey = GetLessonKey(lesson);
+            if (modifications.TryGetValue(exactKey, out var exactMod) && exactMod != null)
+                return exactMod;
+
+            var baseStart = lesson.OriginalStart != default ? lesson.OriginalStart : lesson.Start;
+            var allKey = GetGroupEventLessonKey(lesson.Title, lesson.Type, baseStart, "ALL");
+            if (!string.Equals(allKey, exactKey, StringComparison.OrdinalIgnoreCase)
+                && modifications.TryGetValue(allKey, out var allMod)
+                && allMod != null)
+            {
+                return allMod;
+            }
+
+            var normGrp = NormalizeGroupIdentifier(lesson.Group);
+            var normKey = GetGroupEventLessonKey(lesson.Title, lesson.Type, baseStart, normGrp);
+            if (!string.Equals(normKey, exactKey, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(normKey, allKey, StringComparison.OrdinalIgnoreCase)
+                && modifications.TryGetValue(normKey, out var normMod)
+                && normMod != null)
+            {
+                return normMod;
+            }
+
+            var safeLessonTitle = string.IsNullOrWhiteSpace(lesson.Title) ? "UNTITLED" : lesson.Title.Trim();
+            var safeLessonType = string.IsNullOrWhiteSpace(lesson.Type) ? "EVENT" : lesson.Type.Trim();
+            var expectedPrefix = FirebaseSecurityHelper.SanitizeKey($"{safeLessonTitle}_{safeLessonType}".ToUpperInvariant());
+
+            foreach (var kvp in modifications)
+            {
+                var m = kvp.Value;
+                if (m == null || m.OriginalStart == default) continue;
+
+                var keyStr = !string.IsNullOrWhiteSpace(m.LessonKey) ? m.LessonKey : kvp.Key;
+                var marker = $"_{m.OriginalStart:yyyyMMddHHmm}_";
+                int markerIdx = !string.IsNullOrEmpty(keyStr) ? keyStr.IndexOf(marker, StringComparison.OrdinalIgnoreCase) : -1;
+                if (markerIdx <= 0) continue;
+
+                var modPrefix = keyStr.Substring(0, markerIdx);
+                var modGroup = keyStr.Substring(markerIdx + marker.Length);
+
+                if (string.Equals(modPrefix, expectedPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    var effectiveTitle = !string.IsNullOrWhiteSpace(m.Title) ? m.Title : lesson.Title;
+                    if (DoesModificationMatchLesson(lesson, effectiveTitle, null, m.OriginalStart, modGroup))
+                        return m;
+                }
+                else
+                {
+                    int lastUnderscore = modPrefix.LastIndexOf('_');
+                    var modType = lastUnderscore >= 0 && lastUnderscore + 1 < modPrefix.Length
+                        ? modPrefix.Substring(lastUnderscore + 1)
+                        : null;
+                    if (DoesModificationMatchLesson(lesson, m.Title, modType, m.OriginalStart, modGroup))
+                        return m;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -82,8 +261,8 @@ namespace Portal_Studenta.Services
             foreach (var l in lessons)
             {
                 if (l == null) continue;
-                var key = GetLessonKey(l);
-                if (modifications.TryGetValue(key, out var mod) && mod != null)
+                var mod = FindMatchingModification(l, modifications);
+                if (mod != null)
                 {
                     l.IsCanceled = mod.IsCanceled;
                     if (!string.IsNullOrEmpty(mod.CancelReason))

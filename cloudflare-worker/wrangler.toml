@@ -1,0 +1,10 @@
+name = "uniavio-auth-proxy"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Wszystkie sekrety muszą być ustawione przez `npx wrangler secret put <NAZWA>`
+# (lub lokalnie w niecommitowanym pliku `.dev.vars`):
+# - USOS_POLSL_KEY
+# - USOS_POLSL_SECRET
+# - FIREBASE_CLIENT_EMAIL
+# - FIREBASE_PRIVATE_KEY

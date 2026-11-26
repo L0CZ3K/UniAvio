@@ -1,0 +1,340 @@
+using Portal_Studenta.Models;
+using System.Text.Json;
+using Microsoft.Maui.Storage;
+
+namespace Portal_Studenta.Services
+{
+    public partial class ScheduleService : IDisposable
+    {
+        private readonly FirebaseService? _firebaseService;
+        private readonly AppState? _appState;
+        private readonly ProfileService? _profileService;
+        private readonly NotificationService? _notificationService;
+
+        private readonly object _collectionsLock = new();
+        private readonly SemaphoreSlim _diskIoLock = new(1, 1);
+        private int _isCloudSyncing = 0;
+
+        private List<Lesson> _lessons = new();
+        private List<Lesson> _godModeLessons = new();
+        public List<Lesson> CustomEvents { get; set; } = new();
+        private Dictionary<string, LessonModification> _modifications = new(StringComparer.OrdinalIgnoreCase);
+
+        private const string KnownLessonNotificationsPrefKey = "known_lesson_notifications";
+        private const int MaxKnownLessonNotifications = 100;
+        private bool _knownLessonNotificationsLoaded;
+        private readonly List<string> _knownLessonNotificationOrder = new();
+        private readonly HashSet<string> _knownLessonNotificationSet = new(StringComparer.Ordinal);
+
+        private static readonly Dictionary<string, string> _lecturersCache = new();
+        private DateTime? _lastGodModeFetchTime;
+
+        public bool IsLoaded { get; private set; } = false;
+        public bool IsGodModeLoaded
+        {
+            get
+            {
+                lock (_collectionsLock)
+                {
+                    return _godModeLessons.Any();
+                }
+            }
+        }
+        public event Action? OnScheduleLoaded;
+
+        public const int CacheValidityMinutes = 60;
+
+        public bool IsGodModeFresh(DateTime start, int days)
+        {
+            lock (_collectionsLock)
+            {
+                return _godModeLessons.Any(l => l.Start >= start && l.Start < start.AddDays(days)) &&
+                       _lastGodModeFetchTime.HasValue &&
+                       (DateTime.UtcNow - _lastGodModeFetchTime.Value).TotalMinutes < 30;
+            }
+        }
+
+        public DateTime? LastUsosFetchTime
+        {
+            get
+            {
+                var raw = Preferences.Default.Get("usos_schedule_last_fetch_utc", string.Empty);
+                if (DateTime.TryParse(raw, null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt))
+                {
+                    return dt;
+                }
+                return null;
+            }
+            set
+            {
+                if (value.HasValue)
+                {
+                    Preferences.Default.Set("usos_schedule_last_fetch_utc", value.Value.ToString("O"));
+                }
+                else
+                {
+                    Preferences.Default.Remove("usos_schedule_last_fetch_utc");
+                }
+            }
+        }
+
+        public bool IsCacheFresh
+        {
+            get
+            {
+                lock (_collectionsLock)
+                {
+                    return ScheduleLogic.IsCacheFresh(_lessons.Count, LastUsosFetchTime, DateTime.UtcNow, CacheValidityMinutes);
+                }
+            }
+        }
+
+        public string? LastUsosErrorMessage { get; private set; }
+        public bool HasUsosAuthError { get; private set; }
+
+        private readonly SemaphoreSlim _loadLock = new(1, 1);
+
+        private static string ModificationsFilePath => Path.Combine(FileSystem.AppDataDirectory, "schedule_modifications.json");
+        private static string CacheFilePath => Path.Combine(FileSystem.AppDataDirectory, "usos_schedule_cache.json");
+        private static string CustomEventsFilePath => Path.Combine(FileSystem.AppDataDirectory, "custom_events_cache.json");
+        private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
+
+        private string _lastSyncedGroupCode = "";
+
+        public ScheduleService(
+            FirebaseService? firebaseService = null,
+            AppState? appState = null,
+            ProfileService? profileService = null,
+            NotificationService? notificationService = null)
+        {
+            _firebaseService = firebaseService;
+            _appState = appState;
+            _profileService = profileService;
+            _notificationService = notificationService;
+
+            if (_appState != null)
+            {
+                _lastSyncedGroupCode = _appState.GroupCode;
+                _appState.OnChange += OnAppStateChanged;
+            }
+
+            LoadModificationsFromDisk();
+            LoadCacheFromDisk();
+            LoadCustomEventsFromDisk();
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await SyncCloudEventsAsync();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[ScheduleService] Background sync error: {ex.Message}");
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            if (_appState != null)
+            {
+                _appState.OnChange -= OnAppStateChanged;
+            }
+        }
+
+        private static bool IsNetworkAvailable()
+        {
+            try
+            {
+                return Microsoft.Maui.Networking.Connectivity.Current.NetworkAccess == Microsoft.Maui.Networking.NetworkAccess.Internet;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private void OnAppStateChanged()
+        {
+            var curGroup = _appState?.GroupCode ?? "";
+            if (string.IsNullOrEmpty(curGroup))
+            {
+                if (!string.IsNullOrEmpty(_lastSyncedGroupCode))
+                {
+                    _lastSyncedGroupCode = "";
+                    PurgeGroupScheduleData();
+                }
+            }
+            else if (curGroup != _lastSyncedGroupCode)
+            {
+                if (!string.IsNullOrEmpty(_lastSyncedGroupCode))
+                {
+                    PurgeGroupScheduleData();
+                }
+                _lastSyncedGroupCode = curGroup;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await SyncCloudEventsAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[ScheduleService] Błąd synchronizacji po zmianie grupy: {ex.Message}");
+                    }
+                });
+            }
+        }
+
+        public void PurgeGroupScheduleData()
+        {
+            try
+            {
+                lock (_collectionsLock)
+                {
+                    // 1. Usuń wszystkie wydarzenia starosty z grupy (STAR) oraz modyfikacje grupowe
+                    CustomEvents.RemoveAll(c => !c.IsPersonal || c.Type == "STAR");
+
+                    // 2. Usuń modyfikacje należące do grupy z pamięci (zachowaj prywatne zadania/kolokwia studenta)
+                    var groupKeys = _modifications.Values
+                        .Where(m => m.IsGroupModification || !string.IsNullOrEmpty(m.GroupCode))
+                        .Select(m => m.LessonKey)
+                        .ToList();
+                    foreach (var gk in groupKeys)
+                    {
+                        if (_modifications.TryGetValue(gk, out var m))
+                        {
+                            if (!m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
+                            {
+                                m.IsCanceled = false;
+                                m.CancelReason = null;
+                                m.ModifiedStart = null;
+                                m.ModifiedEnd = null;
+                                m.ModifiedPlace = null;
+                                m.IsGroupModification = false;
+                                m.GroupCode = null;
+                            }
+                            else
+                            {
+                                _modifications.Remove(gk);
+                            }
+                        }
+                    }
+
+                    // 3. Przywróć czysty plan z USOS (z pliku cache lub pamięci) i zresetuj stan odwołania
+                    if (File.Exists(CacheFilePath))
+                    {
+                        try
+                        {
+                            var json = File.ReadAllText(CacheFilePath);
+                            var cached = JsonSerializer.Deserialize<List<Lesson>>(json);
+                            if (cached != null && cached.Any())
+                            {
+                                _lessons = cached;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[ScheduleService] Błąd wczytywania cache planu: {ex.Message}");
+                        }
+                    }
+
+                    // ZAWSZE resetujemy odwołania grupowe, aby przywrócić zajęcia do stanu pierwotnego
+                    foreach (var l in _lessons)
+                    {
+                        l.IsCanceled = false;
+                        if (l.OriginalStart != default) l.Start = l.OriginalStart;
+                        if (l.OriginalEnd != default) l.End = l.OriginalEnd;
+                        if (!string.IsNullOrEmpty(l.OriginalPlace)) l.Place = l.OriginalPlace;
+                        l.HasExam = false;
+                        l.HasTask = false;
+                        l.TaskDetails = string.Empty;
+                        l.IsTaskOrExamGlobal = false;
+                        l.TaskAuthorId = string.Empty;
+                        if (!l.IsPersonal && l.Type != "STAR" && l.Type != "WŁASNE")
+                        {
+                            l.IsHighPriority = false;
+                        }
+                    }
+
+                    ApplyModificationsLocked(_lessons);
+                }
+
+                SaveCustomEventsToDisk();
+                SaveModificationsToDisk();
+                SaveCacheToDisk();
+                OnScheduleLoaded?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ScheduleService] Błąd czyszczenia danych grupy: {ex.Message}");
+            }
+        }
+
+        public string GetCurrentUserKey()
+        {
+            if (_profileService != null && !string.IsNullOrEmpty(_profileService.StudentNumber))
+                return _profileService.StudentNumber.Trim();
+            if (_profileService != null && !string.IsNullOrEmpty(_profileService.Id))
+                return _profileService.Id.Trim();
+            var prefNum = Preferences.Default.Get("user_student_number", "");
+            if (!string.IsNullOrEmpty(prefNum)) return prefNum.Trim();
+            var prefId = Preferences.Default.Get("user_usos_id", "");
+            if (!string.IsNullOrEmpty(prefId)) return prefId.Trim();
+            return string.Empty;
+        }
+
+        public void Clear()
+        {
+            lock (_collectionsLock)
+            {
+                _lessons.Clear();
+                _godModeLessons.Clear();
+                CustomEvents.Clear();
+                _modifications.Clear();
+                IsLoaded = false;
+                LastUsosFetchTime = null;
+                _lastGodModeFetchTime = null;
+                HasUsosAuthError = false;
+                LastUsosErrorMessage = null;
+            }
+            try
+            {
+                if (File.Exists(CacheFilePath)) File.Delete(CacheFilePath);
+                if (File.Exists(ModificationsFilePath)) File.Delete(ModificationsFilePath);
+                if (File.Exists(CustomEventsFilePath)) File.Delete(CustomEventsFilePath);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ScheduleService] Clear cache files error: {ex.Message}");
+            }
+        }
+
+        public static string GetLessonKey(Lesson l)
+        {
+            return ScheduleLogic.GetLessonKey(l);
+        }
+
+        public List<Lesson> GetPreparedData(bool godMode = false)
+        {
+            lock (_collectionsLock)
+            {
+                if (godMode && _godModeLessons.Any())
+                {
+                    return _godModeLessons.ToList();
+                }
+                return _lessons.ToList();
+            }
+        }
+
+        public List<Lesson> GetAllEvents(bool godMode = false)
+        {
+            lock (_collectionsLock)
+            {
+                var baseList = (godMode && _godModeLessons.Any()) ? _godModeLessons : _lessons;
+                return baseList.Concat(CustomEvents).OrderBy(l => l.Start).ToList();
+            }
+        }
+    }
+}

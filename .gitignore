@@ -211,3 +211,12 @@ CLAUDE.md
 .cursorrules
 .vscode/
 
+# ------------------------------------------------------------------------------
+# 12. Cloudflare Worker / Node (UniAvio Auth Proxy)
+# ------------------------------------------------------------------------------
+.dev.vars
+.dev.vars.*
+.wrangler/
+node_modules/
+
+

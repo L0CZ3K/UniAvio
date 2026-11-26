@@ -17,6 +17,8 @@ window.notesEditor = {
     editorEl: null,
     currentNoteId: null,
     savedRange: null,
+    hasDirtyChanges: false,
+    _selectionChangeHandler: null,
 
     /**
      * Saves the current active selection range inside the editor.
@@ -61,10 +63,65 @@ window.notesEditor = {
      * Notifies Blazor C# component that editor content was modified.
      */
     notifyContentChanged: function () {
-        if (this.currentDotNetHelper && this.editorEl) {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+        this.hasDirtyChanges = false;
+        if (this.currentDotNetHelper && this.editorEl && this.currentNoteId) {
             var cleanHtml = this.getCleanContent();
-            this.currentDotNetHelper.invokeMethodAsync('OnEditorContentChanged', this.currentNoteId || '', cleanHtml);
+            this.currentDotNetHelper.invokeMethodAsync('OnEditorContentChanged', this.currentNoteId, cleanHtml);
         }
+    },
+
+    /**
+     * Flushes any pending debounced editor content immediately to Blazor.
+     */
+    flush: function () {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+        if (this.hasDirtyChanges && this.currentDotNetHelper && this.editorEl && this.currentNoteId) {
+            this.hasDirtyChanges = false;
+            var cleanHtml = this.getCleanContent();
+            var targetNoteId = this.currentNoteId;
+            return this.currentDotNetHelper.invokeMethodAsync('OnEditorContentChanged', targetNoteId, cleanHtml);
+        }
+        return Promise.resolve();
+    },
+
+    /**
+     * Consumes current editor HTML synchronously before switching or disposing.
+     */
+    consumeContent: function (expectedNoteId) {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+        this.hasDirtyChanges = false;
+        if (!this.editorEl || (expectedNoteId && this.currentNoteId !== expectedNoteId)) {
+            return null;
+        }
+        return this.getCleanContent();
+    },
+
+    /**
+     * Returns whether the editor currently has unsaved dirty changes.
+     */
+    hasPendingChanges: function () {
+        return !!this.hasDirtyChanges;
+    },
+
+    /**
+     * Detaches global listeners and clears references when component disposes.
+     */
+    detach: function () {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+        this.hasDirtyChanges = false;
+        if (this._selectionChangeHandler) {
+            document.removeEventListener('selectionchange', this._selectionChangeHandler);
+            this._selectionChangeHandler = null;
+        }
+        this.editorEl = null;
+        this.currentDotNetHelper = null;
+        this.currentNoteId = null;
+        this.savedRange = null;
     },
 
     /**
@@ -80,23 +137,36 @@ window.notesEditor = {
 
         var self = this;
 
+        // Aktualizacja stanów przycisków paska narzędzi i utrwalanie pozycji kursora (bez duplikowania listenera)
+        if (this._selectionChangeHandler) {
+            document.removeEventListener('selectionchange', this._selectionChangeHandler);
+        }
+        this._selectionChangeHandler = function () {
+            self.updateToolbarStates();
+            self.saveSelection();
+        };
+        document.addEventListener('selectionchange', this._selectionChangeHandler);
+
+        if (editorEl.__notesBound === true) {
+            return;
+        }
+        editorEl.__notesBound = true;
+
         // Nasłuchiwanie zmian w treści z debouncem 500ms (ochrona przed lagowaniem UI przy pisaniu)
         editorEl.oninput = function () {
+            self.hasDirtyChanges = true;
             clearTimeout(self.debounceTimer);
             self.debounceTimer = setTimeout(function () {
                 self.notifyContentChanged();
             }, 500);
         };
 
-        // Aktualizacja stanów przycisków paska narzędzi i utrwalanie pozycji kursora
-        document.addEventListener('selectionchange', function () {
-            self.updateToolbarStates();
-            self.saveSelection();
-        });
-
         editorEl.addEventListener('mouseup', function () { self.saveSelection(); });
         editorEl.addEventListener('keyup', function () { self.saveSelection(); });
-        editorEl.addEventListener('blur', function () { self.saveSelection(); });
+        editorEl.addEventListener('blur', function () {
+            self.saveSelection();
+            self.flush().catch(function () {});
+        });
         editorEl.addEventListener('touchend', function () { self.saveSelection(); });
 
         // Wklejanie ze schowka (obsługa wklejania obrazów przez Cmd+V / Ctrl+V)
@@ -191,9 +261,49 @@ window.notesEditor = {
                             rangeB.collapse(false);
                             selB.removeAllRanges();
                             selB.addRange(rangeB);
+                            self.savedRange = rangeB.cloneRange();
                             if (self.currentDotNetHelper) {
                                 self.notifyContentChanged();
                             }
+                            return;
+                        }
+                    }
+
+                    // Backspace w pustym punkcie listy (ul > li, ol > li)
+                    var liNodeB = self.closest(selB.anchorNode, 'li');
+                    if (liNodeB && !self.closest(selB.anchorNode, '.notes-checklist-item')) {
+                        var liTextB = (liNodeB.innerText || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+                        if (liTextB === '' || liTextB === '\u00A0') {
+                            e.preventDefault();
+                            var listParentB = liNodeB.parentNode;
+                            var prevLi = liNodeB.previousElementSibling;
+                            liNodeB.remove();
+
+                            if (prevLi) {
+                                var rPrev = document.createRange();
+                                rPrev.selectNodeContents(prevLi);
+                                rPrev.collapse(false);
+                                selB.removeAllRanges();
+                                selB.addRange(rPrev);
+                                self.savedRange = rPrev.cloneRange();
+                            } else {
+                                var cleanP = document.createElement('p');
+                                cleanP.innerHTML = '<br>';
+                                if (listParentB && listParentB.children.length === 0) {
+                                    if (listParentB.parentNode) {
+                                        listParentB.parentNode.replaceChild(cleanP, listParentB);
+                                    }
+                                } else if (listParentB && listParentB.parentNode) {
+                                    listParentB.parentNode.insertBefore(cleanP, listParentB);
+                                }
+                                var rP = document.createRange();
+                                rP.selectNodeContents(cleanP);
+                                rP.collapse(true);
+                                selB.removeAllRanges();
+                                selB.addRange(rP);
+                                self.savedRange = rP.cloneRange();
+                            }
+                            self.notifyContentChanged();
                             return;
                         }
                     }
@@ -218,6 +328,7 @@ window.notesEditor = {
                             rangeP.collapse(false);
                             selE.removeAllRanges();
                             selE.addRange(rangeP);
+                            self.savedRange = rangeP.cloneRange();
                             if (self.currentDotNetHelper) {
                                 self.notifyContentChanged();
                             }
@@ -242,19 +353,93 @@ window.notesEditor = {
                         rangeNew.collapse(false);
                         selE.removeAllRanges();
                         selE.addRange(rangeNew);
+                        self.savedRange = rangeNew.cloneRange();
 
                         if (self.currentDotNetHelper) {
                             self.notifyContentChanged();
+                        }
+                        return;
+                    }
+
+                    // Enter w elementach listy punktowanej lub numerowanej (ul > li, ol > li)
+                    var liNode = self.closest(selE.anchorNode, 'li');
+                    if (liNode && !self.closest(selE.anchorNode, '.notes-checklist-item')) {
+                        var liText = (liNode.innerText || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+                        // Jeśli punkt jest pusty -> natychmiastowe, czyste wyjście z trybu listy do normalnego akapitu
+                        if (liText === '' || liText === '\u00A0') {
+                            e.preventDefault();
+                            var listParent = liNode.parentNode;
+                            var cleanP = document.createElement('p');
+                            cleanP.innerHTML = '<br>';
+
+                            if (!listParent || listParent.children.length <= 1) {
+                                if (listParent && listParent.parentNode) {
+                                    listParent.parentNode.replaceChild(cleanP, listParent);
+                                } else {
+                                    editorEl.appendChild(cleanP);
+                                }
+                            } else {
+                                var nextSiblings = [];
+                                var next = liNode.nextSibling;
+                                while (next) {
+                                    nextSiblings.push(next);
+                                    next = next.nextSibling;
+                                }
+                                liNode.remove();
+
+                                if (listParent.nextSibling) {
+                                    listParent.parentNode.insertBefore(cleanP, listParent.nextSibling);
+                                } else {
+                                    listParent.parentNode.appendChild(cleanP);
+                                }
+
+                                if (nextSiblings.length > 0) {
+                                    var remainingList = document.createElement(listParent.tagName);
+                                    for (var s = 0; s < nextSiblings.length; s++) {
+                                        remainingList.appendChild(nextSiblings[s]);
+                                    }
+                                    if (cleanP.nextSibling) {
+                                        cleanP.parentNode.insertBefore(remainingList, cleanP.nextSibling);
+                                    } else {
+                                        cleanP.parentNode.appendChild(remainingList);
+                                    }
+                                }
+                            }
+
+                            var rangeOut = document.createRange();
+                            rangeOut.selectNodeContents(cleanP);
+                            rangeOut.collapse(true);
+                            selE.removeAllRanges();
+                            selE.addRange(rangeOut);
+                            self.savedRange = rangeOut.cloneRange();
+                            self.notifyContentChanged();
+                            return;
                         }
                     }
                 }
             }
         };
 
-        // Nasłuchiwanie kliknięć w checkboxy oraz wstawione obrazy (lightbox)
-        function handleImageOrCheckboxClick(e) {
+        // Nasłuchiwanie kliknięć w checkboxy, wstawione obrazy (lightbox) oraz przyciski w kartach kodu
+        function handleEditorClick(e) {
             var target = e.target;
             if (!target) return;
+
+            var copyBtn = target.classList && target.classList.contains('code-copy-btn') ? target : (target.closest ? target.closest('.code-copy-btn') : null);
+            if (copyBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                self.copyCode(copyBtn);
+                return;
+            }
+
+            var formatBtn = target.classList && target.classList.contains('code-format-btn') ? target : (target.closest ? target.closest('.code-format-btn') : null);
+            if (formatBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                self.highlightBlock(formatBtn);
+                return;
+            }
 
             if (target.type === 'checkbox') {
                 self.onChecklistToggle(target);
@@ -273,8 +458,18 @@ window.notesEditor = {
             }
         }
 
-        editorEl.addEventListener('click', handleImageOrCheckboxClick);
-        editorEl.addEventListener('dblclick', handleImageOrCheckboxClick);
+        editorEl.addEventListener('click', handleEditorClick);
+        editorEl.addEventListener('dblclick', handleEditorClick);
+
+        editorEl.addEventListener('change', function (e) {
+            var target = e.target;
+            if (!target) return;
+            var langSelect = target.classList && target.classList.contains('code-lang-select') ? target : (target.closest ? target.closest('.code-lang-select') : null);
+            if (langSelect) {
+                e.stopPropagation();
+                self.onCodeLangSelect(langSelect);
+            }
+        });
 
         // Obsługa dotyku na urządzeniach mobilnych (iOS / iPadOS) wewnątrz contenteditable
         var touchStartX = 0, touchStartY = 0, touchStartTime = 0;
@@ -376,11 +571,18 @@ window.notesEditor = {
      */
     setContent: function (editorEl, html, noteId) {
         if (!editorEl) return;
-        this.editorEl = editorEl;
+        if (this.editorEl && this.currentNoteId && this.currentNoteId !== noteId && this.hasDirtyChanges) {
+            this.flush().catch(function () {});
+        }
         clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+        this.editorEl = editorEl;
         if (noteId !== undefined && noteId !== null) {
             this.currentNoteId = noteId;
+        } else {
+            this.currentNoteId = null;
         }
+        this.hasDirtyChanges = false;
         const safeHtml = this.sanitizeHtml(html || '');
         if (editorEl.innerHTML !== safeHtml) {
             editorEl.innerHTML = safeHtml;
@@ -518,10 +720,10 @@ window.notesEditor = {
         if (lang === 'SQL') placeholder = '-- Napisz lub wklej swoje zapytanie SQL tutaj...\nSELECT * FROM studenci;\n';
 
         var html = '<div class="notes-code-card" contenteditable="false" data-lang="' + lang + '">' +
-            '<div class="notes-code-header">' +
-            '<div class="code-header-left">' +
-            '<span class="code-lang-badge">💻</span>' +
-            '<select class="code-lang-select" onchange="window.notesEditor.onCodeLangSelect(this)">' +
+            '<div class="notes-code-header" contenteditable="false">' +
+            '<div class="code-header-left" contenteditable="false">' +
+            '<span class="code-lang-badge" contenteditable="false">💻</span>' +
+            '<select class="code-lang-select" contenteditable="false">' +
             '<option value="C#"' + (lang === 'C#' ? ' selected' : '') + '>C#</option>' +
             '<option value="Python"' + (lang === 'Python' ? ' selected' : '') + '>Python</option>' +
             '<option value="SQL"' + (lang === 'SQL' ? ' selected' : '') + '>SQL</option>' +
@@ -531,12 +733,12 @@ window.notesEditor = {
             '<option value="HTML"' + (lang === 'HTML' ? ' selected' : '') + '>HTML/XML</option>' +
             '</select>' +
             '</div>' +
-            '<div class="code-header-actions">' +
-            '<button type="button" class="code-format-btn" onclick="window.notesEditor.highlightBlock(this)" title="Podświetl składnię kodu">🎨 Koloruj</button>' +
-            '<button type="button" class="code-copy-btn" onclick="window.notesEditor.copyCode(this)" title="Kopiuj do schowka">Kopiuj</button>' +
+            '<div class="code-header-actions" contenteditable="false">' +
+            '<button type="button" class="code-format-btn" contenteditable="false" title="Podświetl składnię kodu">🎨 Koloruj</button>' +
+            '<button type="button" class="code-copy-btn" contenteditable="false" title="Kopiuj do schowka">Kopiuj</button>' +
             '</div>' +
             '</div>' +
-            '<pre><code contenteditable="true" spellcheck="false" onblur="window.notesEditor.onCodeBlur(this)">' + placeholder + '</code></pre>' +
+            '<pre contenteditable="false"><code contenteditable="true" spellcheck="false">' + placeholder + '</code></pre>' +
             '</div><p><br></p>';
 
         document.execCommand('insertHTML', false, html);
@@ -681,7 +883,8 @@ window.notesEditor = {
         if (!code) return;
 
         var text = code.innerText;
-        navigator.clipboard.writeText(text).then(function () {
+        var self = this;
+        function showSuccess() {
             var orig = button.innerText;
             button.innerText = 'Skopiowano! ✓';
             button.style.color = '#34d399';
@@ -689,7 +892,32 @@ window.notesEditor = {
                 button.innerText = orig;
                 button.style.color = '';
             }, 2000);
-        });
+        }
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(showSuccess).catch(function () {
+                self.fallbackCopyText(text);
+                showSuccess();
+            });
+        } else {
+            self.fallbackCopyText(text);
+            showSuccess();
+        }
+    },
+
+    fallbackCopyText: function (text) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try {
+            document.execCommand('copy');
+        } catch (e) {}
+        document.body.removeChild(ta);
     },
 
     updateToolbarStates: function () {
@@ -718,5 +946,52 @@ window.notesEditor = {
             current = current.parentNode;
         }
         return null;
+    },
+
+    activeWebcamStream: null,
+
+    startWebcamPreview: async function (videoElementId) {
+        var video = document.getElementById(videoElementId);
+        if (!video) return false;
+        try {
+            if (this.activeWebcamStream) {
+                this.stopWebcamPreview(videoElementId);
+            }
+            var stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: { ideal: 1920 }, height: { ideal: 1080 } },
+                audio: false
+            });
+            this.activeWebcamStream = stream;
+            video.srcObject = stream;
+            await video.play();
+            return true;
+        } catch (e) {
+            console.warn('[notesEditor] startWebcamPreview error:', e);
+            return false;
+        }
+    },
+
+    stopWebcamPreview: function (videoElementId) {
+        if (this.activeWebcamStream) {
+            this.activeWebcamStream.getTracks().forEach(function (t) { t.stop(); });
+            this.activeWebcamStream = null;
+        }
+        var video = document.getElementById(videoElementId);
+        if (video) {
+            video.srcObject = null;
+        }
+    },
+
+    captureWebcamFrame: function (videoElementId) {
+        var video = document.getElementById(videoElementId);
+        if (!video || !video.videoWidth || !video.videoHeight) return '';
+        var canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        var dataUri = canvas.toDataURL('image/jpeg', 0.92);
+        this.stopWebcamPreview(videoElementId);
+        return dataUri;
     }
 };

@@ -73,8 +73,8 @@
     </nav>
 
     <!-- Wskaźnik wersji aplikacji -->
-    <div style="text-align: center; margin-top: 14px; color: var(--text-muted, #86868b); font-size: 0.76rem; opacity: 0.8; font-weight: 500;">
-        UniAvio v@AppVersionInfo
+    <div style="text-align: center; color: var(--text-muted, #86868b); font-size: 0.76rem; opacity: 0.8; font-weight: 500;">
+        UniAvio v@(AppVersionInfo)
     </div>
 </div>
 
@@ -168,12 +168,14 @@
        ========================================= */
     .login-viewport {
         min-height: 100vh;
+        min-height: 100dvh;
         width: 100%;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        padding: 40px 24px 90px 24px;
+        gap: 16px;
+        padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px)) 16px;
         box-sizing: border-box;
         position: relative;
         background: radial-gradient(ellipse 90% 70% at 50% 42%, #141a26 0%, #080a0f 100%);
@@ -182,7 +184,7 @@
         overflow-x: hidden;
     }
 
-    :global(body.light-mode) .login-viewport {
+    body.light-mode .login-viewport {
         background: radial-gradient(ellipse 90% 70% at 50% 42%, #ffffff 0%, #eceff4 100%);
     }
 
@@ -206,7 +208,7 @@
         animation: cardFadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     }
 
-    :global(body.light-mode) .login-card {
+    body.light-mode .login-card {
         background: rgba(255, 255, 255, 0.88);
         border: 1px solid rgba(0, 0, 0, 0.08);
         box-shadow: 0 20px 50px -10px rgba(0, 0, 0, 0.12),
@@ -241,7 +243,7 @@
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
     }
 
-    :global(body.light-mode) .app-icon-squircle {
+    body.light-mode .app-icon-squircle {
         background: rgba(0, 0, 0, 0.04);
         border: 1px solid rgba(0, 0, 0, 0.06);
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
@@ -287,7 +289,7 @@
         font-family: inherit;
     }
 
-    :global(body.light-mode) .uni-chip-button {
+    body.light-mode .uni-chip-button {
         background: rgba(0, 0, 0, 0.04);
         border: 1px solid rgba(0, 0, 0, 0.08);
         color: var(--text-main, #1d1d1f);
@@ -298,7 +300,7 @@
         border-color: rgba(255, 255, 255, 0.15);
     }
 
-    :global(body.light-mode) .uni-chip-button:hover {
+    body.light-mode .uni-chip-button:hover {
         background: rgba(0, 0, 0, 0.07);
     }
 
@@ -449,12 +451,10 @@
        SEGMENTED CONTROL (WYBÓR JĘZYKA)
        ========================================= */
     .login-segmented-bar {
-        position: fixed;
-        bottom: 30px;
         display: inline-flex;
         background: rgba(255, 255, 255, 0.07);
         backdrop-filter: blur(25px);
-        -webkit-backdrop-filter: blur(255);
+        -webkit-backdrop-filter: blur(25px);
         border: 1px solid rgba(255, 255, 255, 0.1);
         border-radius: 9999px;
         padding: 4px;
@@ -462,7 +462,7 @@
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
     }
 
-    :global(body.light-mode) .login-segmented-bar {
+    body.light-mode .login-segmented-bar {
         background: rgba(0, 0, 0, 0.06);
         border: 1px solid rgba(0, 0, 0, 0.08);
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
@@ -492,7 +492,7 @@
         box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
     }
 
-    :global(body.light-mode) .segment-pill.active {
+    body.light-mode .segment-pill.active {
         background: #ffffff;
         color: #1d1d1f;
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
@@ -527,6 +527,7 @@
         width: 100%;
         max-width: 440px;
         max-height: 82vh;
+        max-height: 82dvh;
         display: flex;
         flex-direction: column;
         box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
@@ -661,8 +662,10 @@
     /* Lista (Modern Table Cells) */
     .sheet-list {
         padding: 0 20px;
+        flex: 1;
+        min-height: 0;
         overflow-y: auto;
-        max-height: 280px;
+        -webkit-overflow-scrolling: touch;
         display: flex;
         flex-direction: column;
     }
@@ -735,7 +738,7 @@
     }
 
     .sheet-footer {
-        padding: 14px 20px;
+        padding: 14px 20px calc(14px + env(safe-area-inset-bottom, 0px)) 20px;
         border-top: 1px solid rgba(255, 255, 255, 0.06);
         display: flex;
         justify-content: flex-end;
@@ -750,6 +753,37 @@
         font-weight: 600;
         border: none;
         cursor: pointer;
+    }
+
+    @@media (max-width: 480px), (max-height: 700px) {
+        .login-card {
+            padding: 28px 20px;
+            gap: 20px;
+            border-radius: 22px;
+        }
+
+        .app-icon-squircle {
+            width: 58px;
+            height: 58px;
+            border-radius: 15px;
+        }
+
+        .app-icon-glyph {
+            font-size: 1.85rem;
+        }
+
+        .app-title {
+            font-size: 1.9rem;
+        }
+
+        .app-tagline {
+            font-size: 0.95rem;
+        }
+
+        .login-primary-btn {
+            padding: 14px 20px;
+            font-size: 0.98rem;
+        }
     }
 </style>
 
@@ -944,13 +978,18 @@
 
         try
         {
-            // Jeśli klucze są puste lub domyślne, pobierz z Firebase przed próbą logowania dla wybranej uczelni
-            if (UsosSecrets.ConsumerKey == "DUMMY_CONSUMER_KEY" || string.IsNullOrWhiteSpace(UsosSecrets.ConsumerKey))
+            // Jeśli nie skonfigurowano proxy ani kluczy lokalnych, pobierz z Firebase przed próbą logowania dla wybranej uczelni
+            bool hasAuthConfig = UsosSecrets.IsProxyConfigured
+                || (!string.IsNullOrWhiteSpace(UsosSecrets.ConsumerKey) && UsosSecrets.ConsumerKey != "DUMMY_CONSUMER_KEY");
+
+            if (!hasAuthConfig)
             {
                 await FirebaseService.SyncUsosConfigAsync(currentUni.Code);
+                hasAuthConfig = UsosSecrets.IsProxyConfigured
+                    || (!string.IsNullOrWhiteSpace(UsosSecrets.ConsumerKey) && UsosSecrets.ConsumerKey != "DUMMY_CONSUMER_KEY");
             }
 
-            if (UsosSecrets.ConsumerKey == "DUMMY_CONSUMER_KEY" || string.IsNullOrWhiteSpace(UsosSecrets.ConsumerKey))
+            if (!hasAuthConfig)
             {
                 errorMessage = IsEn 
                     ? $"USOS API credentials not found in Firebase for {currentUni.Code}. Please set app_config/usos/{currentUni.Code.ToLowerInvariant()} in Firebase Console." 

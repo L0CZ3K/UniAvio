@@ -156,5 +156,167 @@ namespace PortalStudenta.Tests
             string sanitized = FirebaseSecurityHelper.SanitizeKey(input).ToUpperInvariant();
             Assert.Equal(expected, sanitized);
         }
+
+        [Fact]
+        public void StarostaOrAdmin_CanPublishAndDeleteGlobalExam()
+        {
+            Assert.True(LessonModification.CanPublishGlobalTaskOrExam(hasManagementPrivileges: true, "INFA_2026"));
+            Assert.False(LessonModification.CanPublishGlobalTaskOrExam(hasManagementPrivileges: true, ""));
+
+            var mod = new LessonModification
+            {
+                LessonKey = "ALGORYTMY_WYK_202611200830_ALL",
+                Title = "Algorytmy",
+                OriginalStart = new DateTime(2026, 11, 20, 8, 30, 0),
+                HasExam = true,
+                TaskDetails = "Kolokwium z grafów",
+                IsTaskOrExamGlobal = true,
+                TaskAuthorId = "1001",
+                IsGroupModification = true,
+                GroupCode = "INFA_2026"
+            };
+
+            Assert.True(mod.GetEffectiveIsTaskOrExamGlobal());
+            Assert.True(LessonModification.CanDeleteTaskOrExam(mod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: true));
+
+            mod.ClearTaskOrExam();
+
+            Assert.False(mod.HasExam);
+            Assert.False(mod.HasTask);
+            Assert.Null(mod.TaskDetails);
+            Assert.Null(mod.IsTaskOrExamGlobal);
+            Assert.Null(mod.TaskAuthorId);
+            Assert.False(mod.HasActiveModifications());
+        }
+
+        [Fact]
+        public void RegularStudent_CannotDeleteGroupExam_ButCanAddAndDeletePersonalExam()
+        {
+            Assert.False(LessonModification.CanPublishGlobalTaskOrExam(hasManagementPrivileges: false, "INFA_2026"));
+
+            var groupMod = new LessonModification
+            {
+                LessonKey = "FIZYKA_LAB_202611211000_1",
+                Title = "Fizyka",
+                HasExam = true,
+                TaskDetails = "Kolokwium grupowe",
+                IsTaskOrExamGlobal = true,
+                IsGroupModification = true,
+                GroupCode = "INFA_2026"
+            };
+
+            var legacyGroupMod = new LessonModification
+            {
+                LessonKey = "FIZYKA_LAB_202611221000_1",
+                Title = "Fizyka",
+                HasExam = true,
+                IsTaskOrExamGlobal = null,
+                IsGroupModification = true,
+                GroupCode = "INFA_2026"
+            };
+
+            Assert.True(groupMod.GetEffectiveIsTaskOrExamGlobal());
+            Assert.True(legacyGroupMod.GetEffectiveIsTaskOrExamGlobal());
+            Assert.False(LessonModification.CanDeleteTaskOrExam(groupMod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: false));
+            Assert.False(LessonModification.CanDeleteTaskOrExam(legacyGroupMod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: false));
+
+            var personalMod = new LessonModification
+            {
+                LessonKey = "MATEMATYKA_CW_202611231200_2",
+                Title = "Matematyka",
+                HasExam = true,
+                TaskDetails = "Moje kolokwium indywidualne",
+                IsTaskOrExamGlobal = false,
+                TaskAuthorId = "s222333",
+                IsGroupModification = false
+            };
+
+            var legacyPersonalMod = new LessonModification
+            {
+                LessonKey = "MATEMATYKA_CW_202611241200_2",
+                Title = "Matematyka",
+                HasTask = true,
+                TaskDetails = "Zadanie bez nowej flagi",
+                IsTaskOrExamGlobal = null,
+                IsGroupModification = false,
+                GroupCode = null
+            };
+
+            Assert.False(personalMod.GetEffectiveIsTaskOrExamGlobal());
+            Assert.False(legacyPersonalMod.GetEffectiveIsTaskOrExamGlobal());
+            Assert.True(LessonModification.CanDeleteTaskOrExam(personalMod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: false));
+            Assert.True(LessonModification.CanDeleteTaskOrExam(legacyPersonalMod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: false));
+
+            personalMod.ClearTaskOrExam();
+            legacyPersonalMod.ClearTaskOrExam();
+
+            Assert.False(personalMod.HasExam);
+            Assert.False(legacyPersonalMod.HasTask);
+            Assert.False(personalMod.HasActiveModifications());
+        }
+
+        [Fact]
+        public void ClearTaskOrExam_PreservesRoomChangeAndReschedule_AndRequiredFirebaseFields()
+        {
+            var originalStart = new DateTime(2026, 11, 25, 10, 0, 0);
+            var originalEnd = new DateTime(2026, 11, 25, 11, 30, 0);
+            var newStart = new DateTime(2026, 11, 25, 12, 0, 0);
+            var newEnd = new DateTime(2026, 11, 25, 13, 30, 0);
+
+            var lesson = new Lesson
+            {
+                Title = "Bazy Danych",
+                Type = "LAB",
+                Start = originalStart,
+                End = originalEnd,
+                OriginalStart = originalStart,
+                OriginalEnd = originalEnd,
+                Place = "Sala 101",
+                OriginalPlace = "Sala 101",
+                Group = "1"
+            };
+
+            var key = ScheduleLogic.GetLessonKey(lesson);
+            var mod = new LessonModification
+            {
+                LessonKey = key,
+                Title = lesson.Title,
+                OriginalStart = originalStart,
+                ModifiedPlace = "Aula A",
+                ModifiedStart = newStart,
+                ModifiedEnd = newEnd,
+                HasExam = true,
+                TaskDetails = "Kolokwium z SQL",
+                IsTaskOrExamGlobal = true,
+                TaskAuthorId = "starosta_1",
+                IsGroupModification = true,
+                GroupCode = "INFA_2026"
+            };
+
+            mod.ClearTaskOrExam();
+
+            Assert.False(mod.HasExam);
+            Assert.False(mod.HasTask);
+            Assert.Null(mod.TaskDetails);
+            Assert.Null(mod.IsTaskOrExamGlobal);
+            Assert.Null(mod.TaskAuthorId);
+            Assert.True(mod.HasNonTaskModifications());
+            Assert.True(mod.HasActiveModifications());
+            Assert.Equal("Aula A", mod.ModifiedPlace);
+            Assert.Equal(newStart, mod.ModifiedStart);
+            Assert.Equal(newEnd, mod.ModifiedEnd);
+            Assert.False(string.IsNullOrWhiteSpace(mod.LessonKey));
+            Assert.False(string.IsNullOrWhiteSpace(mod.Title));
+
+            ScheduleLogic.ApplyModifications(
+                new List<Lesson> { lesson },
+                new Dictionary<string, LessonModification>(StringComparer.OrdinalIgnoreCase) { [key] = mod });
+
+            Assert.Equal("Aula A", lesson.Place);
+            Assert.Equal(newStart, lesson.Start);
+            Assert.Equal(newEnd, lesson.End);
+            Assert.False(lesson.HasExam);
+            Assert.False(lesson.HasTask);
+        }
     }
 }

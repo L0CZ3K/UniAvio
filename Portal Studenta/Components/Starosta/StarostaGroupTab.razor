@@ -1,0 +1,207 @@
+@namespace Portal_Studenta.Components.Starosta
+@using Portal_Studenta.Services
+@inject AppState AppState
+@inject FirebaseService FirebaseService
+
+<!-- KOD POKOJU -->
+<div class="starosta-card" style="--card-accent: var(--primary-color);">
+    <div class="starosta-card-header">
+        <h2 class="starosta-card-title" style="color: var(--primary-color);">
+            <span>🔑</span> @(CurrentLang == "en-US" ? "Group & Room Code (Lobby)" : "Kod Pokoju & Grupy (Lobby)")
+        </h2>
+        <p class="starosta-card-desc">
+            @(CurrentLang == "en-US"
+                ? "Change your group room code anytime. The old code will act as a redirect alias so existing students remain connected without being kicked."
+                : "W razie potrzeby możesz zmienić kod pokoju grupy. Stary kod zachowa automatyczne aliasowanie – żaden student w lobby nie zostanie rozłączony.")
+        </p>
+    </div>
+
+    @if (!string.IsNullOrEmpty(AppState.GroupCode))
+    {
+        <div style="background: rgba(255, 255, 255, 0.04); border-radius: 12px; padding: 14px 18px; margin-bottom: 18px; border: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div>
+                <span style="font-size: 0.8rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">@(CurrentLang == "en-US" ? "Active Room Code:" : "Aktualny kod pokoju:")</span>
+                <span style="font-weight: 700; color: var(--primary-color); margin-left: 10px; font-size: 1.25rem; letter-spacing: 0.06em;">@AppState.GroupCode</span>
+            </div>
+            <span style="background: rgba(48, 209, 88, 0.15); color: #30D158; border: 1px solid rgba(48, 209, 88, 0.35); font-weight: 600; font-size: 0.8rem; padding: 4px 12px; border-radius: 999px;">
+                ● @(CurrentLang == "en-US" ? "Lobby Active" : "Lobby aktywne")
+            </span>
+        </div>
+
+        <div class="form-group">
+            <label class="form-label">@(CurrentLang == "en-US" ? "New Room Code (min. 5 chars):" : "Nowy kod pokoju (min. 5 znaków):")</label>
+            <div style="display: flex; gap: 8px;">
+                <input type="text" style="flex: 1; text-transform: uppercase; font-weight: 700; letter-spacing: 0.05em;" placeholder='@(CurrentLang == "en-US" ? "e.g. INF2026..." : "np. INF2026...")' @bind="newGroupCodeInput" />
+                <button type="button" class="btn btn-secondary" style="border: 1px solid var(--border-color); font-weight: 600; border-radius: 10px; padding: 8px 16px; font-size: 0.88rem; white-space: nowrap;" @onclick="GenerateRandomCode">
+                    🎲 @(CurrentLang == "en-US" ? "Random" : "Losowy")
+                </button>
+            </div>
+        </div>
+
+        <button class="btn-action" style="background-color: var(--primary-color); color: white;" @onclick="ChangeGroupCode" disabled="@isChangingGroupCode">
+            @if (isChangingGroupCode)
+            {
+                <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                <span>@(CurrentLang == "en-US" ? "Updating..." : "Zapisywanie...")</span>
+            }
+            else
+            {
+                <span>🔑 @(CurrentLang == "en-US" ? "Update Room Code" : "Zaktualizuj kod pokoju w chmurze")</span>
+            }
+        </button>
+    }
+</div>
+
+<!-- ADMINISTRATORZY -->
+<div class="starosta-card" style="--card-accent: var(--danger-color); border: 1px solid rgba(255, 69, 58, 0.35);">
+    <div class="starosta-card-header">
+        <h2 class="starosta-card-title" style="color: var(--danger-color);">
+            <span>🛡️</span> @(CurrentLang == "en-US" ? "Group Administrators" : "Administratorzy w grupie")
+        </h2>
+        <p class="starosta-card-desc">
+            @(CurrentLang == "en-US"
+                ? "Admins can reschedule/cancel classes and post announcements. Only Starosta can appoint or remove Admins by student album number."
+                : "Administratorzy mogą odwoływać i przesuwać zajęcia oraz publikować ogłoszenia. Jako Starosta możesz mianować i usuwać administratorów na podstawie numeru albumu.")
+        </p>
+    </div>
+
+    <div style="margin-bottom: 12px;">
+        <label class="form-label" style="color: var(--danger-color);">🛡️ @(CurrentLang == "en-US" ? "Appointed Administrators:" : "Mianowani Administratorzy:")</label>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; min-height: 38px; align-items: center;">
+            @if (GroupAdmins.Any())
+            {
+                @foreach (var admin in GroupAdmins)
+                {
+                    <span style="display: inline-flex; align-items: center; gap: 8px; background: rgba(255, 69, 58, 0.15); border: 1px solid rgba(255, 69, 58, 0.35); color: var(--danger-color); font-weight: 600; font-size: 0.88rem; padding: 6px 12px; border-radius: 8px;">
+                        <span>🛡️ @admin</span>
+                        <button type="button" style="background: none; border: none; color: var(--danger-color); cursor: pointer; font-size: 0.95rem; padding: 0 2px; font-weight: bold;" title="Usuń administratora" @onclick="() => RemoveAdmin(admin)">✕</button>
+                    </span>
+                }
+            }
+            else
+            {
+                <span style="color: var(--text-muted); font-size: 0.88rem;">@(CurrentLang == "en-US" ? "No administrators appointed yet." : "Brak mianowanych administratorów.")</span>
+            }
+        </div>
+
+        <div style="display: flex; gap: 8px;">
+            <input type="text" style="flex: 1;" placeholder='@(CurrentLang == "en-US" ? "Student album number (e.g. 123456)..." : "Numer albumu studenta (np. 123456)...")' @bind="newAdminAlbum" />
+            <button class="btn btn-danger" style="color: white; font-weight: 600; border-radius: 10px; padding: 10px 18px; white-space: nowrap;" @onclick="AddAdmin">
+                @(CurrentLang == "en-US" ? "+ Add Admin" : "+ Mianuj Admina")
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] public MainLayout? Layout { get; set; }
+    [Parameter] public List<string> GroupAdmins { get; set; } = new();
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public EventCallback OnGroupChanged { get; set; }
+
+    private string newGroupCodeInput = "";
+    private bool isChangingGroupCode = false;
+    private string newAdminAlbum = "";
+
+    private void GenerateRandomCode()
+    {
+        var random = new Random();
+        const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        newGroupCodeInput = new string(Enumerable.Repeat(chars, 6).Select(s => s[random.Next(s.Length)]).ToArray());
+    }
+
+    private async Task ChangeGroupCode()
+    {
+        if (!AppState.IsStarosta || isChangingGroupCode) return;
+        if (string.IsNullOrWhiteSpace(newGroupCodeInput) || newGroupCodeInput.Trim().Length < 5)
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "New room code must have at least 5 characters!" : "Nowy kod pokoju musi mieć co najmniej 5 znaków!", MainLayout.ToastType.Warning);
+            return;
+        }
+
+        string targetCode = newGroupCodeInput.Trim().ToUpper();
+        string currentCode = AppState.GroupCode;
+
+        if (targetCode.Equals(currentCode, StringComparison.OrdinalIgnoreCase))
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "This is your current room code!" : "To jest Twój obecny kod pokoju!", MainLayout.ToastType.Info);
+            return;
+        }
+
+        isChangingGroupCode = true;
+        try
+        {
+            var result = await FirebaseService.ChangeGroupCodeAsync(currentCode, targetCode);
+            if (result == FirebaseService.ChangeGroupResult.Success)
+            {
+                HapticHelper.TriggerSuccess();
+                AppState.SetGroupCode(targetCode);
+                newGroupCodeInput = "";
+                Layout?.ShowToast(CurrentLang == "en-US"
+                    ? $"Room code changed to {targetCode}! Lobby redirect active for members."
+                    : $"Kod pokoju zmieniony na {targetCode}! Lobby automatycznie przekierowuje studentów.",
+                    MainLayout.ToastType.Success);
+                await OnGroupChanged.InvokeAsync();
+            }
+            else if (result == FirebaseService.ChangeGroupResult.AlreadyExists)
+            {
+                Layout?.ShowToast(CurrentLang == "en-US"
+                    ? $"Lobby ID '{targetCode}' is already taken by another group! Choose a different ID."
+                    : $"Kod pokoju (ID lobby) '{targetCode}' jest już zajęty przez inną grupę! Wybierz inny identyfikator.",
+                    MainLayout.ToastType.Warning);
+            }
+            else
+            {
+                Layout?.ShowToast(CurrentLang == "en-US" ? "Failed to change room code." : "Nie udało się zmienić kodu pokoju.", MainLayout.ToastType.Error);
+            }
+        }
+        finally
+        {
+            isChangingGroupCode = false;
+        }
+    }
+
+    private async Task AddAdmin()
+    {
+        if (!AppState.IsStarosta) return;
+        if (string.IsNullOrWhiteSpace(newAdminAlbum))
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Enter student album number!" : "Wpisz numer albumu studenta!", MainLayout.ToastType.Warning);
+            return;
+        }
+
+        string album = newAdminAlbum.Trim();
+        if (GroupAdmins.Contains(album))
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Student is already an Administrator!" : "Ten student jest już Administratorem!", MainLayout.ToastType.Info);
+            return;
+        }
+
+        bool success = await FirebaseService.AddGroupAdminAsync(AppState.GroupCode, album);
+        if (success)
+        {
+            HapticHelper.TriggerSuccess();
+            GroupAdmins.Add(album);
+            newAdminAlbum = "";
+            Layout?.ShowToast(CurrentLang == "en-US" ? $"Student {album} granted Admin role!" : $"Student {album} mianowany Administratorem!", MainLayout.ToastType.Success);
+            await OnGroupChanged.InvokeAsync();
+        }
+        else
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "Failed to update Admin role." : "Nie udało się zapisać roli Admina.", MainLayout.ToastType.Error);
+        }
+    }
+
+    private async Task RemoveAdmin(string album)
+    {
+        if (!AppState.IsStarosta) return;
+        bool success = await FirebaseService.RemoveGroupAdminAsync(AppState.GroupCode, album);
+        if (success)
+        {
+            HapticHelper.TriggerWarning();
+            GroupAdmins.Remove(album);
+            Layout?.ShowToast(CurrentLang == "en-US" ? $"Removed Admin privileges for {album}." : $"Odebrano uprawnienia Admina dla {album}.", MainLayout.ToastType.Warning);
+            await OnGroupChanged.InvokeAsync();
+        }
+    }
+}

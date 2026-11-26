@@ -13,11 +13,34 @@ namespace Portal_Studenta.Services
         private static string? _fallbackKey = "DUMMY_CONSUMER_KEY";
         private static string? _fallbackSecret = "DUMMY_CONSUMER_SECRET";
 
+        private static string _oauthProxyBaseUrl = string.Empty;
+        private static string _firebaseWebApiKey = string.Empty;
+
         /// <summary>
         /// Opcjonalny adres serwera pośredniczącego (Serverless Proxy / Cloudflare Worker) dla OAuth 1.0a.
         /// Jeśli pusty, aplikacja podpisuje żądania lokalnie z użyciem zaciemnionych kluczy.
         /// </summary>
-        public static string OAuthProxyBaseUrl { get; set; } = string.Empty;
+        public static string OAuthProxyBaseUrl
+        {
+            get => _oauthProxyBaseUrl;
+            set => _oauthProxyBaseUrl = NormalizeBaseUrl(value);
+        }
+
+        /// <summary>
+        /// Publiczny Web API Key projektu Firebase używany do wymiany Custom Tokena na idToken sesji.
+        /// </summary>
+        public static string FirebaseWebApiKey
+        {
+            get => _firebaseWebApiKey;
+            set => _firebaseWebApiKey = string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim();
+        }
+
+        public static bool IsProxyConfigured => !string.IsNullOrWhiteSpace(_oauthProxyBaseUrl);
+
+        private static string NormalizeBaseUrl(string? value)
+        {
+            return string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim().TrimEnd('/');
+        }
 
         public static string ConsumerKey
         {

@@ -1,0 +1,9 @@
+{
+  "name": "uniavio-auth-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/oauth1.test.mjs"
+  }
+}

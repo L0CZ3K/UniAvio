@@ -1,0 +1,61 @@
+@namespace Portal_Studenta.Components.Profile
+
+<div class="modal-overlay active" @onclick="OnClose">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-sheet-handle"></div>
+        <button class="close-modal" @onclick="OnClose">&times;</button>
+
+        <h2 class="modal-title" style="color: var(--warning-color);">
+            @(CurrentLang == "en-US" ? "👑 Transfer Starosta Role" : "👑 Oddanie roli Starosty")
+        </h2>
+        <p style="color: var(--text-main); margin-bottom: 14px; line-height: 1.5; font-size: 0.92rem;">
+            @(CurrentLang == "en-US"
+                ? $"Transfer Starosta privileges for group {GroupCode} to another student. You will remain in the group as a regular student, but will lose access to schedule and board editing."
+                : $"Przekaż uprawnienia Starosty w grupie {GroupCode} innemu studentowi. Pozostaniesz w tej grupie jako zwykły student, lecz stracisz dostęp do edycji planu i ogłoszeń.")
+        </p>
+
+        @if (!string.IsNullOrEmpty(StudentNumber))
+        {
+            <div style="background: rgba(255, 159, 10, 0.1); border: 1px solid rgba(255, 159, 10, 0.25); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.88rem; color: var(--text-main); display: flex; justify-content: space-between; align-items: center;">
+                <span style="color: var(--text-muted);">@(CurrentLang == "en-US" ? "Your student ID / album number:" : "Twój numer albumu:")</span>
+                <strong style="color: var(--warning-color); font-size: 0.95rem;">@StudentNumber</strong>
+            </div>
+        }
+
+        <div style="margin-bottom: 20px;">
+            <label style="display: block; font-size: 0.88rem; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">
+                @(CurrentLang == "en-US" ? "New Starosta Student ID / Album number:" : "Numer albumu nowego Starosty:")
+            </label>
+            <input type="text" class="form-control"
+                   style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 14px; border-radius: 10px; width: 100%; font-size: 0.95rem;"
+                   placeholder='@(CurrentLang == "en-US" ? "e.g. 123456" : "np. 123456")'
+                   @bind="targetStarostaAlbum" />
+            <span style="display: block; font-size: 0.78rem; color: var(--text-muted); margin-top: 6px; line-height: 1.4;">
+                @(CurrentLang == "en-US"
+                    ? "Student with this album number will automatically become Starosta when using this group."
+                    : "Student o tym numerze albumu po otwarciu tej grupy automatycznie uzyska uprawnienia Starosty.")
+            </span>
+        </div>
+
+        <div class="modal-actions-row">
+            <button class="btn btn-secondary" style="flex: 1;" @onclick="OnClose">
+                @(CurrentLang == "en-US" ? "Cancel" : "Anuluj")
+            </button>
+            <button class="btn btn-warning" style="flex: 1; font-weight: 600;" @onclick="HandleConfirmAsync">
+                @(CurrentLang == "en-US" ? "Transfer Role" : "Przekaż rolę")
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string GroupCode { get; set; } = "";
+    [Parameter] public string? StudentNumber { get; set; }
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<string> OnConfirm { get; set; }
+
+    private string targetStarostaAlbum = "";
+
+    private Task HandleConfirmAsync() => OnConfirm.InvokeAsync(targetStarostaAlbum);
+}

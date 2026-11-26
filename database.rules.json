@@ -2,8 +2,8 @@
   "rules": {
     "users": {
       "$albumNumber": {
-        ".read": true,
-        ".write": true,
+        ".read": "auth != null && auth.uid == $albumNumber",
+        ".write": "auth != null && auth.uid == $albumNumber",
         "membership": {
           ".validate": "newData.hasChildren(['GroupCode', 'Role', 'LastUpdated'])",
           "GroupCode": {
@@ -13,7 +13,7 @@
             ".validate": "newData.isString() && (newData.val() == 'Student' || newData.val() == 'Starosta' || newData.val() == 'Admin')"
           },
           "LastUpdated": {
-            ".validate": "newData.isString()"
+            ".validate": "newData.isString() && newData.val().length <= 64"
           }
         },
         "personal_events": {
@@ -24,6 +24,12 @@
             },
             "Title": {
               ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "Start": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
+            "End": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
             },
             "Place": {
               ".validate": "newData.isString() && newData.val().length <= 250"
@@ -41,6 +47,15 @@
             },
             "Title": {
               ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "CancelReason": {
+              ".validate": "newData.isString() && newData.val().length <= 1000"
+            },
+            "ModifiedPlace": {
+              ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "TaskDetails": {
+              ".validate": "newData.isString() && newData.val().length <= 2000"
             }
           }
         },
@@ -48,33 +63,185 @@
           "$courseKey": {
             ".validate": "newData.isBoolean()"
           }
+        },
+        "notes": {
+          "$noteId": {
+            ".validate": "newData.hasChildren(['Id', 'Title'])",
+            "Id": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
+            "Title": {
+              ".validate": "newData.isString() && newData.val().length <= 300"
+            },
+            "Content": {
+              ".validate": "newData.isString() && newData.val().length <= 500000"
+            },
+            "Subject": {
+              ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "LessonType": {
+              ".validate": "newData.isString() && newData.val().length <= 100"
+            },
+            "GroupName": {
+              ".validate": "newData.isString() && newData.val().length <= 100"
+            },
+            "Author": {
+              ".validate": "newData.isString() && newData.val().length <= 150"
+            },
+            "AuthorAlbum": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
+            "AttachmentsJson": {
+              ".validate": "newData.isString() && newData.val().length <= 200000"
+            }
+          }
+        },
+        "note_attachments": {
+          "$noteId": {
+            "$attachmentId": {
+              ".validate": "newData.hasChildren(['Id', 'Base64Data'])",
+              "Id": {
+                ".validate": "newData.isString() && newData.val().length <= 150"
+              },
+              "NoteId": {
+                ".validate": "newData.isString() && newData.val().length <= 100"
+              },
+              "FileName": {
+                ".validate": "newData.isString() && newData.val().length <= 300"
+              },
+              "ContentType": {
+                ".validate": "newData.isString() && newData.val().length <= 100"
+              },
+              "SizeBytes": {
+                ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 15000000"
+              },
+              "Base64Data": {
+                ".validate": "newData.isString() && newData.val().length <= 15000000"
+              },
+              "UploadedAt": {
+                ".validate": "newData.isString() && newData.val().length <= 64"
+              }
+            }
+          }
+        },
+        "deleted_notes": {
+          "$noteId": {
+            ".validate": "newData.hasChildren(['DeletedAt'])",
+            "DeletedAt": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            }
+          }
+        },
+        "notes_meta": {
+          "lastModifiedTicks": {
+            ".validate": "newData.isNumber()"
+          }
+        },
+        "camera_sessions": {
+          "$sessionId": {
+            ".read": "auth != null && auth.uid == $albumNumber",
+            ".write": "auth != null && auth.uid == $albumNumber",
+            ".validate": "newData.hasChildren(['SessionId', 'Status'])",
+            "SessionId": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
+            "NoteId": {
+              ".validate": "newData.isString() && newData.val().length <= 100"
+            },
+            "NoteTitle": {
+              ".validate": "newData.isString() && newData.val().length <= 300"
+            },
+            "Status": {
+              ".validate": "newData.isString() && newData.val().length <= 32"
+            },
+            "IsListening": {
+              ".validate": "newData.isBoolean()"
+            },
+            "LocalEndpoint": {
+              ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "AuthToken": {
+              ".validate": "newData.isString() && newData.val().length <= 200"
+            },
+            "PhotoDataBase64": {
+              ".validate": "newData.isString() && newData.val().length <= 15000000"
+            },
+            "ContentType": {
+              ".validate": "newData.isString() && newData.val().length <= 100"
+            }
+          }
         }
       }
     },
     "groups": {
       ".indexOn": ["OwnerId"],
+      ".read": "auth != null",
       "$groupCode": {
-        ".read": true,
-        ".write": "!data.exists() || data.child('OwnerId').exists()",
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.child('OwnerId').val() == auth.uid) || (data.exists() && !newData.exists() && (data.child('OwnerId').val() == auth.uid || data.child('StarostaMap').child(auth.uid).val() == true || data.child('AdminMap').child(auth.uid).val() == true)))",
         ".validate": "$groupCode.length >= 3 && $groupCode.length <= 32",
         "OwnerId": {
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           ".validate": "newData.isString() && newData.val().length <= 50"
         },
+        "CreatedAt": {
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".validate": "newData.isString() && newData.val().length <= 64"
+        },
+        "Starostas": {
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          "$index": {
+            ".validate": "newData.isString() && newData.val().length <= 50"
+          }
+        },
+        "Admins": {
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          "$index": {
+            ".validate": "newData.isString() && newData.val().length <= 50"
+          }
+        },
+        "StarostaMap": {
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          "$uid": {
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "AdminMap": {
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          "$uid": {
+            ".validate": "newData.isBoolean()"
+          }
+        },
         "RedirectTo": {
-          ".read": true,
-          ".write": true,
+          ".read": "auth != null",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           ".validate": "newData.isString() && newData.val().length <= 32"
         },
+        "shared_notes_meta": {
+          ".read": "auth != null",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          "lastModifiedTicks": {
+            ".validate": "newData.isNumber()"
+          }
+        },
         "events": {
+          ".read": "auth != null",
+          ".write": "!data.exists() && auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           "$eventId": {
-            ".read": true,
-            ".write": true,
+            ".read": "auth != null",
+            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
             ".validate": "newData.hasChildren(['Uid', 'Title', 'Start', 'End'])",
             "Uid": {
               ".validate": "newData.isString() && newData.val().length <= 100"
             },
             "Title": {
               ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "Start": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
+            "End": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
             },
             "Place": {
               ".validate": "newData.isString() && newData.val().length <= 250"
@@ -85,9 +252,11 @@
           }
         },
         "announcements": {
+          ".read": "auth != null",
+          ".write": "!data.exists() && auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           "$announcementId": {
-            ".read": true,
-            ".write": true,
+            ".read": "auth != null",
+            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
             ".validate": "newData.hasChildren(['Uid', 'Title'])",
             "Uid": {
               ".validate": "newData.isString() && newData.val().length <= 100"
@@ -104,32 +273,151 @@
           }
         },
         "modifications": {
+          ".read": "auth != null",
+          ".write": "!data.exists() && auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           "$lessonKey": {
-            ".read": true,
-            ".write": true,
+            ".read": "auth != null",
+            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
             ".validate": "newData.hasChildren(['LessonKey', 'Title'])",
             "LessonKey": {
               ".validate": "newData.isString() && newData.val().length <= 150"
             },
             "Title": {
               ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "CancelReason": {
+              ".validate": "newData.isString() && newData.val().length <= 1000"
+            },
+            "ModifiedPlace": {
+              ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "TaskDetails": {
+              ".validate": "newData.isString() && newData.val().length <= 2000"
+            }
+          }
+        },
+        "shared_notes": {
+          ".read": "auth != null",
+          "$noteId": {
+            ".read": "auth != null",
+            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+            ".validate": "newData.hasChildren(['Id', 'Title'])",
+            "Id": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
+            "Title": {
+              ".validate": "newData.isString() && newData.val().length <= 300"
+            },
+            "Content": {
+              ".validate": "newData.isString() && newData.val().length <= 500000"
+            },
+            "Subject": {
+              ".validate": "newData.isString() && newData.val().length <= 250"
+            },
+            "LessonType": {
+              ".validate": "newData.isString() && newData.val().length <= 100"
+            },
+            "GroupName": {
+              ".validate": "newData.isString() && newData.val().length <= 100"
+            },
+            "Author": {
+              ".validate": "newData.isString() && newData.val().length <= 150"
+            },
+            "AuthorAlbum": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
+            "AttachmentsJson": {
+              ".validate": "newData.isString() && newData.val().length <= 200000"
+            }
+          }
+        },
+        "shared_note_attachments": {
+          ".read": "auth != null",
+          "$noteId": {
+            ".read": "auth != null",
+            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+            "$attachmentId": {
+              ".validate": "newData.hasChildren(['Id', 'Base64Data'])",
+              "Id": {
+                ".validate": "newData.isString() && newData.val().length <= 150"
+              },
+              "NoteId": {
+                ".validate": "newData.isString() && newData.val().length <= 100"
+              },
+              "FileName": {
+                ".validate": "newData.isString() && newData.val().length <= 300"
+              },
+              "ContentType": {
+                ".validate": "newData.isString() && newData.val().length <= 100"
+              },
+              "SizeBytes": {
+                ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 15000000"
+              },
+              "Base64Data": {
+                ".validate": "newData.isString() && newData.val().length <= 15000000"
+              },
+              "UploadedAt": {
+                ".validate": "newData.isString() && newData.val().length <= 64"
+              }
+            }
+          }
+        },
+        "deleted_notes": {
+          ".read": "auth != null",
+          "$noteId": {
+            ".read": "auth != null",
+            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+            ".validate": "newData.hasChildren(['DeletedAt'])",
+            "DeletedAt": {
+              ".validate": "newData.isString() && newData.val().length <= 64"
             }
           }
         },
         "polls": {
+          ".read": "auth != null",
+          ".write": "!data.exists() && auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           "$pollId": {
-            ".read": true,
-            ".write": true,
+            ".read": "auth != null",
+            ".write": "auth != null && (!data.exists() || !newData.exists()) && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
             ".validate": "newData.hasChildren(['Id', 'Question', 'Options'])",
+            "Id": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+              ".validate": "newData.isString() && newData.val().length <= 100"
+            },
+            "GroupCode": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+              ".validate": "newData.isString() && newData.val().length <= 32"
+            },
             "Question": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
               ".validate": "newData.isString() && newData.val().length <= 300"
             },
+            "Description": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+              ".validate": "newData.isString() && newData.val().length <= 1000"
+            },
+            "Options": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)"
+            },
+            "CreatedBy": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+              ".validate": "newData.isString() && newData.val().length <= 100"
+            },
+            "CreatedAt": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
+            "ExpiresAt": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+              ".validate": "newData.isString() && newData.val().length <= 64"
+            },
             "IsClosed": {
+              ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
               ".validate": "newData.isBoolean()"
             },
             "Votes": {
               "$albumNumber": {
-                ".write": "root.child('groups').child($groupCode).child('polls').child($pollId).child('IsClosed').val() !== true",
+                ".write": "auth != null && auth.uid == $albumNumber && root.child('groups').child($groupCode).child('polls').child($pollId).child('IsClosed').val() !== true",
                 ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 20"
               }
             }
@@ -140,11 +428,14 @@
     "deleted_accounts": {
       ".indexOn": ["DeletedAt"],
       "$albumNumber": {
-        ".read": true,
-        ".write": true,
+        ".read": "auth != null && auth.uid == $albumNumber",
+        ".write": "auth != null && auth.uid == $albumNumber",
         ".validate": "newData.hasChildren(['Album'])",
         "Album": {
           ".validate": "newData.isString() && newData.val().length <= 50"
+        },
+        "DeletedAt": {
+          ".validate": "newData.isString() && newData.val().length <= 64"
         }
       }
     },

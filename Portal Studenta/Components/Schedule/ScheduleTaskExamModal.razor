@@ -1,0 +1,93 @@
+@namespace Portal_Studenta.Components.Schedule
+@using Portal_Studenta.Models
+
+@{
+    var isExam = TaskType == "Kolokwium";
+    var mainColor = !isExam ? "var(--warning-color)" : "var(--danger-color)";
+    var mainIcon = !isExam ? "📝" : "🚨";
+    var displayType = isExam
+        ? (CurrentLang == "en-US" ? "Exam" : "Kolokwium")
+        : (CurrentLang == "en-US" ? "Task" : "Zadanie");
+}
+
+<div class="modal-overlay active" @onclick="OnClose">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-sheet-handle"></div>
+        <button class="close-modal" @onclick="OnClose">&times;</button>
+
+        <h2 class="modal-title" style="color: @mainColor;">@mainIcon @(CurrentLang == "en-US" ? $"Add {displayType}" : $"Dodaj {displayType}")</h2>
+
+        <div class="modal-info-box">
+            <div class="modal-info-row">
+                <span class="modal-info-label">@(CurrentLang == "en-US" ? "For:" : "Dla:")</span>
+                <span><strong>@Lesson?.Title</strong></span>
+            </div>
+            <div class="modal-info-row">
+                <span class="modal-info-label">@(CurrentLang == "en-US" ? "Date:" : "Termin:")</span>
+                <span>@Lesson?.Start.ToString("dd.MM.yyyy HH:mm")</span>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label style="color: var(--text-main); font-weight: 600;">
+                @(CurrentLang == "en-US" ? "Topic / Scope" : "Temat / Zakres materiału")
+            </label>
+            <input type="text" class="form-control" placeholder='@(CurrentLang == "en-US" ? "Enter short topic..." : "Wpisz krótki temat...")' @bind="taskTitle">
+        </div>
+        <div class="form-group">
+            <label style="color: var(--text-main); font-weight: 600;">
+                @(CurrentLang == "en-US" ? "Details (description, links)" : "Szczegóły (opis, linki)")
+            </label>
+            <textarea class="form-control" rows="3" placeholder='@(CurrentLang == "en-US" ? "Additional information..." : "Dodatkowe informacje...")' @bind="taskDesc"></textarea>
+        </div>
+
+        @if (HasManagementPrivileges)
+        {
+            <div style="background: rgba(249, 115, 22, 0.08); border-left: 3px solid var(--color-starosta); padding: 12px 14px; border-radius: 8px; display: flex; gap: 10px; align-items: center; margin-bottom: 14px;">
+                <input type="checkbox" style="accent-color: var(--color-starosta); width: 18px; height: 18px; cursor: pointer;" @bind="taskGlobal">
+                <div style="display: flex; flex-direction: column;">
+                    <span style="font-weight: 600; font-size: 0.95rem; color: var(--color-starosta);">
+                        @(IsStarosta ? (CurrentLang == "en-US" ? "Publish as Starosta" : "Dodaj jako Starosta") : (CurrentLang == "en-US" ? "Publish as Admin" : "Dodaj jako Admin"))
+                    </span>
+                    <span style="color: var(--text-muted); font-size: 0.82rem;">
+                        @(CurrentLang == "en-US" ? "Visible to all students in year" : "Widoczne dla wszystkich na roku")
+                    </span>
+                </div>
+            </div>
+        }
+
+        <div class="modal-actions-row" style="margin-top: 16px;">
+            <button class="btn" style="width: 100%; font-weight: 600; background-color: var(--primary-color); color: white;" @onclick="HandleSaveAsync" disabled="@IsBusy">
+                @if (IsBusy)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                    <span>@(CurrentLang == "en-US" ? "Saving..." : "Zapisywanie...")</span>
+                }
+                else
+                {
+                    <span>@(CurrentLang == "en-US" ? $"Add {displayType}" : $"Dodaj {displayType.ToLower()}")</span>
+                }
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public Lesson? Lesson { get; set; }
+    [Parameter] public string TaskType { get; set; } = "";
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public bool HasManagementPrivileges { get; set; }
+    [Parameter] public bool IsStarosta { get; set; }
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<ScheduleTaskExamRequest> OnSave { get; set; }
+
+    private string taskTitle = "";
+    private string taskDesc = "";
+    private bool taskGlobal = false;
+
+    private async Task HandleSaveAsync()
+    {
+        await OnSave.InvokeAsync(new ScheduleTaskExamRequest(taskTitle, taskDesc, taskGlobal));
+    }
+}

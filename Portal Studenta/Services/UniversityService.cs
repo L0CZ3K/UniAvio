@@ -40,10 +40,7 @@ namespace Portal_Studenta.Services
 
         public UniversityService()
         {
-            _httpClient = new HttpClient
-            {
-                Timeout = TimeSpan.FromSeconds(5)
-            };
+            _httpClient = UsosAuthService.CreateUsosHttpClient();
 
             try
             {
@@ -140,6 +137,11 @@ namespace Portal_Studenta.Services
                 // Krótki timeout i proste nagłówki do probe
                 var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
                 stopwatch.Stop();
+
+                if (response.Headers.Date.HasValue)
+                {
+                    OAuth1Helper.ServerTimeOffsetSeconds = response.Headers.Date.Value.ToUnixTimeSeconds() - DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                }
 
                 // Jeżeli serwer zwrócił jakikolwiek kod odpowiedzi HTTP (nawet 302, 200, 401, 404), to znaczy, że serwer USOS żyje i odpowiada!
                 int statusCode = (int)response.StatusCode;

@@ -1,0 +1,428 @@
+@namespace Portal_Studenta.Components.Starosta
+@using Portal_Studenta.Models
+@using Portal_Studenta.Services
+
+<!-- Pod-akcje dla harmonogramu -->
+<div class="schedule-subactions">
+    <button class="action-pill @(scheduleAction == "cancel" ? "active cancel" : "")" @onclick='() => SetScheduleAction("cancel")'>
+        🚫 @(CurrentLang == "en-US" ? "Cancel Class" : "Odwołaj zajęcia")
+    </button>
+    <button class="action-pill @(scheduleAction == "move" ? "active move" : "")" @onclick='() => SetScheduleAction("move")'>
+        ⏰ @(CurrentLang == "en-US" ? "Reschedule Class" : "Przełóż termin")
+    </button>
+    <button class="action-pill @(scheduleAction == "room" ? "active room" : "")" @onclick='() => SetScheduleAction("room")'>
+        📍 @(CurrentLang == "en-US" ? "Change Room" : "Zmień salę")
+    </button>
+    <button class="action-pill @(scheduleAction == "custom" ? "active custom" : "")" @onclick='() => SetScheduleAction("custom")'>
+        ➕ @(CurrentLang == "en-US" ? "Add Cohort Event" : "Nowe wydarzenie")
+    </button>
+</div>
+
+@if (scheduleAction != "custom")
+{
+    <!-- WYSZUKIWARKA I INTELIGENTNY WYBÓR ZAJĘĆ -->
+    <div class="lesson-picker-box">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+            <span style="font-size: 0.82rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted);">
+                🔍 @(CurrentLang == "en-US" ? "Select Target Class" : "Wybierz zajęcia do modyfikacji")
+            </span>
+            <button type="button" class="btn btn-secondary" style="font-size: 0.78rem; padding: 4px 10px; min-height: unset; border-radius: 6px;" @onclick="ToggleLessonList">
+                @(isLessonListOpen ? (CurrentLang == "en-US" ? "Hide List ▲" : "Zwiń listę ▲") : (CurrentLang == "en-US" ? "Show All ▼" : "Rozwiń listę ▼"))
+            </button>
+        </div>
+
+        <!-- Wyszukiwarka tekstowa -->
+        <div class="search-input-wrap">
+            <span class="search-icon-left">🔍</span>
+            <input type="text" placeholder='@(CurrentLang == "en-US" ? "Search by title, room, lecturer, day (e.g. Math, 122, Monday)..." : "Szukaj po nazwie, sali, prowadzącym lub dniu (np. Arytmetyka, 122, poniedziałek)...")'
+                   @bind="lessonSearchQuery" @bind:event="oninput" @onfocus="() => isLessonListOpen = true" />
+            @if (!string.IsNullOrEmpty(lessonSearchQuery))
+            {
+                <button class="search-clear-btn" @onclick="ClearSearch">✕</button>
+            }
+        </div>
+
+        <!-- Szybkie filtry dni -->
+        <div class="filter-pills-row">
+            <button class="filter-pill @(lessonFilterDay == "all" ? "active" : "")" @onclick='() => SetLessonDayFilter("all")'>
+                @(CurrentLang == "en-US" ? "All Days" : "Wszystkie dni")
+            </button>
+            <button class="filter-pill @(lessonFilterDay == "today" ? "active" : "")" @onclick='() => SetLessonDayFilter("today")'>
+                @(CurrentLang == "en-US" ? "Today" : "Dzisiaj")
+            </button>
+            <button class="filter-pill @(lessonFilterDay == "tomorrow" ? "active" : "")" @onclick='() => SetLessonDayFilter("tomorrow")'>
+                @(CurrentLang == "en-US" ? "Tomorrow" : "Jutro")
+            </button>
+            <button class="filter-pill @(lessonFilterDay == "this_week" ? "active" : "")" @onclick='() => SetLessonDayFilter("this_week")'>
+                @(CurrentLang == "en-US" ? "This Week" : "Ten tydzień")
+            </button>
+        </div>
+
+        <!-- Lista wyników wyszukiwania (rozwijana) -->
+        @if (isLessonListOpen)
+        {
+            <div class="lesson-results-list">
+                @if (FilteredLessons.Any())
+                {
+                    @foreach (var l in FilteredLessons)
+                    {
+                        bool isSelected = selectedLesson != null && ScheduleService.GetLessonKey(selectedLesson) == ScheduleService.GetLessonKey(l);
+                        <div class="lesson-item-row @(isSelected ? "active" : "")" @onclick="() => SelectLesson(l)">
+                            <div style="display: flex; flex-direction: column; gap: 3px; overflow: hidden; flex: 1; min-width: 0;">
+                                <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+                                    <span class="lesson-type-badge badge-@l.Type" style="flex-shrink: 0;">@l.Type</span>
+                                    <strong style="color: var(--text-main); font-size: 0.92rem; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; min-width: 0;">
+                                        @l.Title
+                                    </strong>
+                                    @if (l.IsCanceled)
+                                    {
+                                        <span style="color: var(--danger-color); font-size: 0.75rem; font-weight: 700; flex-shrink: 0;">[ODWOŁANE]</span>
+                                    }
+                                </div>
+                                <div style="font-size: 0.78rem; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 10px;">
+                                    <span>📅 @l.Start.ToString("dd.MM (ddd) HH:mm")</span>
+                                    <span>📍 @l.Place</span>
+                                    <span>👥 Gr: @l.Group</span>
+                                </div>
+                            </div>
+                            <div style="font-size: 1.1rem; color: @(isSelected ? "var(--color-starosta)" : "var(--text-muted)"); flex-shrink: 0; margin-left: 8px;">
+                                @(isSelected ? "✓" : "→")
+                            </div>
+                        </div>
+                    }
+                }
+                else
+                {
+                    <div style="padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.88rem;">
+                        @(CurrentLang == "en-US" ? "No matching classes found." : "Nie znaleziono pasujących zajęć.")
+                    </div>
+                }
+            </div>
+        }
+
+        <!-- Podgląd aktualnie wybranych zajęć -->
+        @if (selectedLesson != null)
+        {
+            <div class="selected-lesson-card highlight">
+                <div style="flex: 1; min-width: 0; overflow: hidden;">
+                    <div class="lesson-meta-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                        <span class="lesson-type-badge badge-@selectedLesson.Type" style="flex-shrink: 0;">@selectedLesson.Type</span>
+                        <span style="overflow: hidden; text-overflow: ellipsis;">@selectedLesson.Title</span>
+                        @if (selectedLesson.IsCanceled)
+                        {
+                            <span style="color: var(--danger-color); font-size: 0.8rem; font-weight: 700; flex-shrink: 0;">🚫 [ODWOŁANE]</span>
+                        }
+                    </div>
+                    <div class="lesson-meta-details">
+                        <span>📅 <strong>@selectedLesson.Start.ToString("dddd, dd.MM.yyyy", new System.Globalization.CultureInfo(CurrentLang))</strong></span>
+                        <span>⏰ <strong>@selectedLesson.Start.ToString("HH:mm") – @selectedLesson.End.ToString("HH:mm")</strong></span>
+                        <span>📍 Sala: <strong>@selectedLesson.Place</strong></span>
+                        <span>👥 Grupa: <strong>@selectedLesson.Group</strong></span>
+                        @if (!string.IsNullOrEmpty(selectedLesson.Person))
+                        {
+                            <span>👤 <strong>@selectedLesson.Person</strong></span>
+                        }
+                    </div>
+                </div>
+                <button type="button" class="btn btn-secondary" style="font-size: 0.8rem; padding: 6px 12px; min-height: unset; white-space: nowrap; flex-shrink: 0; margin-left: 10px;" @onclick="() => isLessonListOpen = !isLessonListOpen">
+                    🔁 @(CurrentLang == "en-US" ? "Change" : "Zmień")
+                </button>
+            </div>
+        }
+        else
+        {
+            <div style="padding: 14px; background: rgba(255, 69, 58, 0.08); border: 1px dashed rgba(255, 69, 58, 0.3); border-radius: 10px; color: var(--danger-color); font-size: 0.88rem; text-align: center;">
+                ⚠️ @(CurrentLang == "en-US" ? "No class selected. Click above to pick a class." : "Brak wybranych zajęć. Rozwiń listę powyżej, aby wybrać przedmiot.")
+            </div>
+        }
+    </div>
+}
+
+<!-- AKCJA 1: ODWOŁAJ ZAJĘCIA -->
+@if (scheduleAction == "cancel")
+{
+    <div class="starosta-card" style="--card-accent: var(--danger-color);">
+        <div class="starosta-card-header">
+            <h2 class="starosta-card-title" style="color: var(--danger-color);">
+                <span>🚫</span> @(CurrentLang == "en-US" ? "Cancel Selected Class" : "Odwołaj wybrane zajęcia")
+            </h2>
+            <p class="starosta-card-desc">
+                @(CurrentLang == "en-US" ? "Cancellation will be immediately synchronized in cloud calendars of all students." : "Odwołanie zostanie natychmiast rozpropagowane w kalendarzach chmurowych wszystkich studentów.")
+            </p>
+        </div>
+
+        @if (selectedLesson != null && selectedLesson.IsCanceled)
+        {
+            <div style="background: rgba(255, 69, 58, 0.1); border: 1px solid rgba(255, 69, 58, 0.3); border-radius: 10px; padding: 14px; margin-bottom: 16px;">
+                <p style="margin: 0; color: var(--danger-color); font-weight: 600;">
+                    ⚠️ @(CurrentLang == "en-US" ? "This class is currently cancelled!" : "Te zajęcia są obecnie odwołane!")
+                </p>
+                @if (!string.IsNullOrEmpty(selectedLesson.Desc))
+                {
+                    <p style="margin: 6px 0 0 0; color: var(--text-muted); font-size: 0.85rem;">
+                        @(CurrentLang == "en-US" ? "Reason:" : "Powód:") @selectedLesson.Desc
+                    </p>
+                }
+            </div>
+
+            <button class="btn-action" style="background-color: var(--success-color); color: white;" @onclick="RestoreClass" disabled="@(selectedLesson == null || isSubmittingAction)">
+                @if (isSubmittingAction)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                    <span>@(CurrentLang == "en-US" ? "Restoring..." : "Przywracanie...")</span>
+                }
+                else
+                {
+                    <span>✅ @(CurrentLang == "en-US" ? "Restore Class (Undo Cancellation)" : "Przywróć zajęcia (Cofnij odwołanie)")</span>
+                }
+            </button>
+        }
+        else
+        {
+            <div class="form-group">
+                <label class="form-label">@(CurrentLang == "en-US" ? "Reason for cancellation (optional)" : "Podaj powód odwołania (opcjonalnie)")</label>
+                <input type="text" placeholder='@(CurrentLang == "en-US" ? "e.g. Lecturer illness, Rector hours..." : "np. Choroba prowadzącego, godziny dziekańskie...")' @bind="cancelReason" />
+            </div>
+
+            <button class="btn-action" style="background-color: var(--danger-color); color: white;" @onclick="CancelClass" disabled="@(selectedLesson == null || isSubmittingAction)">
+                @if (isSubmittingAction)
+                {
+                    <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                    <span>@(CurrentLang == "en-US" ? "Cancelling..." : "Odwoływanie...")</span>
+                }
+                else
+                {
+                    <span>🚫 @(CurrentLang == "en-US" ? "Confirm Class Cancellation" : "Odwołaj wybrane zajęcia")</span>
+                }
+            </button>
+        }
+    </div>
+}
+
+<!-- AKCJA 2: PRZEŁÓŻ TERMIN -->
+@if (scheduleAction == "move")
+{
+    <div class="starosta-card" style="--card-accent: var(--color-starosta);">
+        <div class="starosta-card-header">
+            <h2 class="starosta-card-title" style="color: var(--color-starosta);">
+                <span>⏰</span> @(CurrentLang == "en-US" ? "Reschedule Selected Class" : "Przełóż termin zajęć")
+            </h2>
+            <p class="starosta-card-desc">
+                @(CurrentLang == "en-US" ? "Change date or hours for the selected class. Students will receive an automatic update." : "Zmień datę lub godziny zajęć. Wszyscy studenci w lobby otrzymają zaktualizowany termin.")
+            </p>
+        </div>
+
+        <div class="form-row-3">
+            <div>
+                <label class="form-label">@(CurrentLang == "en-US" ? "New Date" : "Nowa data zajęć")</label>
+                <input type="date" @bind="moveDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+            </div>
+            <div>
+                <label class="form-label">@(CurrentLang == "en-US" ? "Start Hour & Minute" : "Godzina rozpoczęcia")</label>
+                <div style="display: flex; gap: 6px; align-items: center; width: 100%;">
+                    <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 8px; text-align: center;" value="@moveStartTime.Hour" @onchange="OnMoveStartHourChanged">
+                        @for (int h = 0; h <= 23; h++)
+                        {
+                            <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                        }
+                    </select>
+                    <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                    <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 8px; text-align: center;" value="@moveStartTime.Minute" @onchange="OnMoveStartMinuteChanged">
+                        @for (int m = 0; m <= 59; m++)
+                        {
+                            <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                        }
+                    </select>
+                </div>
+            </div>
+            <div>
+                <label class="form-label">@(CurrentLang == "en-US" ? "End Hour & Minute" : "Godzina zakończenia")</label>
+                <div style="display: flex; gap: 6px; align-items: center; width: 100%;">
+                    <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 8px; text-align: center;" value="@moveEndTime.Hour" @onchange="OnMoveEndHourChanged">
+                        @for (int h = 0; h <= 23; h++)
+                        {
+                            <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                        }
+                    </select>
+                    <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                    <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 8px; text-align: center;" value="@moveEndTime.Minute" @onchange="OnMoveEndMinuteChanged">
+                        @for (int m = 0; m <= 59; m++)
+                        {
+                            <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                        }
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        @if (selectedLesson != null)
+        {
+            <div style="background: rgba(255, 159, 10, 0.08); border: 1px solid rgba(255, 159, 10, 0.25); border-radius: 10px; padding: 12px 14px; font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 12px;">
+                <span>📅 @(CurrentLang == "en-US" ? "Original time:" : "Dotychczasowy termin:") <strong>@selectedLesson.Start.ToString("dd.MM HH:mm") – @selectedLesson.End.ToString("HH:mm")</strong></span>
+                <span style="margin: 0 8px;">➔</span>
+                <span style="color: var(--color-starosta);">@(CurrentLang == "en-US" ? "New time:" : "Nowy termin:") <strong>@moveDate.ToString("dd.MM") @moveStartTime.ToString("HH:mm") – @moveEndTime.ToString("HH:mm")</strong></span>
+            </div>
+        }
+
+        <button class="btn-action" style="background-color: var(--color-starosta); color: white;" @onclick="MoveClass" disabled="@(selectedLesson == null || isSubmittingAction)">
+            @if (isSubmittingAction)
+            {
+                <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                <span>@(CurrentLang == "en-US" ? "Saving..." : "Zapisywanie...")</span>
+            }
+            else
+            {
+                <span>⏰ @(CurrentLang == "en-US" ? "Save Rescheduled Class" : "Zapisz przełożony termin")</span>
+            }
+        </button>
+    </div>
+}
+
+<!-- AKCJA 3: ZMIEŃ SALĘ -->
+@if (scheduleAction == "room")
+{
+    <div class="starosta-card" style="--card-accent: var(--primary-color);">
+        <div class="starosta-card-header">
+            <h2 class="starosta-card-title" style="color: var(--primary-color);">
+                <span>📍</span> @(CurrentLang == "en-US" ? "Change Room or Platform" : "Zmień salę / Miejsce")
+            </h2>
+            <p class="starosta-card-desc">
+                @(CurrentLang == "en-US" ? "Update classroom number, auditorium or online meeting link (e.g. MS Teams)." : "Zaktualizuj numer sali, audytorium lub link do spotkania online (np. MS Teams).")
+            </p>
+        </div>
+
+        @if (selectedLesson != null)
+        {
+            <div style="margin-bottom: 14px; font-size: 0.88rem; color: var(--text-secondary);">
+                📍 @(CurrentLang == "en-US" ? "Current room:" : "Aktualna lokalizacja:") <strong style="color: var(--text-main);">@selectedLesson.Place</strong>
+            </div>
+        }
+
+        <div class="form-group">
+            <label class="form-label">@(CurrentLang == "en-US" ? "New Classroom / Platform" : "Nowa sala / platforma")</label>
+            <input type="text" placeholder='@(CurrentLang == "en-US" ? "e.g. Room 214 (New Wing) / MS Teams" : "np. Sala 214 (Nowe skrzydło) / MS Teams")' @bind="roomNewPlace" />
+        </div>
+
+        <div class="form-group">
+            <label class="form-label">@(CurrentLang == "en-US" ? "Scope of Room Change" : "Zasięg zmiany sali")</label>
+            <select class="form-control" @bind="roomChangeScope" style="font-weight: 600;">
+                <option value="one">@(CurrentLang == "en-US" ? "📍 Single Class (only this specific date)" : "📍 Jednorazowo (tylko ten konkretny termin)")</option>
+                <option value="all">@(CurrentLang == "en-US" ? "🔄 All Future Classes (all terms till end of semester)" : "🔄 Stale do końca semestru (wszystkie przyszłe zajęcia z tego przedmiotu)")</option>
+            </select>
+            <span style="display: block; font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">
+                @(roomChangeScope == "all"
+                    ? (CurrentLang == "en-US" ? "Updates room for all occurrences of this subject and type until the end of semester." : "Zaktualizuje salę dla każdego kolejnego terminu tego przedmiotu i grupy do końca semestru.")
+                    : (CurrentLang == "en-US" ? "Applies only to this single selected class." : "Zmieni salę tylko dla tego jednego wybranego terminu."))
+            </span>
+        </div>
+
+        <button class="btn-action" style="background-color: var(--primary-color); color: white;" @onclick="ChangeRoomClass" disabled="@(selectedLesson == null || isSubmittingAction)">
+            @if (isSubmittingAction)
+            {
+                <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                <span>@(CurrentLang == "en-US" ? "Saving..." : "Zapisywanie...")</span>
+            }
+            else
+            {
+                <span>📍 @(CurrentLang == "en-US" ? (roomChangeScope == "all" ? "Update Room for Entire Semester" : "Update Classroom") : (roomChangeScope == "all" ? "Zaktualizuj salę do końca semestru" : "Zaktualizuj salę w chmurze"))</span>
+            }
+        </button>
+    </div>
+}
+
+<!-- AKCJA 4: DODAJ GLOBALNE WYDARZENIE -->
+@if (scheduleAction == "custom")
+{
+    <div class="starosta-card" style="--card-accent: #BF5AF2;">
+        <div class="starosta-card-header">
+            <h2 class="starosta-card-title" style="color: #BF5AF2;">
+                <span>📅</span> @(CurrentLang == "en-US" ? "Add Cohort Event to Calendars" : "Dodaj globalne wydarzenie")
+            </h2>
+            <p class="starosta-card-desc">
+                @(CurrentLang == "en-US" ? "Publish custom meetings, dean sessions, or OHS trainings directly into every student's timetable." : "Dodaj niestandardowe wydarzenie, spotkanie rocznika lub szkolenie prosto do planów wszystkich studentów.")
+            </p>
+        </div>
+
+        <div class="form-group">
+            <label class="form-label">@(CurrentLang == "en-US" ? "Event Title" : "Tytuł wydarzenia")</label>
+            <input type="text" @bind="evTitle" placeholder='@(CurrentLang == "en-US" ? "e.g. OHS Training, Dean Meeting" : "np. Szkolenie BHP, Spotkanie z Dziekanem")' />
+        </div>
+
+        <div class="form-group">
+            <label class="form-label">@(CurrentLang == "en-US" ? "Description" : "Opis szczegółowy")</label>
+            <textarea rows="3" @bind="evDesc" placeholder='@(CurrentLang == "en-US" ? "Additional information, required materials..." : "Dodatkowe informacje, agenda spotkania...")'></textarea>
+        </div>
+
+        <div class="form-row-3">
+            <div>
+                <label class="form-label">@(CurrentLang == "en-US" ? "Date" : "Data wydarzenia")</label>
+                <input type="date" @bind="evDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+            </div>
+            <div>
+                <label class="form-label">@(CurrentLang == "en-US" ? "Start Time" : "Godzina startu")</label>
+                <div style="display: flex; gap: 4px; align-items: center; width: 100%;">
+                    <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 6px; text-align: center;" value="@evStartTime.Hour" @onchange="OnEvStartHourChanged">
+                        @for (int h = 0; h < 24; h++)
+                        {
+                            <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                        }
+                    </select>
+                    <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                    <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 6px; text-align: center;" value="@evStartTime.Minute" @onchange="OnEvStartMinuteChanged">
+                        @for (int m = 0; m <= 59; m++)
+                        {
+                            <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                        }
+                    </select>
+                </div>
+            </div>
+            <div>
+                <label class="form-label">@(CurrentLang == "en-US" ? "End Time" : "Godzina końca")</label>
+                <div style="display: flex; gap: 4px; align-items: center; width: 100%;">
+                    <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 6px; text-align: center;" value="@evEndTime.Hour" @onchange="OnEvEndHourChanged">
+                        @for (int h = 0; h < 24; h++)
+                        {
+                            <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                        }
+                    </select>
+                    <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                    <select class="form-control" style="flex: 1; min-width: 0; font-weight: 600; padding: 10px 6px; text-align: center;" value="@evEndTime.Minute" @onchange="OnEvEndMinuteChanged">
+                        @for (int m = 0; m <= 59; m++)
+                        {
+                            <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                        }
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label class="form-label">@(CurrentLang == "en-US" ? "Location / Hall" : "Lokalizacja / Sala")</label>
+            <input type="text" @bind="evPlace" placeholder='@(CurrentLang == "en-US" ? "e.g. Main Auditorium / Room 101" : "np. Aula Główna, Sala 101")' />
+        </div>
+
+        <div class="priority-card" @onclick="() => evPriority = !evPriority">
+            <input type="checkbox" @bind="evPriority" @onclick:stopPropagation="true" />
+            <div>
+                <div style="color: var(--danger-color); font-weight: 700; font-size: 0.92rem;">
+                    ⚡ @(CurrentLang == "en-US" ? "Mark as HIGH PRIORITY event" : "Oznacz jako WAŻNE wydarzenie")
+                </div>
+                <div style="color: var(--text-muted); font-size: 0.8rem; margin-top: 2px;">
+                    @(CurrentLang == "en-US" ? "Event will be highlighted with red badge for all students." : "Wydarzenie wyświetli się wszystkim studentom na czerwono z oznaczeniem priorytetu.")
+                </div>
+            </div>
+        </div>
+
+        <button class="btn-action" style="background-color: #BF5AF2; color: white;" @onclick="CreateGlobalEvent" disabled="@isSubmittingAction">
+            @if (isSubmittingAction)
+            {
+                <span class="spinner-border spinner-border-sm" role="status" style="width: 14px; height: 14px; margin-right: 6px;"></span>
+                <span>@(CurrentLang == "en-US" ? "Publishing..." : "Publikowanie...")</span>
+            }
+            else
+            {
+                <span>📅 @(CurrentLang == "en-US" ? "Publish to Cohort Calendars" : "Opublikuj w kalendarzach grupy")</span>
+            }
+        </button>
+    </div>
+}

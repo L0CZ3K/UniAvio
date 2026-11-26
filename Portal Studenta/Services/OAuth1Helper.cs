@@ -13,6 +13,8 @@ namespace Portal_Studenta.Services
     /// </summary>
     public static class OAuth1Helper
     {
+        public static long ServerTimeOffsetSeconds { get; set; } = 0;
+
         public static string GenerateOAuthHeader(
             string method, 
             string url, 
@@ -33,7 +35,8 @@ namespace Portal_Studenta.Services
             var baseUrl = uri.GetLeftPart(UriPartial.Path);
 
             var nonce = !string.IsNullOrEmpty(customNonce) ? customNonce : Guid.NewGuid().ToString("N");
-            var timestamp = customTimestamp.HasValue ? customTimestamp.Value.ToString() : DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
+            var currentUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + ServerTimeOffsetSeconds;
+            var timestamp = customTimestamp.HasValue ? customTimestamp.Value.ToString() : currentUnixSeconds.ToString();
 
             var parameters = new Dictionary<string, string>
             {
