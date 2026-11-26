@@ -1,0 +1,51 @@
+@using Portal_Studenta.Models
+@using Portal_Studenta.Services
+
+<!-- LIGHTBOX TABLICY -->
+@if (Attachment != null)
+{
+    <div class="image-lightbox-overlay" @onclick="OnClose">
+        <div class="image-lightbox-dialog" @onclick:stopPropagation="true">
+            <div class="image-lightbox-header">
+                <div class="lightbox-title-wrap">
+                    <span class="lightbox-title">@Attachment.FileName</span>
+                    @if (Attachment.SizeBytes > 0)
+                    {
+                        <span class="lightbox-size">@WhiteboardImageOptimizer.FormatBytes(Attachment.SizeBytes)</span>
+                    }
+                </div>
+                <div class="lightbox-actions">
+                    <button type="button" class="lightbox-system-btn" @onclick="() => OnOpenInSystem.InvokeAsync(Attachment)"
+                            title='@(CurrentLang == "en-US" ? "Open in default system app (Preview / Photos)" : "Otwórz w domyślnej aplikacji systemowej (np. Podgląd / Zdjęcia)")'>
+                        <span>↗️</span>
+                        <span>@(CurrentLang == "en-US" ? "Open in System" : "Otwórz w systemie")</span>
+                    </button>
+                    <button type="button" class="lightbox-close-btn" @onclick="OnClose" title='@(CurrentLang == "en-US" ? "Close preview (Esc)" : "Zamknij podgląd (Esc)")'>✕</button>
+                </div>
+            </div>
+            <div class="image-lightbox-body">
+                @if (!string.IsNullOrEmpty(ImageUri))
+                {
+                    <img src="@ImageUri" class="image-lightbox-img" alt="@Attachment.FileName"
+                         title='@(CurrentLang == "en-US" ? "Double-click to open in system viewer" : "Kliknij dwukrotnie, aby otworzyć w systemie")'
+                         @ondblclick="() => OnOpenInSystem.InvokeAsync(Attachment)" />
+                }
+                else
+                {
+                    <div style="padding: 40px; color: #fff; display: flex; flex-direction: column; align-items: center; gap: 10px;">
+                        <span style="font-size: 1.8rem;">⏳</span>
+                        <span>@(CurrentLang == "en-US" ? "Loading image preview..." : "Ładowanie podglądu zdjęcia...")</span>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public NoteAttachment? Attachment { get; set; }
+    [Parameter] public string ImageUri { get; set; } = "";
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<NoteAttachment> OnOpenInSystem { get; set; }
+}

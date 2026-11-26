@@ -1,0 +1,43 @@
+<!-- MODAL APARATU NA KOMPUTERZE (WEBCAM) -->
+@if (IsOpen)
+{
+    <div class="remote-cam-overlay" @onclick="OnClose">
+        <div class="remote-cam-dialog" @onclick:stopPropagation="true" style="max-width: 580px;">
+            <div class="remote-cam-header">
+                <h4 style="margin: 0; font-size: 1.15rem; font-weight: 700;">📷 @(CurrentLang == "en-US" ? "Take Photo (Webcam)" : "Zrób zdjęcie (Kamera komputera)")</h4>
+                <button class="lightbox-close-btn" @onclick="OnClose">✕</button>
+            </div>
+            <div style="margin-top: 14px; display: flex; flex-direction: column; align-items: center; gap: 12px;">
+                <video id="notes-webcam-video" autoplay playsinline muted style="width: 100%; max-height: 380px; border-radius: 12px; background: #000; object-fit: cover;"></video>
+                @if (IsInitializing)
+                {
+                    <div style="font-size: 0.88rem; color: var(--text-muted);">⏳ @(CurrentLang == "en-US" ? "Starting camera..." : "Uruchamianie kamery...")</div>
+                }
+                @if (HasError)
+                {
+                    <div style="font-size: 0.84rem; color: var(--danger-color); text-align: center;">
+                        ⚠️ @(CurrentLang == "en-US" ? "Camera not accessible or permission denied." : "Brak dostępu do kamery komputera lub odmowa uprawnień.")
+                    </div>
+                }
+                <div style="display: flex; gap: 10px; width: 100%; justify-content: flex-end; margin-top: 6px;">
+                    <button type="button" class="btn btn-outline-secondary" @onclick="OnChooseFile" style="border-radius: 9px; font-weight: 600; font-size: 0.88rem;">
+                        📁 @(CurrentLang == "en-US" ? "Choose file" : "Wybierz plik z dysku")
+                    </button>
+                    <button type="button" class="btn btn-primary" @onclick="OnCapturePhoto" disabled="@(IsInitializing || HasError)" style="border-radius: 9px; font-weight: 700; font-size: 0.88rem; padding: 8px 18px;">
+                        📸 @(CurrentLang == "en-US" ? "Take Photo" : "Zrób zdjęcie")
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public bool IsInitializing { get; set; }
+    [Parameter] public bool HasError { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnChooseFile { get; set; }
+    [Parameter] public EventCallback OnCapturePhoto { get; set; }
+}

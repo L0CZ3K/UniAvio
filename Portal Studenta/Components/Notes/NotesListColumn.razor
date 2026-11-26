@@ -1,0 +1,128 @@
+@using Portal_Studenta.Models
+
+<!-- ==================================================================== -->
+<!-- KOLUMNA 2: LISTA NOTATEK -->
+<!-- ==================================================================== -->
+<div class="notes-list-col">
+    <div class="list-header">
+        <div class="list-header-row">
+            <div style="display: flex; align-items: center; gap: 8px; overflow: hidden;">
+                <button class="notes-mobile-back-btn" @onclick="OnGoBackToFolders" title='@(CurrentLang == "en-US" ? "Back to folders" : "Powrót do folderów")'>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="width: 17px; height: 17px;">
+                        <polyline points="15 18 9 12 15 6"></polyline>
+                    </svg>
+                    <span>@(CurrentLang == "en-US" ? "Folders" : "Foldery")</span>
+                </button>
+                <h3 class="list-title">@(SelectedFolder?.Name ?? (CurrentLang == "en-US" ? "All Notes" : "Wszystkie notatki"))</h3>
+            </div>
+            <div style="display: flex; align-items: center; gap: 5px; flex-shrink: 0;">
+                @if (SelectedFolder?.FolderType == NoteFolderType.Trash)
+                {
+                    @if (FilteredNotes.Any())
+                    {
+                        <button class="btn btn-sm btn-outline-danger" @onclick="OnEmptyTrash" title="Trwale opróżnij kosz" style="border-radius: 8px; font-weight: 600; padding: 4px 8px; font-size: 0.78rem;">
+                            🔥 @(CurrentLang == "en-US" ? "Empty" : "Opróżnij")
+                        </button>
+                    }
+                }
+                else
+                {
+                    @if (FilteredNotes.Any())
+                    {
+                        <button class="btn btn-sm" @onclick="OnExportSubjectPdf" disabled="@IsExportingSubjectPdf" title="Eksportuj wszystkie notatki z tego folderu/przedmiotu jako jeden skrypt PDF ze spisem treści" style="background: rgba(120, 120, 128, 0.14); border: 1px solid var(--border-color); color: var(--text-main); border-radius: 8px; font-weight: 600; padding: 4px 8px; font-size: 0.78rem;">
+                            @(IsExportingSubjectPdf ? "⏳" : "📚 PDF")
+                        </button>
+                    }
+                    <button class="btn btn-sm btn-primary" @onclick="OnCreateNewNote" title="Dodaj notatkę do tego folderu" style="border-radius: 8px; font-weight: 600; padding: 4px 10px; font-size: 0.82rem;">
+                        + @(CurrentLang == "en-US" ? "New" : "Nowa")
+                    </button>
+                }
+            </div>
+        </div>
+        <div class="search-input-wrapper">
+            <span class="search-icon">🔍</span>
+            <input type="text"
+                   placeholder='@(CurrentLang == "en-US" ? "Search notes..." : "Szukaj notatek...")'
+                   value="@SearchQuery"
+                   @oninput="HandleSearchInput" />
+        </div>
+    </div>
+
+    <div class="notes-cards-scroll">
+        @if (!FilteredNotes.Any())
+        {
+            <div style="padding: 30px 10px; text-align: center; color: var(--text-muted); font-size: 0.85rem;">
+                @(string.IsNullOrWhiteSpace(SearchQuery)
+                    ? (CurrentLang == "en-US" ? "No notes in this folder." : "Brak notatek w tym folderze.")
+                    : (CurrentLang == "en-US" ? "No matching notes found." : "Brak pasujących notatek."))
+            </div>
+        }
+        @foreach (var note in FilteredNotes)
+        {
+            <div @key="note.Id" class="note-card @(ActiveNote?.Id == note.Id ? "active" : "")" @onclick="() => OnSelectNote.InvokeAsync(note)">
+                <div class="note-card-title-row">
+                    <h4 class="note-card-title">
+                        @(string.IsNullOrWhiteSpace(note.Title) ? (CurrentLang == "en-US" ? "New Note" : "Nowa notatka") : note.Title)
+                    </h4>
+                    @if (note.IsPinned)
+                    {
+                        <span style="font-size: 0.8rem;" title="Przypięta">📌</span>
+                    }
+                    @if (note.SharingMode == NoteSharingMode.SharedWithAll && note.IsReadOnlyForGroup)
+                    {
+                        <span style="font-size: 0.78rem;" title="Tylko do odczytu dla grupy">🛡️</span>
+                    }
+                </div>
+                <div class="note-card-snippet">
+                    @GetCleanSnippet(note.Content)
+                </div>
+                <div class="note-card-footer">
+                    <span>@FormatNoteDate(note.UpdatedAt)</span>
+                    <div class="note-badges-wrap">
+                        @if (!string.IsNullOrWhiteSpace(note.Subject))
+                        {
+                            <span class="note-badge-pill">@FormatShortBadge(note.Subject, note.LessonType, note.GroupName)</span>
+                        }
+                        @if (note.SharingMode == NoteSharingMode.LocalOnly)
+                        {
+                            <span class="note-badge-pill" title="Lokalnie na tym urządzeniu" style="color: var(--text-muted);">🔒</span>
+                        }
+                        else if (note.SharingMode == NoteSharingMode.BetweenDevices)
+                        {
+                            <span class="note-badge-pill" title="Synchronizowana między Twoimi urządzeniami" style="color: #0284c7;">📱💻</span>
+                        }
+                        else if (note.SharingMode == NoteSharingMode.SharedWithAll || note.IsSharedWithGroup)
+                        {
+                            <span class="note-badge-pill" title="Udostępniona wszystkim w grupie" style="color: var(--primary-color);">👥</span>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public NoteFolderNode? SelectedFolder { get; set; }
+    [Parameter] public IReadOnlyList<Note> FilteredNotes { get; set; } = Array.Empty<Note>();
+    [Parameter] public Note? ActiveNote { get; set; }
+    [Parameter] public string SearchQuery { get; set; } = "";
+    [Parameter] public EventCallback<string> SearchQueryChanged { get; set; }
+    [Parameter] public bool IsExportingSubjectPdf { get; set; }
+
+    [Parameter] public Func<string?, string> GetCleanSnippet { get; set; } = _ => "";
+    [Parameter] public Func<DateTime, string> FormatNoteDate { get; set; } = _ => "";
+    [Parameter] public Func<string, string?, string?, string> FormatShortBadge { get; set; } = (_, _, _) => "";
+
+    [Parameter] public EventCallback OnGoBackToFolders { get; set; }
+    [Parameter] public EventCallback OnEmptyTrash { get; set; }
+    [Parameter] public EventCallback OnExportSubjectPdf { get; set; }
+    [Parameter] public EventCallback OnCreateNewNote { get; set; }
+    [Parameter] public EventCallback<Note> OnSelectNote { get; set; }
+
+    private Task HandleSearchInput(ChangeEventArgs e)
+    {
+        return SearchQueryChanged.InvokeAsync(e.Value?.ToString() ?? "");
+    }
+}

@@ -1,0 +1,29 @@
+<!-- Sekcja „UniAvio Changelog” -->
+<div class="devlog-widget">
+    <div class="devlog-header">
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <span class="devlog-tag">@(CurrentLang == "en-US" ? "Update" : "Aktualizacja")</span>
+            <h3 style="margin: 0; font-size: 1.05rem; font-weight: 600; color: var(--text-main);">@(CurrentLang == "en-US" ? "What's new in UniAvio?" : "Co nowego w UniAvio?")</h3>
+        </div>
+        <a href="#" class="section-action-link" @onclick:preventDefault @onclick="() => OnViewFullLog.InvokeAsync()">@(CurrentLang == "en-US" ? "Full log →" : "Pełna historia →")</a>
+    </div>
+    <ul class="devlog-list">
+        @if (CurrentLang == "en-US")
+        {
+            <li><span class="devlog-bullet"></span><span>Modern responsive interface designed natively for mobile and desktop screens.</span></li>
+            <li><span class="devlog-bullet"></span><span>Smooth bottom navigation tab bar with Dynamic Island and safe area awareness.</span></li>
+            <li><span class="devlog-bullet"></span><span>Unified course color scheme with live countdowns and room indicators.</span></li>
+        }
+        else
+        {
+            <li><span class="devlog-bullet"></span><span>Nowoczesny responsywny interfejs zaprojektowany z myślą o telefonach i komputerach.</span></li>
+            <li><span class="devlog-bullet"></span><span>Wygodny dolny pasek nawigacji z płynną obsługą safe area dla Dynamic Island.</span></li>
+            <li><span class="devlog-bullet"></span><span>Ujednolicona paleta barw zajęć i eleganckie karty z czasem do rozpoczęcia.</span></li>
+        }
+    </ul>
+</div>
+
+@code {
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public EventCallback OnViewFullLog { get; set; }
+}

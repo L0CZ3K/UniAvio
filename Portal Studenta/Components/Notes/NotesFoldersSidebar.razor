@@ -1,0 +1,115 @@
+@using Portal_Studenta.Models
+
+<!-- ==================================================================== -->
+<!-- KOLUMNA 1: DRZEWO FOLDERÓW AKADEMICKICH Z USOS -->
+<!-- ==================================================================== -->
+<div class="notes-sidebar-col">
+    <div class="sidebar-header">
+        <h2 class="sidebar-title">
+            <span>📁</span>
+            <span>@(CurrentLang == "en-US" ? "Folders" : "Foldery")</span>
+        </h2>
+        <div style="display: flex; gap: 6px; align-items: center;">
+            <button class="btn btn-sm" @onclick="OnSyncManual" title="Synchronizuj notatki z chmurą" style="background: rgba(120, 120, 128, 0.15); border-radius: 8px; padding: 4px 8px; font-size: 0.82rem; color: var(--text-main);">
+                @(IsSyncingNotes ? "⏳" : "🔄")
+            </button>
+            @if (IsPhone)
+            {
+                <button class="btn btn-sm remote-cam-header-btn" @onclick="OnOpenPhoneTransmit" title="Prześlij zdjęcie z telefonu do komputera">
+                    📸 Wyślij do PC
+                </button>
+            }
+            <button class="btn btn-sm" @onclick="OnCreateUncategorized" title="Nowa szybka notatka" style="background: rgba(120, 120, 128, 0.15); border-radius: 8px; padding: 4px 10px; font-weight: 700; color: var(--text-main);">
+                +
+            </button>
+        </div>
+    </div>
+
+    <div class="folders-scroll-area">
+
+        <!-- Foldery systemowe -->
+        <div class="folder-section-label">@(CurrentLang == "en-US" ? "Quick Access" : "Szybki dostęp")</div>
+        @foreach (var sysFolder in FolderHierarchy.Where(f => f.FolderType is NoteFolderType.All or NoteFolderType.Pinned or NoteFolderType.BetweenDevices or NoteFolderType.LocalOnly or NoteFolderType.Shared or NoteFolderType.Uncategorized or NoteFolderType.Trash))
+        {
+            <div class="folder-item @(SelectedFolder?.Id == sysFolder.Id ? "active" : "")" @onclick="() => OnSelectFolder.InvokeAsync(sysFolder)">
+                <div class="folder-info">
+                    <span>@sysFolder.Icon</span>
+                    <span class="folder-name">@sysFolder.Name</span>
+                </div>
+                <span class="folder-count">@sysFolder.NoteCount</span>
+            </div>
+        }
+
+        <!-- Foldery z przedmiotów USOS -->
+        <div class="folder-section-label">@(CurrentLang == "en-US" ? "USOS Timetable Courses" : "Przedmioty z USOS")</div>
+        @if (!FolderHierarchy.Any(f => f.FolderType == NoteFolderType.Subject))
+        {
+            <div style="padding: 10px; font-size: 0.8rem; color: var(--text-muted); text-align: center;">
+                @(CurrentLang == "en-US" ? "No courses loaded from USOS." : "Brak przedmiotów z USOS.")
+            </div>
+        }
+        @foreach (var subj in FolderHierarchy.Where(f => f.FolderType == NoteFolderType.Subject))
+        {
+            <div class="nested-folder-group">
+                <div class="folder-item @(SelectedFolder?.Id == subj.Id ? "active" : "")" @onclick="() => OnSelectFolder.InvokeAsync(subj)">
+                    <div class="folder-info">
+                        <span class="collapse-chevron" @onclick:stopPropagation="true" @onclick="() => OnToggleFolderExpanded.InvokeAsync(subj)">
+                            @(subj.IsExpanded ? "▼" : "▶")
+                        </span>
+                        <span>@subj.Icon</span>
+                        <span class="folder-name">@subj.Name</span>
+                    </div>
+                    <span class="folder-count">@subj.NoteCount</span>
+                </div>
+
+                @if (subj.IsExpanded)
+                {
+                    @foreach (var typeNode in subj.Children)
+                    {
+                        <div class="folder-item nested-indent-1 @(SelectedFolder?.Id == typeNode.Id ? "active" : "")" @onclick="() => OnSelectFolder.InvokeAsync(typeNode)">
+                            <div class="folder-info">
+                                @if (typeNode.Children.Any())
+                                {
+                                    <span class="collapse-chevron" @onclick:stopPropagation="true" @onclick="() => OnToggleFolderExpanded.InvokeAsync(typeNode)">
+                                        @(typeNode.IsExpanded ? "▼" : "▶")
+                                    </span>
+                                }
+                                <span>@typeNode.Icon</span>
+                                <span class="folder-name">@typeNode.Name</span>
+                            </div>
+                            <span class="folder-count">@typeNode.NoteCount</span>
+                        </div>
+
+                        @if (typeNode.IsExpanded && typeNode.Children.Any())
+                        {
+                            @foreach (var grpNode in typeNode.Children)
+                            {
+                                <div class="folder-item nested-indent-2 @(SelectedFolder?.Id == grpNode.Id ? "active" : "")" @onclick="() => OnSelectFolder.InvokeAsync(grpNode)">
+                                    <div class="folder-info">
+                                        <span>@grpNode.Icon</span>
+                                        <span class="folder-name">@grpNode.Name</span>
+                                    </div>
+                                    <span class="folder-count">@grpNode.NoteCount</span>
+                                </div>
+                            }
+                        }
+                    }
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public bool IsPhone { get; set; }
+    [Parameter] public bool IsSyncingNotes { get; set; }
+    [Parameter] public IReadOnlyList<NoteFolderNode> FolderHierarchy { get; set; } = Array.Empty<NoteFolderNode>();
+    [Parameter] public NoteFolderNode? SelectedFolder { get; set; }
+
+    [Parameter] public EventCallback OnSyncManual { get; set; }
+    [Parameter] public EventCallback OnOpenPhoneTransmit { get; set; }
+    [Parameter] public EventCallback OnCreateUncategorized { get; set; }
+    [Parameter] public EventCallback<NoteFolderNode> OnSelectFolder { get; set; }
+    [Parameter] public EventCallback<NoteFolderNode> OnToggleFolderExpanded { get; set; }
+}

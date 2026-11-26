@@ -1,0 +1,51 @@
+.home-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 24px;
+    padding-top: 4px;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.home-title {
+    color: var(--text-main);
+    margin: 0;
+    font-size: 1.75rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+}
+
+.home-subtitle {
+    color: var(--text-muted);
+    margin: 4px 0 0 0;
+    font-size: 0.95rem;
+    font-weight: 500;
+}
+
+.home-dashboard .schedule-flow-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 14px;
+}
+
+.home-dashboard .schedule-flow-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+/* Skeleton na Pulpicie */
+.home-dashboard .skeleton-card {
+    background: linear-gradient(90deg, var(--card-bg) 25%, var(--border-color) 50%, var(--card-bg) 75%);
+    background-size: 200% 100%;
+    animation: homeSkeletonPulse 1.5s infinite ease-in-out;
+    border-radius: var(--radius);
+    border: 1px solid var(--border-color);
+    margin-bottom: 12px;
+}
+
+@keyframes homeSkeletonPulse {
+    0% { background-position: -200%; }
+    100% { background-position: 200%; }
+}

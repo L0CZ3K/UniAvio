@@ -1,0 +1,314 @@
+@using Portal_Studenta.Models
+@using Portal_Studenta.Services
+
+<!-- Modale -->
+@if (IsLessonModalOpen && SelectedLesson != null)
+{
+    <div class="modal-overlay active" @onclick="OnClose">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-sheet-handle"></div>
+            <button class="close-modal" @onclick="OnClose">&times;</button>
+
+            <div style="display: flex; gap: 8px; align-items: center;">
+                <span class="type-pill @GetTypePillClass(SelectedLesson)">@SelectedLesson.Type</span>
+                @if (SelectedLesson.IsCanceled)
+                {
+                    <span class="type-pill" style="background: rgba(255, 69, 58, 0.15); color: var(--danger-color);">@(CurrentLang == "en-US" ? "CANCELLED" : "ODWOŁANE")</span>
+                }
+            </div>
+
+            <h2 class="modal-title">@SelectedLesson.Title</h2>
+
+            <div class="modal-info-box">
+                <div class="modal-info-row">
+                    <span class="modal-info-label">🕒 @(CurrentLang == "en-US" ? "Time:" : "Godzina:")</span>
+                    <span>@SelectedLesson.Start.ToString("dd.MM.yyyy") | @SelectedLesson.Start.ToString("HH:mm") – @SelectedLesson.End.ToString("HH:mm")</span>
+                </div>
+                <div class="modal-info-row">
+                    <span class="modal-info-label">📍 @(CurrentLang == "en-US" ? "Room:" : "Sala:")</span>
+                    <span>@SelectedLesson.Place</span>
+                </div>
+                <div class="modal-info-row">
+                    <span class="modal-info-label">👤 @(CurrentLang == "en-US" ? "Lecturer:" : "Wykładowca:")</span>
+                    <span>@SelectedLesson.Person</span>
+                </div>
+                <div class="modal-info-row">
+                    <span class="modal-info-label">👥 @(CurrentLang == "en-US" ? "Group:" : "Grupa:")</span>
+                    <span>Gr. @SelectedLesson.Group</span>
+                </div>
+            </div>
+
+            @if (SelectedLesson.HasTask || SelectedLesson.HasExam)
+            {
+                bool isGlobalEntry = SelectedLesson.IsTaskOrExamGlobal;
+                bool canDeleteTaskOrExam = LessonModification.CanDeleteTaskOrExam(isGlobalEntry, HasManagementPrivileges);
+                <div style="background: rgba(255, 69, 58, 0.08); border: 1px solid rgba(255, 69, 58, 0.2); padding: 12px 14px; border-radius: 10px; margin-bottom: 14px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <div style="color: @(SelectedLesson.HasExam ? "var(--danger-color)" : "var(--warning-color)"); font-weight: 700; font-size: 0.85rem;">
+                                @(SelectedLesson.HasExam
+                                    ? (CurrentLang == "en-US" ? "🚨 EXAM / TEST:" : "🚨 KOLOKWIUM / EGZAMIN:")
+                                    : (CurrentLang == "en-US" ? "📝 HOMEWORK / TASK:" : "📝 ZADANIE DOMOWE:"))
+                            </div>
+                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalEntry ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalEntry ? "var(--color-starosta)" : "var(--primary-color)");">
+                                @(isGlobalEntry
+                                    ? (CurrentLang == "en-US" ? "👑 Starosta / Group" : "👑 Starosta / Grupa")
+                                    : (CurrentLang == "en-US" ? "👤 Private" : "👤 Prywatne"))
+                            </span>
+                        </div>
+                        @if (canDeleteTaskOrExam)
+                        {
+                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="OnRemoveTaskOrExam" @onclick:stopPropagation="true">
+                                🗑️ @(CurrentLang == "en-US" ? "Delete" : "Usuń")
+                            </button>
+                        }
+                    </div>
+                    <p style="margin: 0; color: var(--text-main); font-size: 0.88rem; white-space: pre-wrap;">@SelectedLesson.TaskDetails</p>
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(SelectedLesson.Desc))
+            {
+                <div style="background: rgba(255,255,255,0.04); padding: 14px; border-radius: 10px; margin-bottom: 18px; border-left: 3px solid var(--border-color);">
+                    <p style="line-height: 1.5; font-size: 0.9rem; white-space: pre-wrap; margin: 0; color: var(--text-secondary);">@SelectedLesson.Desc</p>
+                </div>
+            }
+
+            @if (!SelectedLesson.IsCanceled && !SelectedLesson.IsPersonal)
+            {
+                <div class="modal-actions-row" style="margin-bottom: 12px; gap: 8px;">
+                    <button class="btn btn-primary" style="flex: 1; font-weight: 600;" @onclick="OnOpenNotesForLesson">
+                        📖 @(CurrentLang == "en-US" ? "Notes" : "Notatki")
+                    </button>
+                </div>
+            }
+
+            @{
+                bool isPersonalCustomEvent = SelectedLesson.IsPersonal || SelectedLesson.Type == "WŁASNE";
+                bool isStarCustomEvent = !isPersonalCustomEvent && SelectedLesson.Type == "STAR";
+            }
+            @if (HasManagementPrivileges || isPersonalCustomEvent)
+            {
+                <h4 style="margin-top: 10px; margin-bottom: 12px; color: var(--color-starosta); font-size: 0.88rem; text-transform: uppercase; letter-spacing: 0.04em;">
+                    @(isPersonalCustomEvent || isStarCustomEvent
+                        ? (CurrentLang == "en-US" ? "Event Actions" : "Akcje Wydarzenia")
+                        : (IsStarosta ? (CurrentLang == "en-US" ? "Starosta Actions" : "Akcje Starosty") : (CurrentLang == "en-US" ? "Admin Actions" : "Akcje Administratora")))
+                </h4>
+                <div class="modal-actions-row">
+                    @if (isPersonalCustomEvent || isStarCustomEvent)
+                    {
+                        @if (isPersonalCustomEvent || (isStarCustomEvent && HasManagementPrivileges))
+                        {
+                            <button class="btn btn-danger" style="width: 100%; font-weight: 600;" @onclick="OnDeleteEvent" @onclick:stopPropagation="true">
+                                🗑️ @(CurrentLang == "en-US" ? "Delete event" : "Usuń to wydarzenie")
+                            </button>
+                        }
+                    }
+                    else
+                    {
+                        <button class="btn btn-danger" @onclick="OnToggleCancelLesson">
+                            @(SelectedLesson.IsCanceled ? (CurrentLang == "en-US" ? "Restore" : "Przywróć") : (CurrentLang == "en-US" ? "Cancel class" : "Odwołaj"))
+                        </button>
+                        <button class="btn" style="background-color: var(--color-wyklad); color: white;" @onclick="OnOpenMoveModal">
+                            @(CurrentLang == "en-US" ? "Reschedule" : "Przesuń")
+                        </button>
+                        <button class="btn" style="background-color: var(--color-lab); color: white;" @onclick="OnOpenRoomModal">
+                            @(CurrentLang == "en-US" ? "Change room" : "Zmień salę")
+                        </button>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@if (IsNewsModalOpen && SelectedAnnouncement != null)
+{
+    var isSys = SelectedAnnouncement.IsSystem || SelectedAnnouncement.Author?.ToLower() == "dev" || SelectedAnnouncement.Author?.ToLower() == "system";
+    <div class="modal-overlay active" @onclick="OnClose">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-sheet-handle"></div>
+            <button class="close-modal" @onclick="OnClose">&times;</button>
+
+            <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+                @if (isSys) { <span class="type-pill news-badge-system">🛠️ @(string.IsNullOrWhiteSpace(SelectedAnnouncement.Author) ? "SYSTEM" : SelectedAnnouncement.Author.ToUpper())</span> }
+                else if (SelectedAnnouncement.IsPriority) { <span class="type-pill news-badge-important">@(CurrentLang == "en-US" ? "IMPORTANT" : "WAŻNE")</span> }
+                else { <span class="type-pill news-badge-info">@(CurrentLang == "en-US" ? "INFO" : "INFORMACJA")</span> }
+            </div>
+
+            <h2 class="modal-title">@SelectedAnnouncement.Title</h2>
+
+            <div style="margin-bottom: 18px;">
+                <p style="white-space: pre-wrap; line-height: 1.5; font-size: 0.98rem; color: var(--text-main);">@SelectedAnnouncement.Content</p>
+            </div>
+
+            <div class="modal-info-box" style="margin-bottom: 0;">
+                <div class="modal-info-row"><span class="modal-info-label">@(CurrentLang == "en-US" ? "Author:" : "Autor:")</span><span>@SelectedAnnouncement.Author</span></div>
+                <div class="modal-info-row"><span class="modal-info-label">@(CurrentLang == "en-US" ? "Added:" : "Dodano:")</span><span>@SelectedAnnouncement.CreatedAt.ToString("dd.MM.yyyy HH:mm")</span></div>
+                @if (SelectedAnnouncement.ExpireDate != default)
+                {
+                    <div class="modal-info-row"><span class="modal-info-label" style="color: var(--danger-color);">@(CurrentLang == "en-US" ? "Expires:" : "Wygasa:")</span><span style="color: var(--danger-color);">@SelectedAnnouncement.ExpireDate.ToString("dd.MM.yyyy HH:mm")</span></div>
+                }
+            </div>
+
+            @if (HasManagementPrivileges && !isSys)
+            {
+                <div style="margin-top: 18px;">
+                    <button class="btn btn-danger" style="width: 100%; font-weight: 600; padding: 11px; border-radius: 10px;" @onclick="OnDeleteAnnouncement">@(CurrentLang == "en-US" ? "Delete announcement" : "Usuń ogłoszenie")</button>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@if (IsMoveModalOpen)
+{
+    <div class="modal-overlay active" @onclick="OnClose">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-sheet-handle"></div>
+            <button class="close-modal" @onclick="OnClose">&times;</button>
+            <h2 class="modal-title">@(CurrentLang == "en-US" ? "Reschedule class" : "Przesuń termin")</h2>
+            <div class="form-group" style="margin-bottom: 12px;">
+                <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "New date:" : "Nowa data:")</label>
+                <input type="date" class="form-control" style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px; border-radius: 10px; width: 100%; color-scheme: dark;" @bind="moveDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px;">
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "Start time:" : "Godzina startu:")</label>
+                    <div style="display: flex; gap: 4px; align-items: center;">
+                        <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@moveStartTime.Hour" @onchange="OnMoveStartHourChanged">
+                            @for (int h = 0; h <= 23; h++)
+                            {
+                                <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                            }
+                        </select>
+                        <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                        <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@moveStartTime.Minute" @onchange="OnMoveStartMinuteChanged">
+                            @for (int m = 0; m <= 59; m++)
+                            {
+                                <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "End time:" : "Godzina końca:")</label>
+                    <div style="display: flex; gap: 4px; align-items: center;">
+                        <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@moveEndTime.Hour" @onchange="OnMoveEndHourChanged">
+                            @for (int h = 0; h <= 23; h++)
+                            {
+                                <option value="@h">@(h < 10 ? $"0{h}" : $"{h}")</option>
+                            }
+                        </select>
+                        <span style="font-weight: bold; color: var(--text-muted); flex-shrink: 0;">:</span>
+                        <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@moveEndTime.Minute" @onchange="OnMoveEndMinuteChanged">
+                            @for (int m = 0; m <= 59; m++)
+                            {
+                                <option value="@m">@(m < 10 ? $"0{m}" : $"{m}")</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <button class="btn" style="background-color: var(--color-wyklad); color: white; width: 100%; padding: 12px; border-radius: 10px; font-weight: 600;" @onclick="ConfirmMoveAsync">@(CurrentLang == "en-US" ? "Update schedule" : "Zaktualizuj termin")</button>
+        </div>
+    </div>
+}
+
+@if (IsRoomModalOpen)
+{
+    <div class="modal-overlay active" @onclick="OnClose">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-sheet-handle"></div>
+            <button class="close-modal" @onclick="OnClose">&times;</button>
+            <h2 class="modal-title">@(CurrentLang == "en-US" ? "Change room" : "Zmień salę")</h2>
+            <div class="form-group" style="margin-bottom: 16px;"><label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "New room:" : "Nowa sala:")</label><input type="text" class="form-control" placeholder='@(CurrentLang == "en-US" ? "e.g. Room 404 (MS)" : "np. Sala 404 (MS)")' style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px; border-radius: 10px; width: 100%;" @bind="newRoom"></div>
+            <button class="btn" style="background-color: var(--color-lab); color: white; width: 100%; padding: 12px; border-radius: 10px; font-weight: 600;" @onclick="ConfirmRoomAsync">@(CurrentLang == "en-US" ? "Update room" : "Zaktualizuj salę")</button>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public bool HasManagementPrivileges { get; set; }
+    [Parameter] public bool IsStarosta { get; set; }
+
+    [Parameter] public bool IsLessonModalOpen { get; set; }
+    [Parameter] public Lesson? SelectedLesson { get; set; }
+
+    [Parameter] public bool IsNewsModalOpen { get; set; }
+    [Parameter] public AnnouncementItem? SelectedAnnouncement { get; set; }
+
+    [Parameter] public bool IsMoveModalOpen { get; set; }
+    [Parameter] public DateOnly InitialMoveDate { get; set; }
+    [Parameter] public TimeOnly InitialMoveStartTime { get; set; }
+    [Parameter] public TimeOnly InitialMoveEndTime { get; set; }
+
+    [Parameter] public bool IsRoomModalOpen { get; set; }
+    [Parameter] public string InitialRoom { get; set; } = "";
+
+    [Parameter] public Func<Lesson, string> GetTypePillClass { get; set; } = _ => "type-pill";
+
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnRemoveTaskOrExam { get; set; }
+    [Parameter] public EventCallback OnOpenNotesForLesson { get; set; }
+    [Parameter] public EventCallback OnDeleteEvent { get; set; }
+    [Parameter] public EventCallback OnToggleCancelLesson { get; set; }
+    [Parameter] public EventCallback OnOpenMoveModal { get; set; }
+    [Parameter] public EventCallback OnOpenRoomModal { get; set; }
+    [Parameter] public EventCallback OnDeleteAnnouncement { get; set; }
+    [Parameter] public EventCallback<(DateOnly Date, TimeOnly Start, TimeOnly End)> OnConfirmMove { get; set; }
+    [Parameter] public EventCallback<string> OnConfirmRoom { get; set; }
+
+    private bool _wasMoveModalOpen;
+    private bool _wasRoomModalOpen;
+    private DateOnly moveDate = DateOnly.FromDateTime(DateTime.Today);
+    private TimeOnly moveStartTime = new(10, 0);
+    private TimeOnly moveEndTime = new(11, 30);
+    private string newRoom = "";
+
+    protected override void OnParametersSet()
+    {
+        if (IsMoveModalOpen && !_wasMoveModalOpen)
+        {
+            moveDate = InitialMoveDate;
+            moveStartTime = InitialMoveStartTime;
+            moveEndTime = InitialMoveEndTime;
+        }
+        _wasMoveModalOpen = IsMoveModalOpen;
+
+        if (IsRoomModalOpen && !_wasRoomModalOpen)
+        {
+            newRoom = InitialRoom;
+        }
+        _wasRoomModalOpen = IsRoomModalOpen;
+    }
+
+    private void OnMoveStartHourChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int h))
+            moveStartTime = new TimeOnly(h, moveStartTime.Minute);
+    }
+
+    private void OnMoveStartMinuteChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int m))
+            moveStartTime = new TimeOnly(moveStartTime.Hour, m);
+    }
+
+    private void OnMoveEndHourChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int h))
+            moveEndTime = new TimeOnly(h, moveEndTime.Minute);
+    }
+
+    private void OnMoveEndMinuteChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out int m))
+            moveEndTime = new TimeOnly(moveEndTime.Hour, m);
+    }
+
+    private Task ConfirmMoveAsync() => OnConfirmMove.InvokeAsync((moveDate, moveStartTime, moveEndTime));
+
+    private Task ConfirmRoomAsync() => OnConfirmRoom.InvokeAsync(newRoom);
+}

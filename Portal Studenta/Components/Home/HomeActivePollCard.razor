@@ -1,0 +1,71 @@
+@using Portal_Studenta.Models
+@using Portal_Studenta.Services
+
+<!-- Sekcja „Aktywne głosowanie grupy” (Polls) -->
+@if (Poll != null && Poll.Options != null)
+{
+    var safeAlbum = FirebaseService.SanitizeKey(UserAlbum);
+    var hasVoted = !string.IsNullOrEmpty(UserAlbum) && Poll.Votes != null && Poll.Votes.ContainsKey(safeAlbum);
+    var myVoteIdx = hasVoted ? Poll.Votes![safeAlbum] : -1;
+
+    <div style="margin-bottom: 24px; background: var(--card-bg); border: 1px solid rgba(191, 90, 242, 0.35); border-radius: var(--radius); padding: 18px; box-shadow: 0 4px 20px rgba(191, 90, 242, 0.1);">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 1.25rem;">🗳️</span>
+                <span style="font-weight: 700; color: #BF5AF2; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.04em;">
+                    @(CurrentLang == "en-US" ? "Cohort Poll" : "Głosowanie grupy")
+                </span>
+            </div>
+            <span style="font-size: 0.8rem; color: var(--text-muted);">
+                @Poll.TotalVotes @(CurrentLang == "en-US" ? "votes" : "oddanych głosów")
+            </span>
+        </div>
+
+        <h3 style="margin: 0 0 14px 0; font-size: 1.12rem; font-weight: 700; color: var(--text-main); line-height: 1.4;">
+            @Poll.Question
+        </h3>
+
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+            @for (int i = 0; i < Poll.Options.Count; i++)
+            {
+                var optIdx = i;
+                var optText = Poll.Options[optIdx];
+                var votes = Poll.GetVoteCountForOption(optIdx);
+                var pct = Poll.GetPercentageForOption(optIdx);
+                var isMyChoice = myVoteIdx == optIdx;
+
+                <div style="position: relative; overflow: hidden; border-radius: 12px; border: 1px solid @(isMyChoice ? "#BF5AF2" : "var(--border-color)"); background: @(isMyChoice ? "rgba(191, 90, 242, 0.12)" : "rgba(255, 255, 255, 0.03)"); padding: 12px 14px; cursor: pointer; transition: all 0.2s ease;"
+                     @onclick="() => OnVote.InvokeAsync(optIdx)">
+                    <!-- Pasek procentowy w tle -->
+                    <div style="position: absolute; top: 0; left: 0; bottom: 0; width: @pct%; background: rgba(191, 90, 242, 0.15); pointer-events: none; transition: width 0.4s ease;"></div>
+
+                    <div style="position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center;">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <span style="display: inline-block; width: 18px; height: 18px; border-radius: 50%; border: 2px solid @(isMyChoice ? "#BF5AF2" : "var(--text-muted)"); background: @(isMyChoice ? "#BF5AF2" : "transparent"); text-align: center; line-height: 14px; font-size: 11px; color: white; font-weight: bold;">
+                                @(isMyChoice ? "✓" : "")
+                            </span>
+                            <span style="font-weight: 600; font-size: 0.92rem; color: var(--text-main);">@optText</span>
+                        </div>
+                        <div style="font-size: 0.82rem; font-weight: 700; color: @(isMyChoice ? "#BF5AF2" : "var(--text-muted)");">
+                            @pct% <span style="font-weight: normal; opacity: 0.8;">(@votes)</span>
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+
+        @if (hasVoted)
+        {
+            <div style="margin-top: 10px; font-size: 0.78rem; color: var(--text-muted); text-align: right;">
+                @(CurrentLang == "en-US" ? "Click any option to change your vote" : "Kliknij inną opcję, aby zmienić swój głos")
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public GroupPoll? Poll { get; set; }
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public string UserAlbum { get; set; } = "";
+    [Parameter] public EventCallback<int> OnVote { get; set; }
+}

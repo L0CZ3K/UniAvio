@@ -1,0 +1,153 @@
+@using Portal_Studenta.Models
+
+<!-- Sekcja „Zaraz zaczynasz” -->
+<div class="section-header">
+    <div class="section-title-wrapper">
+        <h2 class="section-heading">@(CurrentLang == "en-US" ? "Up next" : "Zaraz zaczynasz")</h2>
+        <span class="section-subtext">@(CurrentLang == "en-US" ? "Next classes in your timetable" : "Najbliższe zajęcia w Twoim planie")</span>
+    </div>
+</div>
+
+<div class="@(IsGridView ? "schedule-flow-grid" : "schedule-flow-list")">
+    @if (OngoingEvent == null && UpcomingEvent == null)
+    {
+        <div class="empty-state-card" style="grid-column: 1 / -1;">
+            <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 8h1a4 4 0 0 1 0 8h-1"/>
+                <path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/>
+                <line x1="6" y1="1" x2="6" y2="4"/>
+                <line x1="10" y1="1" x2="10" y2="4"/>
+                <line x1="14" y1="1" x2="14" y2="4"/>
+            </svg>
+            <h3 class="empty-state-title">@(CurrentLang == "en-US" ? "All done for today!" : "Wszystko na dzisiaj gotowe!")</h3>
+            <p class="empty-state-subtitle">@(CurrentLang == "en-US" ? "No more classes scheduled today. Time to relax or catch up on study materials." : "Brak kolejnych zajęć na dziś. Możesz odpocząć lub sprawdzić materiały.")</p>
+        </div>
+    }
+    else
+    {
+        @if (OngoingEvent != null)
+        {
+            <div class="event-widget @GetAccentClass(OngoingEvent)" @onclick="() => OnSelectLesson.InvokeAsync(OngoingEvent)">
+                <div>
+                    <div class="event-top-bar">
+                        <div class="event-badges-group">
+                            <span class="@GetTypePillClass(OngoingEvent)">@OngoingEvent.Type</span>
+                            <span class="status-pill live">
+                                <span class="status-dot"></span>
+                                @(CurrentLang == "en-US"
+                                    ? (OngoingMinutes <= 15 ? $"Started {OngoingMinutes}m ago" : "Happening now")
+                                    : (OngoingMinutes <= 15 ? $"Trwa od {OngoingMinutes} min" : "Trwają teraz"))
+                            </span>
+                        </div>
+                        <span class="group-tag">Gr. @OngoingEvent.Group</span>
+                    </div>
+                    <h3 class="event-main-title">@OngoingEvent.Title</h3>
+                    <p class="event-time-text">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        @OngoingEvent.Start.ToString("HH:mm") – @OngoingEvent.End.ToString("HH:mm")
+                    </p>
+                </div>
+
+                <div class="event-bottom-meta">
+                    <span class="meta-item">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                        @OngoingEvent.Place
+                    </span>
+                    <span class="meta-item">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                        @OngoingEvent.Person
+                    </span>
+                </div>
+            </div>
+        }
+
+        @if (UpcomingEvent != null)
+        {
+            <div class="event-widget @GetAccentClass(UpcomingEvent)" @onclick="() => OnSelectLesson.InvokeAsync(UpcomingEvent)">
+                <div>
+                    <div class="event-top-bar">
+                        <div class="event-badges-group">
+                            <span class="@GetTypePillClass(UpcomingEvent)">@UpcomingEvent.Type</span>
+                            <span class="status-pill countdown">
+                                <svg class="meta-svg" style="stroke: #5ac8fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                                @CountdownText
+                            </span>
+                        </div>
+                        <span class="group-tag">Gr. @UpcomingEvent.Group</span>
+                    </div>
+                    <h3 class="event-main-title">@UpcomingEvent.Title</h3>
+                    <p class="event-time-text">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        @UpcomingEvent.Start.ToString("HH:mm") – @UpcomingEvent.End.ToString("HH:mm")
+                    </p>
+                </div>
+
+                <div class="event-bottom-meta">
+                    <span class="meta-item">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                        @UpcomingEvent.Place
+                    </span>
+                    <span class="meta-item">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                        @UpcomingEvent.Person
+                    </span>
+                </div>
+            </div>
+        }
+    }
+</div>
+
+<!-- Sekcja „Wkrótce (48h)” -->
+@if (Upcoming48h.Any())
+{
+    <div class="section-header">
+        <div class="section-title-wrapper">
+            <h2 class="section-heading">@(CurrentLang == "en-US" ? "Upcoming (48h)" : "Wkrótce (48h)")</h2>
+            <span class="section-subtext">@(CurrentLang == "en-US" ? "Coming days this week" : "Kolejne dni tygodnia")</span>
+        </div>
+    </div>
+
+    <div class="@(IsGridView ? "schedule-flow-grid" : "schedule-flow-list")">
+        @foreach (var ev in Upcoming48h)
+        {
+            <div class="event-widget @GetAccentClass(ev)" @onclick="() => OnSelectLesson.InvokeAsync(ev)">
+                <div>
+                    <div class="event-top-bar">
+                        <div class="event-badges-group">
+                            <span class="@GetTypePillClass(ev)">@ev.Type</span>
+                        </div>
+                        <span style="font-weight: 600; color: var(--text-muted); font-size: 0.8rem;">@ev.Start.ToString("dd.MM (ddd)")</span>
+                    </div>
+                    <h3 class="event-main-title">@ev.Title</h3>
+                    <p class="event-time-text">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        @ev.Start.ToString("HH:mm") – @ev.End.ToString("HH:mm")
+                    </p>
+                </div>
+                <div class="event-bottom-meta">
+                    <span class="meta-item">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                        @ev.Place
+                    </span>
+                    <span class="meta-item">
+                        <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                        @ev.Person
+                    </span>
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public Lesson? OngoingEvent { get; set; }
+    [Parameter] public Lesson? UpcomingEvent { get; set; }
+    [Parameter] public IReadOnlyList<Lesson> Upcoming48h { get; set; } = Array.Empty<Lesson>();
+    [Parameter] public bool IsGridView { get; set; }
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
+    [Parameter] public int OngoingMinutes { get; set; }
+    [Parameter] public string CountdownText { get; set; } = "";
+    [Parameter] public Func<Lesson, string> GetAccentClass { get; set; } = _ => "";
+    [Parameter] public Func<Lesson, string> GetTypePillClass { get; set; } = _ => "type-pill";
+    [Parameter] public EventCallback<Lesson> OnSelectLesson { get; set; }
+}

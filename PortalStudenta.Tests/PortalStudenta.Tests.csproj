@@ -31,7 +31,7 @@
     <Compile Include="..\Portal Studenta\Services\AnnouncementLogic.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\OAuth1Helper.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\WhiteboardImageOptimizer.cs" LinkBase="Services" />
-    <Compile Include="..\Portal Studenta\Services\NoteService.cs" LinkBase="Services" />
+    <Compile Include="..\Portal Studenta\Services\Notes\*.cs" LinkBase="Services\Notes" />
     <Compile Include="..\Portal Studenta\Services\PdfExportService.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\UniversityHealthLogic.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\ProfileLogic.cs" LinkBase="Services" />

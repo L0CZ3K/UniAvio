@@ -1,0 +1,64 @@
+<!-- MODAL APARATU ZDALNEGO (CROSS-DEVICE CAMERA & WI-FI) -->
+@if (IsOpen)
+{
+    <div class="remote-cam-overlay" @onclick="OnClose">
+        <div class="remote-cam-dialog" @onclick:stopPropagation="true">
+            <div class="remote-cam-header">
+                <h4 style="margin: 0; font-size: 1.15rem; font-weight: 700;">📱 Aparat zdalny (Wi-Fi & Chmura)</h4>
+                <button class="lightbox-close-btn" @onclick="OnClose">✕</button>
+            </div>
+            <div class="remote-cam-body">
+                <p style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 14px;">
+                    Zrób zdjęcie tablicy telefonem – pojawi się bezpośrednio w treści tej notatki!
+                </p>
+
+                <div class="remote-cam-code-card">
+                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 6px;">
+                        <span style="font-size: 1.2rem;">📶</span>
+                        <span style="font-size: 0.92rem; font-weight: 700; color: var(--text-main);">
+                            @(EndpointUrl != null ? "Połączenie Wi-Fi aktywne" : "Połączenie chmurowe aktywne")
+                        </span>
+                    </div>
+                    <div style="font-size: 0.8rem; color: var(--text-muted); font-family: ui-monospace, Menlo, monospace;">
+                        @(EndpointUrl ?? "UniAvio Cloud Sync")
+                    </div>
+                    <div style="margin-top: 10px; font-size: 0.84rem; color: var(--primary-color); font-weight: 600;">
+                        @if (IsWaiting)
+                        {
+                            <span>⏳ Oczekiwanie na zdjęcie z telefonu...</span>
+                        }
+                        else
+                        {
+                            <span>✓ Zdjęcie odebrane i wstawione do notatki!</span>
+                        }
+                    </div>
+                </div>
+
+                <div style="margin-top: 18px; display: flex; flex-direction: column; gap: 8px;">
+                    <div style="font-size: 0.84rem; color: var(--text-muted); line-height: 1.45;">
+                        1. Otwórz UniAvio na telefonie.<br />
+                        2. Kliknij <b>"📸 Wyślij do PC"</b> – sesja łączy się <b>automatycznie</b> bez wpisywania kodów!<br />
+                        3. Zrób zdjęcie tablicy – pojawi się bezpośrednio w tekście Twojej notatki.
+                    </div>
+
+                    <div style="margin-top: 12px; border-top: 1px solid var(--border-color); padding-top: 12px; display: flex; gap: 8px; justify-content: flex-end;">
+                        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="OnPickLocalFile">
+                            📷 Wybierz plik na komputerze
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnClose">
+                            Zamknij
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string? EndpointUrl { get; set; }
+    [Parameter] public bool IsWaiting { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnPickLocalFile { get; set; }
+}

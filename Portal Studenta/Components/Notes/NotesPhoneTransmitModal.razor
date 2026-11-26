@@ -1,0 +1,160 @@
+<!-- MODAL WYSYŁANIA ZDJĘCIA Z TELEFONU DO KOMPUTERA (STAŁA SESJA BEZ KODU) -->
+@if (IsOpen)
+{
+    <div class="remote-cam-overlay" @onclick="OnClose">
+        <div class="remote-cam-dialog" @onclick:stopPropagation="true">
+            <div class="remote-cam-header">
+                <h4 style="margin: 0; font-size: 1.15rem; font-weight: 700;">📱 Prześlij zdjęcie tablicy do PC</h4>
+                <button class="lightbox-close-btn" @onclick="OnClose">✕</button>
+            </div>
+            <div class="remote-cam-body">
+                @if (IsCheckingPcStatus)
+                {
+                    <div class="remote-cam-code-card" style="margin-bottom: 16px;">
+                        <div class="spinner-border spinner-border-sm text-primary" role="status" style="margin-bottom: 8px;"></div>
+                        <div style="font-size: 0.92rem; font-weight: 600; color: var(--text-main);">
+                            Łączenie z komputerem Mac...
+                        </div>
+                    </div>
+                }
+                else if (!IsTargetPcOnline)
+                {
+                    <div class="remote-cam-code-card" style="margin-bottom: 16px; border: 1px dashed rgba(255, 59, 48, 0.4); background: rgba(255, 59, 48, 0.05);">
+                        <div style="font-size: 1.5rem; margin-bottom: 4px;">💻 ✕ 📱</div>
+                        <span style="font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted);">
+                            Status połączenia:
+                        </span>
+                        <div style="font-size: 1.05rem; font-weight: 700; color: #ff3b30; margin-top: 2px;">
+                            Komputer jest wyłączony lub uśpiony
+                        </div>
+                        <div style="margin-top: 6px; font-size: 0.8rem; color: var(--text-muted); line-height: 1.4;">
+                            Uruchom aplikację na Macu i wejdź w Notatki, aby połączyć.
+                        </div>
+                        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="OnCheckPcStatus" style="margin-top: 10px; border-radius: 8px; font-weight: 600;">
+                            🔄 Sprawdź ponownie
+                        </button>
+                    </div>
+                }
+                else if (!IsTargetPcListening)
+                {
+                    <!-- TRYB ŻÓŁTY: Komputer online, ale nie kliknięto «Z telefonu» na PC -->
+                    <div class="remote-cam-code-card" style="margin-bottom: 16px; border: 1.5px solid #eab308; background: rgba(234, 179, 8, 0.1);">
+                        <div style="font-size: 1.5rem; margin-bottom: 4px;">💻 ⏳ 📱</div>
+                        <span style="font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #ca8a04; font-weight: 700;">
+                            Oczekiwanie na komputer:
+                        </span>
+                        <div style="font-size: 1.05rem; font-weight: 700; color: #ca8a04; margin-top: 2px;">
+                            Kliknij «Z telefonu» na komputerze
+                        </div>
+                        <div style="margin-top: 6px; font-size: 0.82rem; color: var(--text-muted); line-height: 1.45;">
+                            Komputer jest połączony, ale oczekuje na otwarcie notatki i kliknięcie przycisku <b>«📱 Z telefonu»</b> w pasku narzędzi.
+                        </div>
+                        <div style="margin-top: 8px; font-size: 0.78rem; color: #ca8a04; font-weight: 600;">
+                            @(TargetPcConnectionMode == "wifi" ? "⚡ Połączono przez Wi-Fi (oczekiwanie na kliknięcie na PC)" : "☁️ Połączono przez chmurę (oczekiwanie na kliknięcie na PC)")
+                        </div>
+                        <button type="button" class="btn btn-sm" @onclick="OnCheckPcStatus" style="margin-top: 10px; border-radius: 8px; font-weight: 600; background: rgba(234, 179, 8, 0.22); color: #ca8a04; border: 1px solid rgba(234, 179, 8, 0.45);">
+                            🔄 Sprawdź ponownie
+                        </button>
+                    </div>
+                }
+                else
+                {
+                    <!-- TRYB ZIELONY: Komputer gotowy i aktywnie nasłuchuje na zdjęcie -->
+                    <div class="remote-cam-code-card" style="margin-bottom: 16px; border: 1px solid rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.08);">
+                        <div style="font-size: 1.5rem; margin-bottom: 4px;">💻 ➔ 📄</div>
+                        <span style="font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #10b981; font-weight: 700;">
+                            Komputer gotowy do odbioru:
+                        </span>
+                        <div style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-top: 2px;">
+                            @(string.IsNullOrWhiteSpace(RemoteTargetNoteTitle) ? "Aktywna notatka na PC" : RemoteTargetNoteTitle)
+                        </div>
+                        <div style="margin-top: 6px; font-size: 0.78rem; color: #10b981; font-weight: 600;">
+                            @(TargetPcConnectionMode == "wifi" ? "⚡ Gotowy do odbioru przez Wi-Fi (<50ms)" : "☁️ Gotowy do odbioru przez chmurę")
+                        </div>
+                    </div>
+                }
+
+                @if (!string.IsNullOrEmpty(TransmitStatusMessage))
+                {
+                    <div style="margin-bottom: 12px; font-size: 0.86rem; text-align: center; color: var(--primary-color); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px;">
+                        @if (IsTransmittingPhoto)
+                        {
+                            <div class="spinner-border spinner-border-sm text-primary" role="status" style="width: 14px; height: 14px;"></div>
+                        }
+                        <span>@TransmitStatusMessage</span>
+                    </div>
+                }
+
+                @if (IsCameraPermissionDenied)
+                {
+                    <div style="background: rgba(255, 59, 48, 0.12); border: 1px solid rgba(255, 59, 48, 0.3); border-radius: 10px; padding: 12px; margin-bottom: 14px; text-align: center;">
+                        <p style="margin: 0 0 6px 0; font-size: 0.88rem; color: #ff3b30; font-weight: 700;">
+                            ⚠️ Brak uprawnień do aparatu w iOS
+                        </p>
+                        <p style="margin: 0 0 10px 0; font-size: 0.82rem; color: var(--text-muted); line-height: 1.4;">
+                            System iOS wymaga włączenia uprawnienia w Ustawieniach telefonu dla aplikacji UniAvio.
+                        </p>
+                        <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+                            <button type="button" class="btn btn-sm btn-danger" @onclick="OnOpenDeviceSettings" style="border-radius: 8px; font-weight: 600;">
+                                ⚙️ Otwórz Ustawienia iPhone'a
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnPickFromGallery" style="border-radius: 8px; font-weight: 600;">
+                                🖼️ Wybierz z galerii
+                            </button>
+                        </div>
+                    </div>
+                }
+
+                <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 14px;">
+                    <button type="button"
+                            class="btn @(IsTargetPcListening ? "btn-primary" : "btn-secondary")"
+                            @onclick="OnTransmitPhoto"
+                            disabled="@(IsTransmittingPhoto || !IsTargetPcOnline || !IsTargetPcListening || IsCheckingPcStatus)"
+                            style="padding: 10px; font-weight: 700; font-size: 0.95rem; border-radius: 10px; @(!IsTargetPcListening && IsTargetPcOnline ? "background: rgba(234, 179, 8, 0.2); color: #ca8a04; border: 1px solid rgba(234, 179, 8, 0.45); cursor: not-allowed;" : "")">
+                        @if (IsTransmittingPhoto)
+                        {
+                            <span>⏳ Przesyłanie...</span>
+                        }
+                        else if (!IsTargetPcOnline)
+                        {
+                            <span>❌ Komputer niepołączony</span>
+                        }
+                        else if (!IsTargetPcListening)
+                        {
+                            <span>🔒 Najpierw kliknij «Z telefonu» na PC</span>
+                        }
+                        else
+                        {
+                            <span>📸 Zrób i wyślij zdjęcie na PC</span>
+                        }
+                    </button>
+                    <button type="button"
+                            class="btn btn-outline-secondary"
+                            @onclick="OnPickFromGallery"
+                            disabled="@(IsTransmittingPhoto || !IsTargetPcOnline || !IsTargetPcListening || IsCheckingPcStatus)"
+                            style="border-radius: 10px; font-size: 0.88rem; @(!IsTargetPcListening && IsTargetPcOnline ? "opacity: 0.5; cursor: not-allowed;" : "")">
+                        🖼️ Wybierz z galerii telefonu
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public bool IsCheckingPcStatus { get; set; }
+    [Parameter] public bool IsTargetPcOnline { get; set; }
+    [Parameter] public bool IsTargetPcListening { get; set; }
+    [Parameter] public string TargetPcConnectionMode { get; set; } = "offline";
+    [Parameter] public string RemoteTargetNoteTitle { get; set; } = "";
+    [Parameter] public string TransmitStatusMessage { get; set; } = "";
+    [Parameter] public bool IsTransmittingPhoto { get; set; }
+    [Parameter] public bool IsCameraPermissionDenied { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnCheckPcStatus { get; set; }
+    [Parameter] public EventCallback OnOpenDeviceSettings { get; set; }
+    [Parameter] public EventCallback OnPickFromGallery { get; set; }
+    [Parameter] public EventCallback OnTransmitPhoto { get; set; }
+}
