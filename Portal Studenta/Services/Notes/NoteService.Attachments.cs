@@ -407,11 +407,13 @@ namespace Portal_Studenta.Services
 
             if (anyDownloaded)
             {
+                Note dbSnapshot;
                 lock (_notes)
                 {
                     note.Attachments = list;
+                    dbSnapshot = CloneNote(note);
                 }
-                await PersistNoteToDbAsync(note);
+                await PersistNoteToDbAsync(dbSnapshot);
                 OnNotesChanged?.Invoke();
             }
 

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Threading.Channels;
 using Portal_Studenta.Models;
 using SQLite;
 
@@ -43,12 +44,17 @@ namespace Portal_Studenta.Services
     /// <summary>
     /// Service managing student academic notes, folder hierarchies, SQLite persistence,
     /// and tokenized inline attachments (whiteboard scans, photos, documents).
-    /// Thread-safe via internal locking and asynchronous SQLite SemaphoreSlim locks.
+    /// Thread-safe via internal locking, serialized persistence worker channel, and SQLite locks.
     /// </summary>
-    public partial class NoteService : IDisposable
+    public partial class NoteService : IDisposable, IAsyncDisposable
     {
+        private sealed record DbWorkItem(Func<Task> Work, TaskCompletionSource? Completion);
+
         private readonly SemaphoreSlim _dbLock = new(1, 1);
         private readonly SemaphoreSlim _syncLock = new(1, 1);
+        private readonly Channel<DbWorkItem> _persistenceChannel = Channel.CreateUnbounded<DbWorkItem>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+        private readonly Task _persistenceWorkerTask;
         private readonly ConcurrentDictionary<Guid, DateTime> _locallyDeletedNoteIds = new();
         private readonly ConcurrentDictionary<Guid, DateTime> _pendingCloudUploads = new();
         private readonly ConcurrentDictionary<string, bool> _uploadedCloudAttachmentKeys = new();
@@ -59,6 +65,9 @@ namespace Portal_Studenta.Services
         private long _lastSyncedGroupCloudTicks;
         private volatile bool _hasPendingLocalSyncChanges = true;
         private long _localChangeVersion;
+        private int _disposed;
+
+        private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
         /// <summary>
         /// Event fired whenever notes collection is modified (created, edited, deleted, pinned).
@@ -67,18 +76,104 @@ namespace Portal_Studenta.Services
 
         public NoteService()
         {
-            // Próba wczytania notatek z lokalnej bazy SQLite w tle
-            _ = Task.Run(async () =>
+            _persistenceWorkerTask = Task.Run(RunPersistenceWorkerAsync);
+            EnqueuePersistence(() => EnsureInitializedCoreAsync());
+        }
+
+        private void EnqueuePersistence(Func<Task> work)
+        {
+            if (IsDisposed) return;
+            _persistenceChannel.Writer.TryWrite(new DbWorkItem(work, null));
+        }
+
+        private Task ExecutePersistenceAsync(Func<Task> work)
+        {
+            if (IsDisposed) return Task.CompletedTask;
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_persistenceChannel.Writer.TryWrite(new DbWorkItem(work, tcs)))
+            {
+                return Task.CompletedTask;
+            }
+            return tcs.Task;
+        }
+
+        internal Task FlushPendingPersistenceAsync()
+        {
+            return ExecutePersistenceAsync(static () => Task.CompletedTask);
+        }
+
+        private async Task RunPersistenceWorkerAsync()
+        {
+            await foreach (var item in _persistenceChannel.Reader.ReadAllAsync().ConfigureAwait(false))
             {
                 try
                 {
-                    await EnsureInitializedAsync();
+                    if (!IsDisposed)
+                    {
+                        await item.Work().ConfigureAwait(false);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Serwis został zamknięty w trakcie wykonywania zadania kolejki
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[NoteService] Błąd inicjalizacji bazy SQLite: {ex.Message}");
+                    LogCloudError("[NoteService] Persistence queue worker error", ex);
                 }
-            });
+                finally
+                {
+                    item.Completion?.TrySetResult();
+                }
+            }
+        }
+
+        internal static Note CloneNote(Note source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+
+            return new Note
+            {
+                Id = source.Id,
+                Subject = source.Subject ?? string.Empty,
+                LessonType = source.LessonType ?? string.Empty,
+                GroupName = source.GroupName ?? string.Empty,
+                LessonDate = source.LessonDate,
+                Title = source.Title ?? string.Empty,
+                Content = source.Content ?? string.Empty,
+                CreatedAt = source.CreatedAt,
+                UpdatedAt = source.UpdatedAt,
+                Author = source.Author ?? string.Empty,
+                AuthorAlbum = source.AuthorAlbum ?? string.Empty,
+                IsPinned = source.IsPinned,
+                IsReadOnlyForGroup = source.IsReadOnlyForGroup,
+                IsDeleted = source.IsDeleted,
+                DeletedAt = source.DeletedAt,
+                SharingMode = source.SharingMode,
+                SharedGroupCode = source.SharedGroupCode ?? string.Empty,
+                CourseId = source.CourseId ?? string.Empty,
+                AttachmentsJson = string.IsNullOrWhiteSpace(source.AttachmentsJson) ? "[]" : source.AttachmentsJson
+            };
+        }
+
+        private Note? CaptureNoteSnapshot(Guid id)
+        {
+            lock (_notes)
+            {
+                var match = _notes.FirstOrDefault(n => n.Id == id);
+                return match != null ? CloneNote(match) : null;
+            }
+        }
+
+        private static void ReleaseLockSafely(SemaphoreSlim semaphore)
+        {
+            try
+            {
+                semaphore.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         private string GetDatabasePath()
@@ -94,8 +189,9 @@ namespace Portal_Studenta.Services
                 Directory.CreateDirectory(appFolder);
                 return Path.Combine(appFolder, "student_notes.db3");
             }
-            catch
+            catch (Exception ex)
             {
+                LogCloudError("[NoteService] GetDatabasePath fallback error", ex);
                 return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "student_notes.db3");
             }
         }
@@ -106,54 +202,68 @@ namespace Portal_Studenta.Services
         /// </summary>
         public async Task EnsureInitializedAsync()
         {
-            if (_isInitialized) return;
+            if (_isInitialized || IsDisposed) return;
+            await ExecutePersistenceAsync(() => EnsureInitializedCoreAsync()).ConfigureAwait(false);
+        }
+
+        private async Task EnsureInitializedCoreAsync()
+        {
+            if (_isInitialized || IsDisposed) return;
 
             var expiredIds = new List<Guid>();
-            await _dbLock.WaitAsync();
+            bool dbLockAcquired = false;
+            bool didInitialize = false;
+
             try
             {
-                if (_isInitialized) return;
+                await _dbLock.WaitAsync().ConfigureAwait(false);
+                dbLockAcquired = true;
+
+                if (_isInitialized || IsDisposed) return;
 
                 var dbPath = GetDatabasePath();
                 _db = new SQLiteAsyncConnection(dbPath, SQLiteOpenFlags.Create | SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.FullMutex);
-                await _db.CreateTableAsync<Note>();
-                await _db.CreateTableAsync<DeletedNoteTombstone>();
-                await _db.CreateTableAsync<PendingCloudNoteUpload>();
+                await _db.CreateTableAsync<Note>().ConfigureAwait(false);
+                await _db.CreateTableAsync<DeletedNoteTombstone>().ConfigureAwait(false);
+                await _db.CreateTableAsync<PendingCloudNoteUpload>().ConfigureAwait(false);
+
+                HashSet<Guid> activeMemoryIds;
+                lock (_notes)
+                {
+                    activeMemoryIds = _notes.Select(n => n.Id).ToHashSet();
+                }
 
                 var cutoff = DateTime.UtcNow.AddDays(-30);
-                var tombstones = await _db.Table<DeletedNoteTombstone>().ToListAsync();
+                var tombstones = await _db.Table<DeletedNoteTombstone>().ToListAsync().ConfigureAwait(false);
                 foreach (var t in tombstones)
                 {
-                    if (t.DeletedAt >= cutoff)
+                    if (t.DeletedAt >= cutoff && !activeMemoryIds.Contains(t.NoteId))
                     {
-                        _locallyDeletedNoteIds[t.NoteId] = t.DeletedAt;
+                        _locallyDeletedNoteIds.TryAdd(t.NoteId, t.DeletedAt);
                     }
                 }
 
-                var pendingUploads = await _db.Table<PendingCloudNoteUpload>().ToListAsync();
+                var pendingUploads = await _db.Table<PendingCloudNoteUpload>().ToListAsync().ConfigureAwait(false);
                 foreach (var p in pendingUploads)
                 {
                     if (!_locallyDeletedNoteIds.ContainsKey(p.NoteId))
                     {
-                        _pendingCloudUploads[p.NoteId] = p.QueuedAtUtc;
+                        _pendingCloudUploads.TryAdd(p.NoteId, p.QueuedAtUtc);
                     }
                 }
 
                 var trashCutoff = DateTime.UtcNow.AddDays(-7);
-                var persisted = await _db.Table<Note>().ToListAsync();
+                var persisted = await _db.Table<Note>().ToListAsync().ConfigureAwait(false);
                 lock (_notes)
                 {
-                    // Scal z pamięcią (np. jeśli dodano notatki w testach przed inicjalizacją bazy)
                     var existingIds = _notes.Select(n => n.Id).ToHashSet();
                     foreach (var note in persisted)
                     {
-                        // Nie przywracaj notatek, które zostały trwale usunięte
                         if (_locallyDeletedNoteIds.ContainsKey(note.Id))
                         {
                             continue;
                         }
 
-                        // Automatyczne czyszczenie kosza po 7 dniach
                         if (note.IsDeleted && note.DeletedAt.HasValue && note.DeletedAt.Value.ToUniversalTime() < trashCutoff)
                         {
                             expiredIds.Add(note.Id);
@@ -172,92 +282,188 @@ namespace Portal_Studenta.Services
                 {
                     try
                     {
-                        await _db.DeleteAsync<Note>(expId);
-                        await _db.InsertOrReplaceAsync(new DeletedNoteTombstone { NoteId = expId, DeletedAt = DateTime.UtcNow });
-                        _locallyDeletedNoteIds[expId] = DateTime.UtcNow;
+                        await _db.DeleteAsync<Note>(expId).ConfigureAwait(false);
+                        var deletedAt = DateTime.UtcNow;
+                        await _db.InsertOrReplaceAsync(new DeletedNoteTombstone { NoteId = expId, DeletedAt = deletedAt }).ConfigureAwait(false);
+                        _locallyDeletedNoteIds[expId] = deletedAt;
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        LogCloudError($"[NoteService] Expired trash cleanup DB error ({expId})", ex);
+                    }
                 }
 
                 _isInitialized = true;
-                OnNotesChanged?.Invoke();
+                didInitialize = true;
+            }
+            catch (ObjectDisposedException)
+            {
+                // Zamknięcie serwisu podczas inicjalizacji bazy
             }
             finally
             {
-                _dbLock.Release();
+                if (dbLockAcquired)
+                {
+                    ReleaseLockSafely(_dbLock);
+                }
+            }
+
+            if (didInitialize && !IsDisposed)
+            {
+                OnNotesChanged?.Invoke();
             }
         }
 
         public async Task RecordLocalTombstoneAsync(Guid id)
         {
-            _locallyDeletedNoteIds[id] = DateTime.UtcNow;
-            if (_db != null)
+            if (IsDisposed) return;
+            var deletedAt = DateTime.UtcNow;
+            _locallyDeletedNoteIds[id] = deletedAt;
+            await ExecutePersistenceAsync(() => RecordLocalTombstoneCoreAsync(id, deletedAt)).ConfigureAwait(false);
+        }
+
+        private async Task RecordLocalTombstoneCoreAsync(Guid id, DateTime deletedAtUtc)
+        {
+            if (IsDisposed) return;
+            await EnsureInitializedCoreAsync().ConfigureAwait(false);
+            if (_db == null || IsDisposed) return;
+
+            bool dbLockAcquired = false;
+            try
             {
-                await _dbLock.WaitAsync();
-                try
+                await _dbLock.WaitAsync().ConfigureAwait(false);
+                dbLockAcquired = true;
+                if (_db != null && !IsDisposed)
                 {
-                    await _db.InsertOrReplaceAsync(new DeletedNoteTombstone { NoteId = id, DeletedAt = DateTime.UtcNow });
+                    await _db.InsertOrReplaceAsync(new DeletedNoteTombstone { NoteId = id, DeletedAt = deletedAtUtc }).ConfigureAwait(false);
                 }
-                catch { }
-                finally
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                LogCloudError($"[NoteService] RecordLocalTombstone DB error ({id})", ex);
+            }
+            finally
+            {
+                if (dbLockAcquired)
                 {
-                    _dbLock.Release();
+                    ReleaseLockSafely(_dbLock);
                 }
             }
         }
 
         public async Task RemoveLocalTombstoneAsync(Guid id)
         {
+            if (IsDisposed) return;
             _locallyDeletedNoteIds.TryRemove(id, out _);
-            if (_db != null)
+            await ExecutePersistenceAsync(() => RemoveLocalTombstoneCoreAsync(id)).ConfigureAwait(false);
+        }
+
+        private async Task RemoveLocalTombstoneCoreAsync(Guid id)
+        {
+            if (_db == null || IsDisposed) return;
+
+            bool dbLockAcquired = false;
+            try
             {
-                await _dbLock.WaitAsync();
-                try
+                await _dbLock.WaitAsync().ConfigureAwait(false);
+                dbLockAcquired = true;
+                if (_db != null && !IsDisposed)
                 {
-                    await _db.DeleteAsync<DeletedNoteTombstone>(id);
+                    await _db.DeleteAsync<DeletedNoteTombstone>(id).ConfigureAwait(false);
                 }
-                catch { }
-                finally
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                LogCloudError($"[NoteService] RemoveLocalTombstone DB error ({id})", ex);
+            }
+            finally
+            {
+                if (dbLockAcquired)
                 {
-                    _dbLock.Release();
+                    ReleaseLockSafely(_dbLock);
                 }
             }
         }
 
         internal async Task RecordPendingCloudUploadAsync(Guid id)
         {
+            if (IsDisposed) return;
             var queuedAt = DateTime.UtcNow;
             _pendingCloudUploads[id] = queuedAt;
-            await EnsureInitializedAsync();
-            if (_db != null)
+            await ExecutePersistenceAsync(() => RecordPendingCloudUploadCoreAsync(id, queuedAt)).ConfigureAwait(false);
+        }
+
+        private async Task RecordPendingCloudUploadCoreAsync(Guid id, DateTime queuedAtUtc)
+        {
+            if (IsDisposed) return;
+            await EnsureInitializedCoreAsync().ConfigureAwait(false);
+            if (_db == null || IsDisposed) return;
+
+            bool dbLockAcquired = false;
+            try
             {
-                await _dbLock.WaitAsync();
-                try
+                await _dbLock.WaitAsync().ConfigureAwait(false);
+                dbLockAcquired = true;
+                if (_db != null && !IsDisposed)
                 {
-                    await _db.InsertOrReplaceAsync(new PendingCloudNoteUpload { NoteId = id, QueuedAtUtc = queuedAt });
+                    await _db.InsertOrReplaceAsync(new PendingCloudNoteUpload { NoteId = id, QueuedAtUtc = queuedAtUtc }).ConfigureAwait(false);
                 }
-                catch { }
-                finally
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                LogCloudError($"[NoteService] RecordPendingCloudUpload DB error ({id})", ex);
+            }
+            finally
+            {
+                if (dbLockAcquired)
                 {
-                    _dbLock.Release();
+                    ReleaseLockSafely(_dbLock);
                 }
             }
         }
 
         internal async Task RemovePendingCloudUploadAsync(Guid id)
         {
+            if (IsDisposed) return;
             _pendingCloudUploads.TryRemove(id, out _);
-            if (_db != null)
+            await ExecutePersistenceAsync(() => RemovePendingCloudUploadCoreAsync(id)).ConfigureAwait(false);
+        }
+
+        private async Task RemovePendingCloudUploadCoreAsync(Guid id)
+        {
+            if (_db == null || IsDisposed) return;
+
+            bool dbLockAcquired = false;
+            try
             {
-                await _dbLock.WaitAsync();
-                try
+                await _dbLock.WaitAsync().ConfigureAwait(false);
+                dbLockAcquired = true;
+                if (_db != null && !IsDisposed)
                 {
-                    await _db.DeleteAsync<PendingCloudNoteUpload>(id);
+                    await _db.DeleteAsync<PendingCloudNoteUpload>(id).ConfigureAwait(false);
                 }
-                catch { }
-                finally
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                LogCloudError($"[NoteService] RemovePendingCloudUpload DB error ({id})", ex);
+            }
+            finally
+            {
+                if (dbLockAcquired)
                 {
-                    _dbLock.Release();
+                    ReleaseLockSafely(_dbLock);
                 }
             }
         }
@@ -276,10 +482,13 @@ namespace Portal_Studenta.Services
 
         internal async Task PurgeNoteFromLocalCacheAsync(Guid id)
         {
-            Note? existing;
+            if (IsDisposed) return;
+
+            Note? snapshot;
             lock (_notes)
             {
-                existing = _notes.FirstOrDefault(x => x.Id == id);
+                var existing = _notes.FirstOrDefault(x => x.Id == id);
+                snapshot = existing != null ? CloneNote(existing) : null;
                 if (existing != null)
                 {
                     _notes.Remove(existing);
@@ -288,50 +497,117 @@ namespace Portal_Studenta.Services
 
             _pendingCloudUploads.TryRemove(id, out _);
             ClearUploadedAttachmentKeysForNote(id);
-            DeleteAttachmentFiles(existing);
 
-            await EnsureInitializedAsync();
-            if (_db != null)
+            await ExecutePersistenceAsync(async () =>
             {
-                await _dbLock.WaitAsync();
-                try
+                DeleteAttachmentFiles(snapshot);
+                await PurgeNoteCoreAsync(id).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+        }
+
+        private async Task PurgeNoteCoreAsync(Guid id)
+        {
+            if (IsDisposed) return;
+            await EnsureInitializedCoreAsync().ConfigureAwait(false);
+            if (_db == null || IsDisposed) return;
+
+            bool dbLockAcquired = false;
+            try
+            {
+                await _dbLock.WaitAsync().ConfigureAwait(false);
+                dbLockAcquired = true;
+                if (_db != null && !IsDisposed)
                 {
-                    await _db.DeleteAsync<Note>(id);
-                    await _db.DeleteAsync<PendingCloudNoteUpload>(id);
+                    await _db.DeleteAsync<Note>(id).ConfigureAwait(false);
+                    await _db.DeleteAsync<PendingCloudNoteUpload>(id).ConfigureAwait(false);
                 }
-                catch (Exception ex)
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                LogCloudError($"[NoteService] PurgeNoteFromLocalCacheAsync DB error ({id})", ex);
+            }
+            finally
+            {
+                if (dbLockAcquired)
                 {
-                    Console.WriteLine($"[NoteService] PurgeNoteFromLocalCacheAsync DB error: {ex.Message}");
-                }
-                finally
-                {
-                    _dbLock.Release();
+                    ReleaseLockSafely(_dbLock);
                 }
             }
         }
 
-        private async Task PersistNoteToDbAsync(Note note)
+        private Task PersistNoteToDbAsync(Note note)
         {
+            if (IsDisposed || note == null) return Task.CompletedTask;
+            var snapshot = CloneNote(note);
+            return ExecutePersistenceAsync(() => PersistNoteCoreAsync(snapshot));
+        }
+
+        private async Task PersistNoteCoreAsync(Note snapshot)
+        {
+            if (IsDisposed) return;
+
+            bool dbLockAcquired = false;
             try
             {
-                note.Content = StripHeavyDataUris(note.Content);
-                await EnsureInitializedAsync();
-                if (_db != null)
+                snapshot.Content = StripHeavyDataUris(snapshot.Content);
+                await EnsureInitializedCoreAsync().ConfigureAwait(false);
+                if (_db == null || IsDisposed) return;
+
+                await _dbLock.WaitAsync().ConfigureAwait(false);
+                dbLockAcquired = true;
+                if (_db != null && !IsDisposed)
                 {
-                    await _dbLock.WaitAsync();
-                    try
-                    {
-                        await _db.InsertOrReplaceAsync(note);
-                    }
-                    finally
-                    {
-                        _dbLock.Release();
-                    }
+                    await _db.InsertOrReplaceAsync(snapshot).ConfigureAwait(false);
                 }
+            }
+            catch (ObjectDisposedException)
+            {
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[NoteService] PersistNoteToDb error: {ex.Message}");
+                LogCloudError("[NoteService] PersistNoteToDb error", ex);
+            }
+            finally
+            {
+                if (dbLockAcquired)
+                {
+                    ReleaseLockSafely(_dbLock);
+                }
+            }
+        }
+
+        private async Task DeleteNoteCoreAsync(Guid id)
+        {
+            if (IsDisposed) return;
+            await EnsureInitializedCoreAsync().ConfigureAwait(false);
+            if (_db == null || IsDisposed) return;
+
+            bool dbLockAcquired = false;
+            try
+            {
+                await _dbLock.WaitAsync().ConfigureAwait(false);
+                dbLockAcquired = true;
+                if (_db != null && !IsDisposed)
+                {
+                    await _db.DeleteAsync<Note>(id).ConfigureAwait(false);
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                LogCloudError($"[NoteService] DeleteNote DB error ({id})", ex);
+            }
+            finally
+            {
+                if (dbLockAcquired)
+                {
+                    ReleaseLockSafely(_dbLock);
+                }
             }
         }
 
@@ -341,87 +617,233 @@ namespace Portal_Studenta.Services
         /// </summary>
         public async Task ClearLocalSessionDataAsync()
         {
-            await _syncLock.WaitAsync();
+            if (IsDisposed) return;
+
+            bool syncLockAcquired = false;
             try
             {
-                await _dbLock.WaitAsync();
-                try
+                await _syncLock.WaitAsync().ConfigureAwait(false);
+                syncLockAcquired = true;
+                if (IsDisposed) return;
+
+                await ExecutePersistenceAsync(async () =>
                 {
-                    lock (_notes)
-                    {
-                        _notes.Clear();
-                    }
+                    if (IsDisposed) return;
 
-                    _locallyDeletedNoteIds.Clear();
-                    _pendingCloudUploads.Clear();
-                    _uploadedCloudAttachmentKeys.Clear();
-                    _lastSyncedUserCloudTicks = 0;
-                    _lastSyncedGroupCloudTicks = 0;
-                    _hasPendingLocalSyncChanges = true;
-                    Interlocked.Increment(ref _localChangeVersion);
-
+                    bool dbLockAcquired = false;
                     try
                     {
-                        if (_db == null)
+                        await _dbLock.WaitAsync().ConfigureAwait(false);
+                        dbLockAcquired = true;
+                        if (IsDisposed) return;
+
+                        lock (_notes)
                         {
-                            var dbPath = GetDatabasePath();
-                            if (File.Exists(dbPath))
+                            _notes.Clear();
+                        }
+
+                        _locallyDeletedNoteIds.Clear();
+                        _pendingCloudUploads.Clear();
+                        _uploadedCloudAttachmentKeys.Clear();
+                        _lastSyncedUserCloudTicks = 0;
+                        _lastSyncedGroupCloudTicks = 0;
+                        _hasPendingLocalSyncChanges = true;
+                        Interlocked.Increment(ref _localChangeVersion);
+
+                        try
+                        {
+                            if (_db == null)
                             {
-                                _db = new SQLiteAsyncConnection(dbPath, SQLiteOpenFlags.Create | SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.FullMutex);
+                                var dbPath = GetDatabasePath();
+                                if (File.Exists(dbPath))
+                                {
+                                    _db = new SQLiteAsyncConnection(dbPath, SQLiteOpenFlags.Create | SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.FullMutex);
+                                }
+                            }
+
+                            if (_db != null)
+                            {
+                                await _db.CreateTableAsync<Note>().ConfigureAwait(false);
+                                await _db.CreateTableAsync<DeletedNoteTombstone>().ConfigureAwait(false);
+                                await _db.CreateTableAsync<PendingCloudNoteUpload>().ConfigureAwait(false);
+                                await _db.DeleteAllAsync<Note>().ConfigureAwait(false);
+                                await _db.DeleteAllAsync<DeletedNoteTombstone>().ConfigureAwait(false);
+                                await _db.DeleteAllAsync<PendingCloudNoteUpload>().ConfigureAwait(false);
                             }
                         }
-
-                        if (_db != null)
+                        catch (Exception dbEx)
                         {
-                            await _db.CreateTableAsync<Note>();
-                            await _db.CreateTableAsync<DeletedNoteTombstone>();
-                            await _db.CreateTableAsync<PendingCloudNoteUpload>();
-                            await _db.DeleteAllAsync<Note>();
-                            await _db.DeleteAllAsync<DeletedNoteTombstone>();
-                            await _db.DeleteAllAsync<PendingCloudNoteUpload>();
+                            LogCloudError("[NoteService] ClearLocalSessionDataAsync DB error", dbEx);
                         }
-                    }
-                    catch (Exception dbEx)
-                    {
-                        Console.WriteLine($"[NoteService] ClearLocalSessionDataAsync DB error: {dbEx.Message}");
-                    }
 
-                    try
-                    {
-                        var attachmentsDir = GetAttachmentsDirectory();
-                        if (Directory.Exists(attachmentsDir))
+                        try
                         {
-                            foreach (var file in Directory.GetFiles(attachmentsDir))
+                            var attachmentsDir = GetAttachmentsDirectory();
+                            if (Directory.Exists(attachmentsDir))
                             {
-                                if (IsPathInsideAttachmentsDirectory(file))
+                                foreach (var file in Directory.GetFiles(attachmentsDir))
                                 {
-                                    File.Delete(file);
+                                    if (IsPathInsideAttachmentsDirectory(file))
+                                    {
+                                        File.Delete(file);
+                                    }
                                 }
                             }
                         }
+                        catch (Exception ioEx)
+                        {
+                            LogCloudError("[NoteService] ClearLocalSessionDataAsync attachment cleanup error", ioEx);
+                        }
                     }
-                    catch (Exception ioEx)
+                    catch (ObjectDisposedException)
                     {
-                        Console.WriteLine($"[NoteService] ClearLocalSessionDataAsync attachment cleanup error: {ioEx.Message}");
                     }
-                }
-                finally
-                {
-                    _dbLock.Release();
-                }
+                    finally
+                    {
+                        if (dbLockAcquired)
+                        {
+                            ReleaseLockSafely(_dbLock);
+                        }
+                    }
+                }).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
             }
             finally
             {
-                _syncLock.Release();
+                if (syncLockAcquired)
+                {
+                    ReleaseLockSafely(_syncLock);
+                }
             }
 
-            OnNotesChanged?.Invoke();
+            if (!IsDisposed)
+            {
+                OnNotesChanged?.Invoke();
+            }
+        }
+
+        private async Task CloseDatabaseAsync()
+        {
+            SQLiteAsyncConnection? dbToClose = null;
+            bool dbLockAcquired = false;
+            try
+            {
+                await _dbLock.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                dbLockAcquired = true;
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            try
+            {
+                dbToClose = _db;
+                _db = null;
+                _isInitialized = false;
+            }
+            finally
+            {
+                if (dbLockAcquired)
+                {
+                    ReleaseLockSafely(_dbLock);
+                }
+            }
+
+            if (dbToClose != null)
+            {
+                try
+                {
+                    await dbToClose.CloseAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    LogCloudError("[NoteService] CloseAsync DB error", ex);
+                }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+            _persistenceChannel.Writer.TryComplete();
+            try
+            {
+                await _persistenceWorkerTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogCloudError("[NoteService] DisposeAsync worker shutdown error", ex);
+            }
+
+            await CloseDatabaseAsync().ConfigureAwait(false);
+
+            bool syncLockAcquired = false;
+            try
+            {
+                syncLockAcquired = await _syncLock.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                if (syncLockAcquired)
+                {
+                    ReleaseLockSafely(_syncLock);
+                }
+            }
+
+            _dbLock.Dispose();
+            _syncLock.Dispose();
+            GC.SuppressFinalize(this);
         }
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+            _persistenceChannel.Writer.TryComplete();
+            try
+            {
+                _persistenceWorkerTask.Wait(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex)
+            {
+                LogCloudError("[NoteService] Dispose worker shutdown error", ex);
+            }
+
+            try
+            {
+                CloseDatabaseAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                LogCloudError("[NoteService] Dispose CloseDatabaseAsync error", ex);
+            }
+
+            bool syncLockAcquired = false;
+            try
+            {
+                syncLockAcquired = _syncLock.Wait(TimeSpan.FromSeconds(2));
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                if (syncLockAcquired)
+                {
+                    ReleaseLockSafely(_syncLock);
+                }
+            }
+
             _dbLock.Dispose();
             _syncLock.Dispose();
+            GC.SuppressFinalize(this);
         }
     }
 }

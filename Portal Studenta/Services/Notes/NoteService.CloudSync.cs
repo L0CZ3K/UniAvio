@@ -19,6 +19,21 @@ namespace Portal_Studenta.Services
             }
         }
 
+        private async Task RemovePendingCloudUploadIfUnchangedAsync(Note uploadedSnapshot)
+        {
+            bool shouldClear;
+            lock (_notes)
+            {
+                var current = _notes.FirstOrDefault(n => n.Id == uploadedSnapshot.Id);
+                shouldClear = current == null || current.UpdatedAt.ToUniversalTime() <= uploadedSnapshot.UpdatedAt.ToUniversalTime();
+            }
+
+            if (shouldClear)
+            {
+                await RemovePendingCloudUploadAsync(uploadedSnapshot.Id);
+            }
+        }
+
         /// <summary>
         /// Changes the sharing scope of a note, saves it locally with UTC timestamp,
         /// pushes the full note to the target Firebase RTDB path, and explicitly deletes
@@ -33,6 +48,7 @@ namespace Portal_Studenta.Services
             string? groupCode)
         {
             if (note == null) throw new ArgumentNullException(nameof(note));
+            if (IsDisposed) return false;
 
             var normalizedGroupCode = string.IsNullOrWhiteSpace(groupCode) ? string.Empty : groupCode.Trim();
             if (newScope == NoteSharingMode.SharedWithAll && string.IsNullOrEmpty(normalizedGroupCode))
@@ -41,12 +57,15 @@ namespace Portal_Studenta.Services
                 return false;
             }
 
-            var oldScope = note.SharingMode;
+            NoteSharingMode oldScope;
             var effectiveGroupCode = normalizedGroupCode;
-
-            note.SharingMode = newScope;
-            note.SharedGroupCode = newScope == NoteSharingMode.SharedWithAll ? effectiveGroupCode : string.Empty;
-            note.UpdatedAt = DateTime.UtcNow;
+            lock (_notes)
+            {
+                oldScope = note.SharingMode;
+                note.SharingMode = newScope;
+                note.SharedGroupCode = newScope == NoteSharingMode.SharedWithAll ? effectiveGroupCode : string.Empty;
+                note.UpdatedAt = DateTime.UtcNow;
+            }
 
             if (oldScope != newScope)
             {
@@ -55,22 +74,27 @@ namespace Portal_Studenta.Services
 
             await SaveNoteAsync(note);
 
-            if (firebaseService == null) return true;
+            if (firebaseService == null || IsDisposed) return true;
 
-            await _syncLock.WaitAsync();
+            bool syncLockAcquired = false;
             try
             {
+                await _syncLock.WaitAsync();
+                syncLockAcquired = true;
+                if (IsDisposed) return true;
+
+                var cloudSnapshot = CaptureNoteSnapshot(note.Id) ?? CloneNote(note);
                 bool targetUploadSucceeded = true;
 
-                if (newScope == NoteSharingMode.BetweenDevices)
+                if (cloudSnapshot.SharingMode == NoteSharingMode.BetweenDevices)
                 {
                     if (!string.IsNullOrWhiteSpace(albumNumber))
                     {
                         try
                         {
-                            await firebaseService.SyncNoteToCloudAsync(albumNumber, note);
-                            await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, note);
-                            await RemovePendingCloudUploadAsync(note.Id);
+                            await firebaseService.SyncNoteToCloudAsync(albumNumber, cloudSnapshot);
+                            await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, cloudSnapshot);
+                            await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
                         }
                         catch (Exception ex)
                         {
@@ -84,13 +108,13 @@ namespace Portal_Studenta.Services
                         Console.WriteLine("[NoteService] ChangeNoteSharingModeAsync user cloud skipped: missing user UID/album.");
                     }
                 }
-                else if (newScope == NoteSharingMode.SharedWithAll)
+                else if (cloudSnapshot.SharingMode == NoteSharingMode.SharedWithAll)
                 {
                     try
                     {
-                        await firebaseService.ShareNoteToGroupLobbyAsync(effectiveGroupCode, note);
-                        await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, note);
-                        await RemovePendingCloudUploadAsync(note.Id);
+                        await firebaseService.ShareNoteToGroupLobbyAsync(effectiveGroupCode, cloudSnapshot);
+                        await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, cloudSnapshot);
+                        await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
                     }
                     catch (Exception ex)
                     {
@@ -99,13 +123,13 @@ namespace Portal_Studenta.Services
                     }
                 }
 
-                if (oldScope != newScope && (newScope == NoteSharingMode.LocalOnly || targetUploadSucceeded))
+                if (oldScope != cloudSnapshot.SharingMode && (cloudSnapshot.SharingMode == NoteSharingMode.LocalOnly || targetUploadSucceeded))
                 {
                     if (oldScope == NoteSharingMode.BetweenDevices && !string.IsNullOrWhiteSpace(albumNumber))
                     {
                         try
                         {
-                            await firebaseService.UnsyncNoteFromCloudAsync(albumNumber, note.Id);
+                            await firebaseService.UnsyncNoteFromCloudAsync(albumNumber, cloudSnapshot.Id);
                         }
                         catch (Exception ex)
                         {
@@ -118,7 +142,7 @@ namespace Portal_Studenta.Services
                         {
                             try
                             {
-                                await firebaseService.UnshareNoteFromGroupLobbyAsync(normalizedGroupCode, note.Id);
+                                await firebaseService.UnshareNoteFromGroupLobbyAsync(normalizedGroupCode, cloudSnapshot.Id);
                             }
                             catch (Exception ex)
                             {
@@ -126,11 +150,11 @@ namespace Portal_Studenta.Services
                             }
                         }
 
-                        if (newScope == NoteSharingMode.LocalOnly && !string.IsNullOrWhiteSpace(albumNumber))
+                        if (cloudSnapshot.SharingMode == NoteSharingMode.LocalOnly && !string.IsNullOrWhiteSpace(albumNumber))
                         {
                             try
                             {
-                                await firebaseService.UnsyncNoteFromCloudAsync(albumNumber, note.Id);
+                                await firebaseService.UnsyncNoteFromCloudAsync(albumNumber, cloudSnapshot.Id);
                             }
                             catch (Exception ex)
                             {
@@ -151,9 +175,16 @@ namespace Portal_Studenta.Services
                     if (gTicks > 0) _lastSyncedGroupCloudTicks = gTicks;
                 }
             }
+            catch (ObjectDisposedException)
+            {
+                return true;
+            }
             finally
             {
-                _syncLock.Release();
+                if (syncLockAcquired)
+                {
+                    ReleaseLockSafely(_syncLock);
+                }
             }
 
             return true;
@@ -164,35 +195,46 @@ namespace Portal_Studenta.Services
         /// </summary>
         public async Task SyncSingleNoteToCloudAsync(Note note, IFirebaseNoteSync? firebaseService, string? albumNumber, string? groupCode)
         {
-            if (note == null || firebaseService == null || note.SharingMode == NoteSharingMode.LocalOnly) return;
+            if (IsDisposed || note == null || firebaseService == null) return;
 
-            if (note.SharingMode == NoteSharingMode.SharedWithAll && string.IsNullOrWhiteSpace(groupCode))
+            var initialSnapshot = CaptureNoteSnapshot(note.Id) ?? CloneNote(note);
+            if (initialSnapshot.SharingMode == NoteSharingMode.LocalOnly) return;
+
+            if (initialSnapshot.SharingMode == NoteSharingMode.SharedWithAll && string.IsNullOrWhiteSpace(groupCode))
             {
                 Console.WriteLine("[NoteService] SyncSingleNoteToCloudAsync skipped: user is not a member of any group.");
                 return;
             }
 
-            await _syncLock.WaitAsync();
+            bool syncLockAcquired = false;
             try
             {
-                if (note.SharingMode == NoteSharingMode.BetweenDevices)
+                await _syncLock.WaitAsync();
+                syncLockAcquired = true;
+                if (IsDisposed) return;
+
+                var cloudSnapshot = CaptureNoteSnapshot(initialSnapshot.Id) ?? initialSnapshot;
+                if (cloudSnapshot.SharingMode == NoteSharingMode.BetweenDevices)
                 {
                     if (string.IsNullOrWhiteSpace(albumNumber)) return;
-                    await firebaseService.SyncNoteToCloudAsync(albumNumber, note);
-                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, note);
-                    await RemovePendingCloudUploadAsync(note.Id);
+                    await firebaseService.SyncNoteToCloudAsync(albumNumber, cloudSnapshot);
+                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, cloudSnapshot);
+                    await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
                     var uTicks = await firebaseService.GetUserNotesLastModifiedTicksAsync(albumNumber);
                     if (uTicks > 0) _lastSyncedUserCloudTicks = uTicks;
                 }
-                else if (note.SharingMode == NoteSharingMode.SharedWithAll)
+                else if (cloudSnapshot.SharingMode == NoteSharingMode.SharedWithAll && !string.IsNullOrWhiteSpace(groupCode))
                 {
-                    var targetGroup = groupCode!.Trim();
-                    await firebaseService.ShareNoteToGroupLobbyAsync(targetGroup, note);
-                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, targetGroup, note);
-                    await RemovePendingCloudUploadAsync(note.Id);
+                    var targetGroup = groupCode.Trim();
+                    await firebaseService.ShareNoteToGroupLobbyAsync(targetGroup, cloudSnapshot);
+                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, targetGroup, cloudSnapshot);
+                    await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
                     var gTicks = await firebaseService.GetGroupNotesLastModifiedTicksAsync(targetGroup);
                     if (gTicks > 0) _lastSyncedGroupCloudTicks = gTicks;
                 }
+            }
+            catch (ObjectDisposedException)
+            {
             }
             catch (Exception ex)
             {
@@ -200,7 +242,10 @@ namespace Portal_Studenta.Services
             }
             finally
             {
-                _syncLock.Release();
+                if (syncLockAcquired)
+                {
+                    ReleaseLockSafely(_syncLock);
+                }
             }
         }
 
@@ -210,19 +255,25 @@ namespace Portal_Studenta.Services
         /// </summary>
         public async Task SyncWithCloudAsync(IFirebaseNoteSync firebaseService, string? albumNumber, string? groupCode, bool forceFullSync = false)
         {
-            if (firebaseService == null) return;
+            if (IsDisposed || firebaseService == null) return;
 
-            if (forceFullSync)
+            bool syncLockAcquired = false;
+            try
             {
-                if (!await _syncLock.WaitAsync(TimeSpan.FromSeconds(10))) return;
+                syncLockAcquired = forceFullSync
+                    ? await _syncLock.WaitAsync(TimeSpan.FromSeconds(10))
+                    : await _syncLock.WaitAsync(0);
             }
-            else
+            catch (ObjectDisposedException)
             {
-                if (!await _syncLock.WaitAsync(0)) return;
+                return;
             }
+
+            if (!syncLockAcquired) return;
 
             try
             {
+                if (IsDisposed) return;
                 await EnsureInitializedAsync();
                 long syncStartVersion = Interlocked.Read(ref _localChangeVersion);
                 bool anyChangesApplied = false;
@@ -320,7 +371,8 @@ namespace Portal_Studenta.Services
                         Note? localMatch;
                         lock (_notes)
                         {
-                            localMatch = _notes.FirstOrDefault(l => l.Id == cloudNote.Id);
+                            var match = _notes.FirstOrDefault(l => l.Id == cloudNote.Id);
+                            localMatch = match != null ? CloneNote(match) : null;
                         }
 
                         if (localMatch == null)
@@ -333,8 +385,10 @@ namespace Portal_Studenta.Services
                                 continue;
                             }
 
-                            await ApplyCloudNoteAsync(cloudNote);
-                            anyChangesApplied = true;
+                            if (await ApplyCloudNoteAsync(cloudNote))
+                            {
+                                anyChangesApplied = true;
+                            }
                         }
                         else
                         {
@@ -342,18 +396,20 @@ namespace Portal_Studenta.Services
                             var localUtc = localMatch.UpdatedAt.ToUniversalTime();
                             if (cloudUtc > localUtc)
                             {
-                                await ApplyCloudNoteAsync(cloudNote, localMatch);
-                                anyChangesApplied = true;
+                                if (await ApplyCloudNoteAsync(cloudNote, localMatch))
+                                {
+                                    anyChangesApplied = true;
+                                }
                             }
                             else if (localUtc > cloudUtc && localMatch.SharingMode == NoteSharingMode.BetweenDevices)
                             {
                                 await firebaseService.SyncNoteToCloudAsync(albumNumber!, localMatch);
                                 await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
-                                await RemovePendingCloudUploadAsync(localMatch.Id);
+                                await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
                             }
                             else if (localUtc == cloudUtc)
                             {
-                                await RemovePendingCloudUploadAsync(localMatch.Id);
+                                await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
                             }
                         }
                     }
@@ -384,7 +440,7 @@ namespace Portal_Studenta.Services
                             {
                                 await firebaseService.SyncNoteToCloudAsync(albumNumber!, localNote);
                                 await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localNote);
-                                await RemovePendingCloudUploadAsync(localNote.Id);
+                                await RemovePendingCloudUploadIfUnchangedAsync(localNote);
                             }
                             catch (Exception ex)
                             {
@@ -429,15 +485,19 @@ namespace Portal_Studenta.Services
                         Note? localMatch;
                         lock (_notes)
                         {
-                            localMatch = _notes.FirstOrDefault(l => l.Id == gNote.Id);
+                            var match = _notes.FirstOrDefault(l => l.Id == gNote.Id);
+                            localMatch = match != null ? CloneNote(match) : null;
                         }
 
                         if (localMatch == null)
                         {
-                            gNote.SharingMode = NoteSharingMode.SharedWithAll;
-                            if (string.IsNullOrWhiteSpace(gNote.SharedGroupCode)) gNote.SharedGroupCode = groupCode!;
-                            await ApplyCloudNoteAsync(gNote);
-                            anyChangesApplied = true;
+                            var incomingGroupNote = CloneNote(gNote);
+                            incomingGroupNote.SharingMode = NoteSharingMode.SharedWithAll;
+                            if (string.IsNullOrWhiteSpace(incomingGroupNote.SharedGroupCode)) incomingGroupNote.SharedGroupCode = groupCode!;
+                            if (await ApplyCloudNoteAsync(incomingGroupNote))
+                            {
+                                anyChangesApplied = true;
+                            }
                         }
                         else
                         {
@@ -459,10 +519,13 @@ namespace Portal_Studenta.Services
 
                             if (groupUtc > localUtc)
                             {
-                                gNote.SharingMode = NoteSharingMode.SharedWithAll;
-                                if (string.IsNullOrWhiteSpace(gNote.SharedGroupCode)) gNote.SharedGroupCode = groupCode!;
-                                await ApplyCloudNoteAsync(gNote, localMatch);
-                                anyChangesApplied = true;
+                                var incomingGroupNote = CloneNote(gNote);
+                                incomingGroupNote.SharingMode = NoteSharingMode.SharedWithAll;
+                                if (string.IsNullOrWhiteSpace(incomingGroupNote.SharedGroupCode)) incomingGroupNote.SharedGroupCode = groupCode!;
+                                if (await ApplyCloudNoteAsync(incomingGroupNote, localMatch))
+                                {
+                                    anyChangesApplied = true;
+                                }
                             }
                             else if (localUtc > groupUtc &&
                                      localMatch.SharingMode == NoteSharingMode.SharedWithAll &&
@@ -472,7 +535,7 @@ namespace Portal_Studenta.Services
                                 {
                                     await firebaseService.ShareNoteToGroupLobbyAsync(groupCode!, localMatch);
                                     await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
-                                    await RemovePendingCloudUploadAsync(localMatch.Id);
+                                    await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
                                 }
                                 catch (Exception ex)
                                 {
@@ -481,7 +544,7 @@ namespace Portal_Studenta.Services
                             }
                             else if (localUtc == groupUtc && localMatch.SharingMode == NoteSharingMode.SharedWithAll)
                             {
-                                await RemovePendingCloudUploadAsync(localMatch.Id);
+                                await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
                             }
                         }
                     }
@@ -506,7 +569,7 @@ namespace Portal_Studenta.Services
                             {
                                 await firebaseService.ShareNoteToGroupLobbyAsync(groupCode!, localNote);
                                 await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localNote);
-                                await RemovePendingCloudUploadAsync(localNote.Id);
+                                await RemovePendingCloudUploadIfUnchangedAsync(localNote);
                             }
                             catch (Exception ex)
                             {
@@ -529,10 +592,13 @@ namespace Portal_Studenta.Services
                 {
                     _hasPendingLocalSyncChanges = false;
                 }
-                if (anyChangesApplied)
+                if (anyChangesApplied && !IsDisposed)
                 {
                     OnNotesChanged?.Invoke();
                 }
+            }
+            catch (ObjectDisposedException)
+            {
             }
             catch (Exception ex)
             {
@@ -540,7 +606,7 @@ namespace Portal_Studenta.Services
             }
             finally
             {
-                _syncLock.Release();
+                ReleaseLockSafely(_syncLock);
             }
         }
 
@@ -561,27 +627,42 @@ namespace Portal_Studenta.Services
             return map;
         }
 
-        private async Task ApplyCloudNoteAsync(Note cloudNote, Note? existingLocalForMerge = null)
+        private async Task<bool> ApplyCloudNoteAsync(Note cloudNote, Note? existingLocalForMerge = null)
         {
-            if (cloudNote == null) return;
-            cloudNote.Content = StripHeavyDataUris(cloudNote.Content);
+            if (IsDisposed || cloudNote == null) return false;
+
+            var incoming = CloneNote(cloudNote);
+            incoming.Content = StripHeavyDataUris(incoming.Content);
 
             // Bezwarunkowo wyzeruj ścieżki dyskowe pochodzące z chmury przed ewentualnym odtworzeniem lokalnych
-            StripAttachmentLocalPaths(cloudNote);
+            StripAttachmentLocalPaths(incoming);
             if (existingLocalForMerge != null)
             {
-                MergeLocalAttachmentPaths(existingLocalForMerge, cloudNote);
+                MergeLocalAttachmentPaths(existingLocalForMerge, incoming);
             }
 
+            Note dbSnapshot;
             lock (_notes)
             {
-                var idx = _notes.FindIndex(n => n.Id == cloudNote.Id);
-                if (idx >= 0) _notes[idx] = cloudNote;
-                else _notes.Add(cloudNote);
+                var idx = _notes.FindIndex(n => n.Id == incoming.Id);
+                if (idx >= 0)
+                {
+                    if (_notes[idx].UpdatedAt.ToUniversalTime() > incoming.UpdatedAt.ToUniversalTime())
+                    {
+                        return false;
+                    }
+                    _notes[idx] = incoming;
+                }
+                else
+                {
+                    _notes.Add(incoming);
+                }
+                dbSnapshot = CloneNote(incoming);
             }
 
-            await PersistNoteToDbAsync(cloudNote);
-            await RemovePendingCloudUploadAsync(cloudNote.Id);
+            await PersistNoteToDbAsync(dbSnapshot).ConfigureAwait(false);
+            await RemovePendingCloudUploadIfUnchangedAsync(dbSnapshot).ConfigureAwait(false);
+            return true;
         }
     }
 }

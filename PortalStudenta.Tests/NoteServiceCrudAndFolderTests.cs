@@ -1067,6 +1067,202 @@ namespace PortalStudenta.Tests
             }
         }
 
+        [Fact]
+        public async Task AddNote_FollowedImmediatelyByDeleteNote_PreservesOrderInSqliteAndNeverResurrects()
+        {
+            var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            var deletedIds = new List<Guid>();
+            var survivorId = Guid.NewGuid();
+
+            try
+            {
+                for (int i = 0; i < 25; i++)
+                {
+                    var deletedNote = new Note
+                    {
+                        Id = Guid.NewGuid(),
+                        Subject = "Matematyka",
+                        LessonType = "Wykład",
+                        Title = $"Szybko usuwana {i}",
+                        Content = $"<p>Treść {i}</p>",
+                        SharingMode = NoteSharingMode.BetweenDevices
+                    };
+                    deletedIds.Add(deletedNote.Id);
+                    service.AddNote(deletedNote);
+                    service.DeleteNote(deletedNote.Id);
+                }
+
+                service.AddNote(new Note
+                {
+                    Id = survivorId,
+                    Subject = "Matematyka",
+                    LessonType = "Wykład",
+                    Title = "Ocalała notatka",
+                    Content = "<p>Musi przetrwać</p>",
+                    SharingMode = NoteSharingMode.LocalOnly
+                });
+
+                await service.FlushPendingPersistenceAsync();
+                await service.DisposeAsync();
+
+                using var reloaded = new NoteService();
+                try
+                {
+                    await reloaded.EnsureInitializedAsync();
+
+                    var active = reloaded.GetAllNotes();
+                    var trashed = reloaded.GetTrashedNotes();
+
+                    Assert.Single(active, n => n.Id == survivorId);
+                    Assert.Empty(trashed);
+                    foreach (var deletedId in deletedIds)
+                    {
+                        Assert.DoesNotContain(active, n => n.Id == deletedId);
+                        Assert.DoesNotContain(trashed, n => n.Id == deletedId);
+                    }
+                }
+                finally
+                {
+                    await reloaded.ClearLocalSessionDataAsync();
+                }
+            }
+            finally
+            {
+                await service.DisposeAsync();
+            }
+        }
+
+        [Fact]
+        public async Task SyncWithCloudAsync_ConcurrentUiEditDuringUpload_UsesIsolatedSnapshotAndPreservesNewerEdit()
+        {
+            using var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+
+            try
+            {
+                var uploadStarted = new TaskCompletionSource<Note>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var uploadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var firstUploadIntercepted = 0;
+
+                var sync = new MockFirebaseNoteSync
+                {
+                    OnSyncNoteToCloudAsync = async uploaded =>
+                    {
+                        if (Interlocked.Exchange(ref firstUploadIntercepted, 1) == 0)
+                        {
+                            uploadStarted.TrySetResult(uploaded);
+                            await uploadGate.Task;
+                        }
+                    }
+                };
+
+                var note = new Note
+                {
+                    Subject = "Fizyka",
+                    LessonType = "Lab",
+                    Title = "Wersja 1",
+                    Content = "<p>Treść 1</p>",
+                    SharingMode = NoteSharingMode.BetweenDevices
+                };
+                await service.SaveNoteAsync(note);
+
+                var syncTask = service.SyncWithCloudAsync(sync, "320606", "", forceFullSync: true);
+                var firstUploaded = await uploadStarted.Task;
+
+                // Równoległa edycja notatki w UI podczas trwającego uploadu pierwszej migawki
+                await Task.Delay(20);
+                note.Title = "Wersja 2 z UI";
+                note.Content = "<p>Edytowane w trakcie syncu</p>";
+                await service.SaveNoteAsync(note);
+
+                uploadGate.TrySetResult();
+                await syncTask;
+
+                // Wysłana pierwsza migawka musi być izolowaną kopią z pierwotną treścią
+                Assert.NotSame(note, firstUploaded);
+                Assert.Equal("Wersja 1", firstUploaded.Title);
+                Assert.Equal("<p>Treść 1</p>", firstUploaded.Content);
+
+                // Bieżąca notatka w pamięci zachowuje nową treść
+                var live = Assert.Single(service.GetAllNotes(), n => n.Id == note.Id);
+                Assert.Equal("Wersja 2 z UI", live.Title);
+
+                // Kolejna synchronizacja wypycha nowszą edycję (pending upload nie został zgubiony)
+                await service.SyncWithCloudAsync(sync, "320606", "", forceFullSync: true);
+                var latestCloud = Assert.Single(sync.UserNotes, n => n.Id == note.Id);
+                Assert.Equal("Wersja 2 z UI", latestCloud.Title);
+                Assert.Equal("<p>Edytowane w trakcie syncu</p>", latestCloud.Content);
+            }
+            finally
+            {
+                await service.ClearLocalSessionDataAsync();
+            }
+        }
+
+        [Fact]
+        public async Task DisposeAsync_ClosesDatabaseCleanlyAndSubsequentCallsDoNotThrowObjectDisposedException()
+        {
+            var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            await service.SaveNoteAsync(new Note { Title = "Przed zamknięciem", Content = "<p>OK</p>" });
+
+            await service.DisposeAsync();
+            service.Dispose(); // idempotentne wywołanie po DisposeAsync
+
+            var dummy = new Note { Title = "Po zamknięciu" };
+            service.AddNote(dummy);
+            service.DeleteNote(dummy.Id);
+            await service.SaveNoteAsync(dummy);
+            await service.DeleteNoteAsync(dummy.Id);
+            await service.MoveToTrashAsync(dummy.Id);
+            await service.RestoreFromTrashAsync(dummy.Id);
+            await service.TogglePinAsync(dummy.Id);
+            await service.SyncWithCloudAsync(new MockFirebaseNoteSync(), "320606", "");
+            await service.ClearLocalSessionDataAsync();
+        }
+
+        [Fact]
+        public void Stage3Hardening_SourceGuardrails_QueueDisposalAndNoSilentCatchInNoteService()
+        {
+            string? repoRoot = FindRepositoryRoot();
+            Assert.NotNull(repoRoot);
+
+            var core = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Notes/NoteService.Core.cs"));
+            Assert.Contains("IAsyncDisposable", core);
+            Assert.Contains("CloseAsync()", core);
+            Assert.DoesNotContain("catch { }", core);
+            Assert.DoesNotContain("catch{", core);
+
+            var crud = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Notes/NoteService.Crud.cs"));
+            Assert.DoesNotContain("_ = RemoveLocalTombstoneAsync", crud);
+            Assert.DoesNotContain("_ = Task.Run(", crud);
+        }
+
+        private static string? FindRepositoryRoot()
+        {
+            var candidates = new[]
+            {
+                System.IO.Directory.GetCurrentDirectory(),
+                System.AppDomain.CurrentDomain.BaseDirectory
+            };
+
+            foreach (var start in candidates)
+            {
+                var dir = new System.IO.DirectoryInfo(start);
+                while (dir != null)
+                {
+                    if (System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "database.rules.json")))
+                    {
+                        return dir.FullName;
+                    }
+                    dir = dir.Parent;
+                }
+            }
+
+            return null;
+        }
+
         private class MockFirebaseNoteSync : IFirebaseNoteSync
         {
             public List<Note> UserNotes { get; } = new();
@@ -1085,6 +1281,8 @@ namespace PortalStudenta.Tests
             public bool ThrowOnFetchUser { get; set; }
             public bool ThrowOnFetchGroup { get; set; }
             public Exception? ExceptionToThrow { get; set; }
+            public Func<Note, Task>? OnSyncNoteToCloudAsync { get; set; }
+            public Func<Note, Task>? OnShareNoteToGroupLobbyAsync { get; set; }
 
             public Task<List<Note>> GetUserNotesFromCloudAsync(string albumNumber)
             {
@@ -1092,9 +1290,13 @@ namespace PortalStudenta.Tests
                 return Task.FromResult(UserNotes.ToList());
             }
 
-            public Task SyncNoteToCloudAsync(string albumNumber, Note note)
+            public async Task SyncNoteToCloudAsync(string albumNumber, Note note)
             {
                 if (ThrowOnSyncUser) throw ExceptionToThrow ?? new InvalidOperationException("Simulated user cloud write failure");
+                if (OnSyncNoteToCloudAsync != null)
+                {
+                    await OnSyncNoteToCloudAsync(note);
+                }
                 SyncedNotes.Add(note);
                 UserNotes.RemoveAll(n => n.Id == note.Id);
                 UserNotes.Add(new Note
@@ -1120,7 +1322,6 @@ namespace PortalStudenta.Tests
                     AttachmentsJson = note.AttachmentsJson
                 });
                 CloudDeletedNotes.Remove(note.Id);
-                return Task.CompletedTask;
             }
 
             public Task DeleteNoteFromCloudAsync(string albumNumber, Guid noteId)
@@ -1147,9 +1348,13 @@ namespace PortalStudenta.Tests
                 return Task.FromResult(GroupNotes.ToList());
             }
 
-            public Task ShareNoteToGroupLobbyAsync(string groupCode, Note note)
+            public async Task ShareNoteToGroupLobbyAsync(string groupCode, Note note)
             {
                 if (ThrowOnShareGroup) throw ExceptionToThrow ?? new InvalidOperationException("Simulated group cloud write failure");
+                if (OnShareNoteToGroupLobbyAsync != null)
+                {
+                    await OnShareNoteToGroupLobbyAsync(note);
+                }
                 SharedGroupNotes.Add(note);
                 GroupNotes.RemoveAll(n => n.Id == note.Id);
                 GroupNotes.Add(new Note
@@ -1175,7 +1380,6 @@ namespace PortalStudenta.Tests
                     AttachmentsJson = note.AttachmentsJson
                 });
                 GroupDeletedNotes.Remove(note.Id);
-                return Task.CompletedTask;
             }
 
             public Task UnshareNoteFromGroupLobbyAsync(string groupCode, Guid noteId)

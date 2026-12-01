@@ -40,7 +40,7 @@ namespace Portal_Studenta.Services
         {
             lock (_notes)
             {
-                return _notes.ToList();
+                return _notes.Select(CloneNote).ToList();
             }
         }
 
@@ -65,15 +65,18 @@ namespace Portal_Studenta.Services
         }
 
         /// <summary>
-        /// Adds or updates a note in memory and triggers background persistence to SQLite.
+        /// Adds or updates a note in memory and enqueues ordered background persistence to SQLite.
         /// </summary>
         public void AddNote(Note note)
         {
             if (note == null) throw new ArgumentNullException(nameof(note), "Note cannot be null.");
+            if (IsDisposed) return;
+
+            var queuedAt = DateTime.UtcNow;
             _locallyDeletedNoteIds.TryRemove(note.Id, out _);
             if (note.SharingMode != NoteSharingMode.LocalOnly)
             {
-                _pendingCloudUploads[note.Id] = DateTime.UtcNow;
+                _pendingCloudUploads[note.Id] = queuedAt;
             }
             else
             {
@@ -81,10 +84,11 @@ namespace Portal_Studenta.Services
             }
             _hasPendingLocalSyncChanges = true;
             Interlocked.Increment(ref _localChangeVersion);
-            note.Content = StripHeavyDataUris(note.Content);
 
+            Note dbSnapshot;
             lock (_notes)
             {
+                note.Content = StripHeavyDataUris(note.Content);
                 var existingIndex = _notes.FindIndex(n => n.Id == note.Id);
                 if (existingIndex >= 0)
                 {
@@ -94,25 +98,20 @@ namespace Portal_Studenta.Services
                 {
                     _notes.Add(note);
                 }
+                dbSnapshot = CloneNote(note);
             }
 
-            _ = Task.Run(async () =>
+            EnqueuePersistence(async () =>
             {
-                try
+                await RemoveLocalTombstoneCoreAsync(dbSnapshot.Id).ConfigureAwait(false);
+                await PersistNoteCoreAsync(dbSnapshot).ConfigureAwait(false);
+                if (dbSnapshot.SharingMode != NoteSharingMode.LocalOnly)
                 {
-                    await PersistNoteToDbAsync(note);
-                    if (note.SharingMode != NoteSharingMode.LocalOnly)
-                    {
-                        await RecordPendingCloudUploadAsync(note.Id);
-                    }
-                    else
-                    {
-                        await RemovePendingCloudUploadAsync(note.Id);
-                    }
+                    await RecordPendingCloudUploadCoreAsync(dbSnapshot.Id, queuedAt).ConfigureAwait(false);
                 }
-                catch (Exception ex)
+                else
                 {
-                    Console.WriteLine($"[NoteService] AddNote persist error: {ex.Message}");
+                    await RemovePendingCloudUploadCoreAsync(dbSnapshot.Id).ConfigureAwait(false);
                 }
             });
 
@@ -121,78 +120,86 @@ namespace Portal_Studenta.Services
 
         public void DeleteNote(Guid id)
         {
-            _locallyDeletedNoteIds[id] = DateTime.UtcNow;
+            if (IsDisposed) return;
+
+            var deletedAt = DateTime.UtcNow;
+            _locallyDeletedNoteIds[id] = deletedAt;
             _pendingCloudUploads.TryRemove(id, out _);
             ClearUploadedAttachmentKeysForNote(id);
+            _hasPendingLocalSyncChanges = true;
             Interlocked.Increment(ref _localChangeVersion);
-            Note? note;
+
+            Note? noteSnapshot;
             lock (_notes)
             {
-                note = _notes.FirstOrDefault(n => n.Id == id);
-                if (note != null) _notes.Remove(note);
+                var existing = _notes.FirstOrDefault(n => n.Id == id);
+                noteSnapshot = existing != null ? CloneNote(existing) : null;
+                if (existing != null) _notes.Remove(existing);
             }
 
-            _ = Task.Run(async () =>
+            EnqueuePersistence(async () =>
             {
-                try
-                {
-                    await RecordLocalTombstoneAsync(id);
-                    await RemovePendingCloudUploadAsync(id);
-                    DeleteAttachmentFiles(note);
-                    await EnsureInitializedAsync();
-                    if (_db != null)
-                    {
-                        await _dbLock.WaitAsync();
-                        try
-                        {
-                            await _db.DeleteAsync<Note>(id);
-                        }
-                        finally
-                        {
-                            _dbLock.Release();
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[NoteService] DeleteNote persist error: {ex.Message}");
-                }
+                await RecordLocalTombstoneCoreAsync(id, deletedAt).ConfigureAwait(false);
+                await RemovePendingCloudUploadCoreAsync(id).ConfigureAwait(false);
+                DeleteAttachmentFiles(noteSnapshot);
+                await DeleteNoteCoreAsync(id).ConfigureAwait(false);
             });
 
             OnNotesChanged?.Invoke();
         }
 
         /// <summary>
-        /// Saves note changes to memory and writes them synchronously/asynchronously to the local SQLite database.
+        /// Saves note changes to memory and writes an isolated snapshot synchronously/asynchronously to the local SQLite database.
         /// Automatically strips raw Base64 data URIs from HTML content to prevent database bloating.
         /// </summary>
         public async Task SaveNoteAsync(Note note)
         {
             if (note == null) throw new ArgumentNullException(nameof(note));
+            if (IsDisposed) return;
+
+            var queuedAt = DateTime.UtcNow;
             _locallyDeletedNoteIds.TryRemove(note.Id, out _);
             _hasPendingLocalSyncChanges = true;
             Interlocked.Increment(ref _localChangeVersion);
-            _ = RemoveLocalTombstoneAsync(note.Id);
-            note.UpdatedAt = DateTime.UtcNow;
-            note.Content = StripHeavyDataUris(note.Content);
 
+            Note dbSnapshot;
             lock (_notes)
             {
+                note.UpdatedAt = queuedAt;
+                note.Content = StripHeavyDataUris(note.Content);
                 var idx = _notes.FindIndex(n => n.Id == note.Id);
                 if (idx >= 0) _notes[idx] = note;
                 else _notes.Add(note);
+                dbSnapshot = CloneNote(note);
             }
 
-            await PersistNoteToDbAsync(note);
-            if (note.SharingMode != NoteSharingMode.LocalOnly)
+            if (dbSnapshot.SharingMode != NoteSharingMode.LocalOnly)
             {
-                await RecordPendingCloudUploadAsync(note.Id);
+                _pendingCloudUploads[dbSnapshot.Id] = queuedAt;
             }
             else
             {
-                await RemovePendingCloudUploadAsync(note.Id);
+                _pendingCloudUploads.TryRemove(dbSnapshot.Id, out _);
             }
-            OnNotesChanged?.Invoke();
+
+            await ExecutePersistenceAsync(async () =>
+            {
+                await RemoveLocalTombstoneCoreAsync(dbSnapshot.Id).ConfigureAwait(false);
+                await PersistNoteCoreAsync(dbSnapshot).ConfigureAwait(false);
+                if (dbSnapshot.SharingMode != NoteSharingMode.LocalOnly)
+                {
+                    await RecordPendingCloudUploadCoreAsync(dbSnapshot.Id, queuedAt).ConfigureAwait(false);
+                }
+                else
+                {
+                    await RemovePendingCloudUploadCoreAsync(dbSnapshot.Id).ConfigureAwait(false);
+                }
+            }).ConfigureAwait(false);
+
+            if (!IsDisposed)
+            {
+                OnNotesChanged?.Invoke();
+            }
         }
 
         /// <summary>
@@ -200,25 +207,32 @@ namespace Portal_Studenta.Services
         /// </summary>
         public async Task MoveToTrashAsync(Guid id)
         {
-            Note? note;
+            if (IsDisposed) return;
+
+            Note? dbSnapshot = null;
             lock (_notes)
             {
-                note = _notes.FirstOrDefault(n => n.Id == id);
+                var note = _notes.FirstOrDefault(n => n.Id == id);
                 if (note != null)
                 {
+                    var now = DateTime.UtcNow;
                     note.IsDeleted = true;
-                    note.DeletedAt = DateTime.UtcNow;
+                    note.DeletedAt = now;
                     note.IsPinned = false;
-                    note.UpdatedAt = DateTime.UtcNow;
+                    note.UpdatedAt = now;
+                    dbSnapshot = CloneNote(note);
                 }
             }
 
-            if (note != null)
+            if (dbSnapshot != null)
             {
                 _hasPendingLocalSyncChanges = true;
                 Interlocked.Increment(ref _localChangeVersion);
-                await PersistNoteToDbAsync(note);
-                OnNotesChanged?.Invoke();
+                await ExecutePersistenceAsync(() => PersistNoteCoreAsync(dbSnapshot)).ConfigureAwait(false);
+                if (!IsDisposed)
+                {
+                    OnNotesChanged?.Invoke();
+                }
             }
         }
 
@@ -227,29 +241,46 @@ namespace Portal_Studenta.Services
         /// </summary>
         public async Task RestoreFromTrashAsync(Guid id)
         {
-            Note? note;
+            if (IsDisposed) return;
+
+            var queuedAt = DateTime.UtcNow;
+            Note? dbSnapshot = null;
             lock (_notes)
             {
-                note = _notes.FirstOrDefault(n => n.Id == id);
+                var note = _notes.FirstOrDefault(n => n.Id == id);
                 if (note != null)
                 {
                     note.IsDeleted = false;
                     note.DeletedAt = null;
-                    note.UpdatedAt = DateTime.UtcNow;
+                    note.UpdatedAt = queuedAt;
+                    dbSnapshot = CloneNote(note);
                 }
             }
 
-            if (note != null)
+            if (dbSnapshot != null)
             {
+                _locallyDeletedNoteIds.TryRemove(id, out _);
                 _hasPendingLocalSyncChanges = true;
                 Interlocked.Increment(ref _localChangeVersion);
-                await RemoveLocalTombstoneAsync(id);
-                await PersistNoteToDbAsync(note);
-                if (note.SharingMode != NoteSharingMode.LocalOnly)
+                if (dbSnapshot.SharingMode != NoteSharingMode.LocalOnly)
                 {
-                    await RecordPendingCloudUploadAsync(note.Id);
+                    _pendingCloudUploads[dbSnapshot.Id] = queuedAt;
                 }
-                OnNotesChanged?.Invoke();
+
+                await ExecutePersistenceAsync(async () =>
+                {
+                    await RemoveLocalTombstoneCoreAsync(id).ConfigureAwait(false);
+                    await PersistNoteCoreAsync(dbSnapshot).ConfigureAwait(false);
+                    if (dbSnapshot.SharingMode != NoteSharingMode.LocalOnly)
+                    {
+                        await RecordPendingCloudUploadCoreAsync(dbSnapshot.Id, queuedAt).ConfigureAwait(false);
+                    }
+                }).ConfigureAwait(false);
+
+                if (!IsDisposed)
+                {
+                    OnNotesChanged?.Invoke();
+                }
             }
         }
 
@@ -321,37 +352,35 @@ namespace Portal_Studenta.Services
         /// </summary>
         public async Task DeleteNoteAsync(Guid id)
         {
-            _locallyDeletedNoteIds[id] = DateTime.UtcNow;
+            if (IsDisposed) return;
+
+            var deletedAt = DateTime.UtcNow;
+            _locallyDeletedNoteIds[id] = deletedAt;
             _pendingCloudUploads.TryRemove(id, out _);
             ClearUploadedAttachmentKeysForNote(id);
             _hasPendingLocalSyncChanges = true;
             Interlocked.Increment(ref _localChangeVersion);
-            Note? n;
+
+            Note? noteSnapshot;
             lock (_notes)
             {
-                n = _notes.FirstOrDefault(x => x.Id == id);
-                if (n != null) _notes.Remove(n);
+                var existing = _notes.FirstOrDefault(x => x.Id == id);
+                noteSnapshot = existing != null ? CloneNote(existing) : null;
+                if (existing != null) _notes.Remove(existing);
             }
 
-            DeleteAttachmentFiles(n);
-            await RecordLocalTombstoneAsync(id);
-            await RemovePendingCloudUploadAsync(id);
-
-            await EnsureInitializedAsync();
-            if (_db != null)
+            await ExecutePersistenceAsync(async () =>
             {
-                await _dbLock.WaitAsync();
-                try
-                {
-                    await _db.DeleteAsync<Note>(id);
-                }
-                finally
-                {
-                    _dbLock.Release();
-                }
-            }
+                DeleteAttachmentFiles(noteSnapshot);
+                await RecordLocalTombstoneCoreAsync(id, deletedAt).ConfigureAwait(false);
+                await RemovePendingCloudUploadCoreAsync(id).ConfigureAwait(false);
+                await DeleteNoteCoreAsync(id).ConfigureAwait(false);
+            }).ConfigureAwait(false);
 
-            OnNotesChanged?.Invoke();
+            if (!IsDisposed)
+            {
+                OnNotesChanged?.Invoke();
+            }
         }
 
         /// <summary>
@@ -359,27 +388,43 @@ namespace Portal_Studenta.Services
         /// </summary>
         public async Task TogglePinAsync(Guid id)
         {
-            Note? note;
+            if (IsDisposed) return;
+
+            var queuedAt = DateTime.UtcNow;
+            Note? dbSnapshot = null;
             lock (_notes)
             {
-                note = _notes.FirstOrDefault(n => n.Id == id);
+                var note = _notes.FirstOrDefault(n => n.Id == id);
                 if (note != null)
                 {
                     note.IsPinned = !note.IsPinned;
-                    note.UpdatedAt = DateTime.UtcNow;
+                    note.UpdatedAt = queuedAt;
+                    dbSnapshot = CloneNote(note);
                 }
             }
 
-            if (note != null)
+            if (dbSnapshot != null)
             {
                 _hasPendingLocalSyncChanges = true;
                 Interlocked.Increment(ref _localChangeVersion);
-                await PersistNoteToDbAsync(note);
-                if (note.SharingMode != NoteSharingMode.LocalOnly)
+                if (dbSnapshot.SharingMode != NoteSharingMode.LocalOnly)
                 {
-                    await RecordPendingCloudUploadAsync(note.Id);
+                    _pendingCloudUploads[dbSnapshot.Id] = queuedAt;
                 }
-                OnNotesChanged?.Invoke();
+
+                await ExecutePersistenceAsync(async () =>
+                {
+                    await PersistNoteCoreAsync(dbSnapshot).ConfigureAwait(false);
+                    if (dbSnapshot.SharingMode != NoteSharingMode.LocalOnly)
+                    {
+                        await RecordPendingCloudUploadCoreAsync(dbSnapshot.Id, queuedAt).ConfigureAwait(false);
+                    }
+                }).ConfigureAwait(false);
+
+                if (!IsDisposed)
+                {
+                    OnNotesChanged?.Invoke();
+                }
             }
         }
 
