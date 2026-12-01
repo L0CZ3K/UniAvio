@@ -52,17 +52,7 @@ namespace Portal_Studenta.Services
 
         public IReadOnlyList<GroupPoll> LatestPolls { get; private set; } = Array.Empty<GroupPoll>();
 
-        public bool IsOnline()
-        {
-            try
-            {
-                return Connectivity.Current.NetworkAccess == NetworkAccess.Internet;
-            }
-            catch
-            {
-                return true;
-            }
-        }
+        public bool IsOnline() => NetworkStatusHelper.IsInternetAvailable();
 
         public void Start() => _scheduler.Start();
 
@@ -192,8 +182,7 @@ namespace Portal_Studenta.Services
                     return;
                 }
 
-                int diff = (7 + (DateTime.Today.DayOfWeek - DayOfWeek.Monday)) % 7;
-                var thisMonday = DateTime.Today.AddDays(-diff);
+                var thisMonday = ScheduleLogic.GetMondayOfWeek(DateTime.Today);
                 await _scheduleService.EnsureDataLoadedAsync(_usosApiService, thisMonday, 14, force: true, cancellationToken: ct);
             }
             catch (OperationCanceledException)

@@ -230,71 +230,12 @@ namespace Portal_Studenta.Services
             return null;
         }
 
-        /// <summary>
-        /// Assembles standalone, CSS-styled HTML with embedded photos and academic headers.
-        /// </summary>
-        public static async Task<string> GeneratePrintableHtmlAsync(Note note, NoteService? noteService = null)
-        {
-            var contentHtml = SanitizeNoteHtml(note.Content ?? string.Empty);
-
-            // Wstrzyknij lokalne URI obrazów dla tagów z atrybutem data-attachment-id
-            if (note.Attachments != null && note.Attachments.Count > 0 && noteService != null)
-            {
-                foreach (var att in note.Attachments)
-                {
-                    if (string.IsNullOrEmpty(att.Id)) continue;
-                    var path = ResolveVerifiedAttachmentPath(att);
-
-                    if (!string.IsNullOrEmpty(path))
-                    {
-                        var dataUri = await NoteService.GetAttachmentDataUriAsync(path, att.ContentType);
-                        if (!string.IsNullOrEmpty(dataUri))
-                        {
-                            var escapedId = Regex.Escape(att.Id);
-                            var pattern = $@"<img([^>]*\bdata-attachment-id=[""']{escapedId}[""'][^>]*)>";
-                            contentHtml = Regex.Replace(contentHtml, pattern, m =>
-                            {
-                                var tag = m.Value;
-                                if (!tag.Contains("src=", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    return tag.Insert(4, $" src=\"{dataUri}\"");
-                                }
-                                return Regex.Replace(tag, @"src=""[^""]*""", $"src=\"{dataUri}\"");
-                            }, RegexOptions.IgnoreCase);
-                        }
-                    }
-                }
-            }
-
-            var subjectBadge = !string.IsNullOrWhiteSpace(note.Subject)
-                ? $"<span class=\"badge badge-subject\">📚 {WebUtility.HtmlEncode(note.Subject)}</span>"
-                : "";
-
-            var typeBadge = !string.IsNullOrWhiteSpace(note.LessonType)
-                ? $"<span class=\"badge\">{WebUtility.HtmlEncode(note.LessonType)}</span>"
-                : "";
-
-            var groupBadge = !string.IsNullOrWhiteSpace(note.GroupName)
-                ? $"<span class=\"badge\">👥 {WebUtility.HtmlEncode(note.GroupName)}</span>"
-                : "";
-
-            var titleHtml = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(note.Title) ? "Notatka akademicka" : note.Title);
-            var dateStr = note.UpdatedAt.ToString("dd.MM.yyyy, HH:mm");
-
-            var sb = new StringBuilder();
-            sb.Append($@"<!DOCTYPE html>
-<html lang=""pl"">
-<head>
-    <meta charset=""utf-8"" />
-    <meta http-equiv=""Content-Security-Policy"" content=""{DocumentCspContent}"" />
-    <meta name=""viewport"" content=""width=device-width, initial-scale=1.0"" />
-    <title>{titleHtml}</title>
-    <style>
-        @page {{
+        private const string SingleNoteStyles = @"
+        @page {
             size: A4;
             margin: 18mm 16mm 18mm 16mm;
-        }}
-        body {{
+        }
+        body {
             font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             color: #111827;
             background-color: #ffffff;
@@ -303,43 +244,43 @@ namespace Portal_Studenta.Services
             padding: 0;
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
-        }}
-        .header {{
+        }
+        .header {
             border-bottom: 2px solid #2563eb;
             padding-bottom: 12px;
             margin-bottom: 22px;
-        }}
-        .header-top {{
+        }
+        .header-top {
             display: flex;
             justify-content: space-between;
             align-items: baseline;
             margin-bottom: 6px;
-        }}
-        .app-name {{
+        }
+        .app-name {
             font-size: 11px;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.08em;
             color: #2563eb;
-        }}
-        .doc-date {{
+        }
+        .doc-date {
             font-size: 12px;
             color: #6b7280;
-        }}
-        .title {{
+        }
+        .title {
             font-size: 24px;
             font-weight: 800;
             letter-spacing: -0.02em;
             margin: 4px 0 10px 0;
             color: #0f172a;
-        }}
-        .meta-badges {{
+        }
+        .meta-badges {
             display: flex;
             gap: 6px;
             flex-wrap: wrap;
             align-items: center;
-        }}
-        .badge {{
+        }
+        .badge {
             display: inline-block;
             background: #f1f5f9;
             color: #475569;
@@ -348,34 +289,34 @@ namespace Portal_Studenta.Services
             padding: 2px 8px;
             border-radius: 4px;
             border: 1px solid #e2e8f0;
-        }}
-        .badge-subject {{
+        }
+        .badge-subject {
             background: #eff6ff;
             color: #1d4ed8;
             border-color: #bfdbfe;
-        }}
-        .note-content {{
+        }
+        .note-content {
             font-size: 14px;
             color: #1f2937;
-        }}
-        .note-content p {{
+        }
+        .note-content p {
             margin: 0 0 10px 0;
-        }}
-        .note-content h1 {{
+        }
+        .note-content h1 {
             font-size: 20px;
             font-weight: 700;
             margin: 18px 0 8px 0;
             color: #0f172a;
             border-bottom: 1px solid #f1f5f9;
             padding-bottom: 4px;
-        }}
-        .note-content h2 {{
+        }
+        .note-content h2 {
             font-size: 16px;
             font-weight: 700;
             margin: 14px 0 6px 0;
             color: #1e293b;
-        }}
-        .note-inline-image {{
+        }
+        .note-inline-image {
             max-width: 100%;
             height: auto;
             border-radius: 8px;
@@ -383,8 +324,8 @@ namespace Portal_Studenta.Services
             border: 1px solid #e2e8f0;
             display: block;
             page-break-inside: avoid;
-        }}
-        .notes-code-card {{
+        }
+        .notes-code-card {
             background: #0f172a;
             color: #f8fafc;
             border-radius: 8px;
@@ -394,35 +335,35 @@ namespace Portal_Studenta.Services
             font-size: 12px;
             line-height: 1.5;
             page-break-inside: avoid;
-        }}
-        .notes-code-card pre {{
+        }
+        .notes-code-card pre {
             margin: 0;
             white-space: pre-wrap;
             word-break: break-word;
-        }}
-        .notes-code-card code {{
+        }
+        .notes-code-card code {
             font-family: inherit;
-        }}
-        .code-header-actions, .code-lang-select {{
+        }
+        .code-header-actions, .code-lang-select {
             display: none !important;
-        }}
-        .notes-checklist-item {{
+        }
+        .notes-checklist-item {
             display: flex;
             align-items: center;
             gap: 8px;
             margin: 4px 0;
             font-size: 13.5px;
-        }}
-        .notes-checklist-item.checked span {{
+        }
+        .notes-checklist-item.checked span {
             text-decoration: line-through;
             color: #94a3b8;
-        }}
-        mark.notes-highlighter {{
+        }
+        mark.notes-highlighter {
             background-color: #fef08a;
             padding: 1px 3px;
             border-radius: 2px;
-        }}
-        .footer {{
+        }
+        .footer {
             margin-top: 36px;
             padding-top: 10px;
             border-top: 1px solid #e5e7eb;
@@ -430,7 +371,172 @@ namespace Portal_Studenta.Services
             color: #9ca3af;
             display: flex;
             justify-content: space-between;
-        }}
+        }";
+
+        private const string SubjectCompilationStyles = @"
+        @page { size: A4; margin: 18mm 16mm 18mm 16mm; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            color: #111827;
+            background-color: #ffffff;
+            line-height: 1.6;
+            margin: 0;
+            padding: 0;
+        }
+        .cover {
+            border-bottom: 3px solid #2563eb;
+            padding-bottom: 18px;
+            margin-bottom: 24px;
+        }
+        .cover-kicker {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: #2563eb;
+        }
+        .cover-title {
+            font-size: 28px;
+            font-weight: 800;
+            margin: 6px 0 8px 0;
+            color: #0f172a;
+        }
+        .cover-sub {
+            font-size: 13px;
+            color: #64748b;
+        }
+        .toc-box {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 16px 20px;
+            margin-bottom: 28px;
+        }
+        .toc-heading {
+            font-size: 13px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: #334155;
+            margin: 0 0 10px 0;
+        }
+        .toc-row {
+            display: flex;
+            align-items: baseline;
+            gap: 8px;
+            padding: 5px 0;
+            border-bottom: 1px dashed #e2e8f0;
+            font-size: 13px;
+        }
+        .toc-row:last-child { border-bottom: none; }
+        .toc-num { font-weight: 700; color: #2563eb; min-width: 22px; }
+        .toc-title { font-weight: 600; color: #0f172a; flex: 1; }
+        .toc-meta { font-size: 11px; color: #64748b; }
+        .chapter {
+            margin-bottom: 32px;
+            padding-bottom: 22px;
+            border-bottom: 2px solid #f1f5f9;
+        }
+        .chapter-header {
+            background: #eff6ff;
+            border-left: 4px solid #2563eb;
+            padding: 10px 14px;
+            border-radius: 0 8px 8px 0;
+            margin-bottom: 14px;
+        }
+        .chapter-kicker {
+            font-size: 11px;
+            font-weight: 600;
+            color: #1d4ed8;
+            margin-bottom: 2px;
+        }
+        .chapter-title {
+            font-size: 19px;
+            font-weight: 800;
+            margin: 0;
+            color: #0f172a;
+        }
+        .note-content { font-size: 14px; color: #1f2937; }
+        .note-inline-image {
+            max-width: 100%;
+            height: auto;
+            border-radius: 8px;
+            margin: 10px 0;
+            border: 1px solid #e2e8f0;
+            display: block;
+            page-break-inside: avoid;
+        }
+        .notes-code-card {
+            background: #0f172a;
+            color: #f8fafc;
+            border-radius: 8px;
+            padding: 12px 16px;
+            margin: 14px 0;
+            font-family: ui-monospace, Menlo, Monaco, monospace;
+            font-size: 12px;
+            page-break-inside: avoid;
+        }
+        .code-header-actions, .code-lang-select { display: none !important; }";
+
+        private static async Task<string> EmbedVerifiedAttachmentsAsync(
+            string contentHtml,
+            System.Collections.Generic.List<NoteAttachment>? attachments,
+            NoteService? noteService)
+        {
+            if (attachments == null || attachments.Count == 0 || noteService == null)
+            {
+                return contentHtml;
+            }
+
+            foreach (var att in attachments)
+            {
+                if (string.IsNullOrEmpty(att.Id)) continue;
+                var path = ResolveVerifiedAttachmentPath(att);
+                if (string.IsNullOrEmpty(path)) continue;
+
+                var dataUri = await NoteService.GetAttachmentDataUriAsync(path, att.ContentType);
+                if (string.IsNullOrEmpty(dataUri)) continue;
+
+                var escapedId = Regex.Escape(att.Id);
+                var pattern = $@"<img([^>]*\bdata-attachment-id=[""']{escapedId}[""'][^>]*)>";
+                contentHtml = Regex.Replace(contentHtml, pattern, m =>
+                {
+                    var tag = m.Value;
+                    if (!tag.Contains("src=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return tag.Insert(4, $" src=\"{dataUri}\"");
+                    }
+                    return Regex.Replace(tag, @"src=""[^""]*""", $"src=\"{dataUri}\"");
+                }, RegexOptions.IgnoreCase);
+            }
+
+            return contentHtml;
+        }
+
+        internal static string BuildNoteBadgesHtml(Note note)
+        {
+            var sb = new StringBuilder();
+            if (!string.IsNullOrWhiteSpace(note.Subject))
+                sb.Append($"<span class=\"badge badge-subject\">📚 {WebUtility.HtmlEncode(note.Subject)}</span>");
+            if (!string.IsNullOrWhiteSpace(note.LessonType))
+                sb.Append($"<span class=\"badge\">{WebUtility.HtmlEncode(note.LessonType)}</span>");
+            if (!string.IsNullOrWhiteSpace(note.GroupName))
+                sb.Append($"<span class=\"badge\">👥 {WebUtility.HtmlEncode(note.GroupName)}</span>");
+
+            sb.Append($"<span class=\"badge\">Autor: {WebUtility.HtmlEncode(note.Author)}</span>");
+            return sb.ToString();
+        }
+
+        internal static string BuildPrintableNoteDocumentHtml(string titleHtml, string dateStr, string badgesHtml, string contentHtml)
+        {
+            return $@"<!DOCTYPE html>
+<html lang=""pl"">
+<head>
+    <meta charset=""utf-8"" />
+    <meta http-equiv=""Content-Security-Policy"" content=""{DocumentCspContent}"" />
+    <meta name=""viewport"" content=""width=device-width, initial-scale=1.0"" />
+    <title>{titleHtml}</title>
+    <style>{SingleNoteStyles}
     </style>
 </head>
 <body>
@@ -441,10 +547,7 @@ namespace Portal_Studenta.Services
         </div>
         <h1 class=""title"">{titleHtml}</h1>
         <div class=""meta-badges"">
-            {subjectBadge}
-            {typeBadge}
-            {groupBadge}
-            <span class=""badge"">Autor: {WebUtility.HtmlEncode(note.Author)}</span>
+            {badgesHtml}
         </div>
     </div>
 
@@ -457,9 +560,21 @@ namespace Portal_Studenta.Services
         <span>Strona 1</span>
     </div>
 </body>
-</html>");
+</html>";
+        }
 
-            return sb.ToString();
+        /// <summary>
+        /// Assembles standalone, CSS-styled HTML with embedded photos and academic headers.
+        /// </summary>
+        public static async Task<string> GeneratePrintableHtmlAsync(Note note, NoteService? noteService = null)
+        {
+            var sanitizedHtml = SanitizeNoteHtml(note.Content ?? string.Empty);
+            var contentHtml = await EmbedVerifiedAttachmentsAsync(sanitizedHtml, note.Attachments, noteService);
+            var badgesHtml = BuildNoteBadgesHtml(note);
+            var titleHtml = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(note.Title) ? "Notatka akademicka" : note.Title);
+            var dateStr = note.UpdatedAt.ToString("dd.MM.yyyy, HH:mm");
+
+            return BuildPrintableNoteDocumentHtml(titleHtml, dateStr, badgesHtml, contentHtml);
         }
 
         /// <summary>
@@ -567,6 +682,69 @@ namespace Portal_Studenta.Services
             return null;
         }
 
+        internal static (string TocRowHtml, string ChapterHtml) BuildSubjectChapterFragments(
+            Note note,
+            int chapterIndex,
+            int totalNotes,
+            string contentHtml)
+        {
+            var noteTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(note.Title) ? $"Notatka #{chapterIndex}" : note.Title);
+            var noteType = !string.IsNullOrWhiteSpace(note.LessonType) ? $"[{WebUtility.HtmlEncode(note.LessonType)}] " : "";
+            var noteDate = note.UpdatedAt.ToString("dd.MM.yyyy");
+            var safeAuthor = WebUtility.HtmlEncode(note.Author);
+
+            var tocRowHtml = $@"
+                <div class=""toc-row"">
+                    <span class=""toc-num"">{chapterIndex}.</span>
+                    <span class=""toc-title"">{noteType}{noteTitle}</span>
+                    <span class=""toc-meta"">{safeAuthor} • {noteDate}</span>
+                </div>";
+
+            var chapterHtml = $@"
+                <div class=""chapter"">
+                    <div class=""chapter-header"">
+                        <div class=""chapter-kicker"">Rozdział {chapterIndex} z {totalNotes} • {noteDate} • Autor: {safeAuthor}</div>
+                        <h2 class=""chapter-title"">{noteType}{noteTitle}</h2>
+                    </div>
+                    <div class=""note-content"">
+                        {contentHtml}
+                    </div>
+                </div>";
+
+            return (tocRowHtml, chapterHtml);
+        }
+
+        internal static string BuildSubjectCompilationDocumentHtml(
+            string safeTitle,
+            int noteCount,
+            string generatedDate,
+            string tocHtml,
+            string chaptersHtml)
+        {
+            return $@"<!DOCTYPE html>
+<html lang=""pl"">
+<head>
+    <meta charset=""utf-8"" />
+    <meta http-equiv=""Content-Security-Policy"" content=""{DocumentCspContent}"" />
+    <title>Skrypt — {safeTitle}</title>
+    <style>{SubjectCompilationStyles}
+    </style>
+</head>
+<body>
+    <div class=""cover"">
+        <div class=""cover-kicker"">Skrypt Przed Sesją • Portal Studenta UniAvio</div>
+        <h1 class=""cover-title"">📚 {safeTitle}</h1>
+        <div class=""cover-sub"">Zestawienie {noteCount} notatek akademickich • Wygenerowano: {generatedDate}</div>
+    </div>
+    <div class=""toc-box"">
+        <div class=""toc-heading"">Spis treści skryptu</div>
+        {tocHtml}
+    </div>
+    {chaptersHtml}
+</body>
+</html>";
+        }
+
         public static async Task<string> GenerateSubjectCompilationHtmlAsync(string subjectTitle, System.Collections.Generic.List<Note> notes, NoteService? noteService = null)
         {
             var safeTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(subjectTitle) ? "Skrypt Akademicki" : subjectTitle);
@@ -578,184 +756,15 @@ namespace Portal_Studenta.Services
             for (int i = 0; i < notes.Count; i++)
             {
                 var note = notes[i];
-                var idx = i + 1;
-                var noteTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(note.Title) ? $"Notatka #{idx}" : note.Title);
-                var noteType = !string.IsNullOrWhiteSpace(note.LessonType) ? $"[{WebUtility.HtmlEncode(note.LessonType)}] " : "";
-                var noteDate = note.UpdatedAt.ToString("dd.MM.yyyy");
+                var sanitizedHtml = SanitizeNoteHtml(note.Content ?? string.Empty);
+                var contentHtml = await EmbedVerifiedAttachmentsAsync(sanitizedHtml, note.Attachments, noteService);
+                var (tocRowHtml, chapterHtml) = BuildSubjectChapterFragments(note, i + 1, notes.Count, contentHtml);
 
-                tocBuilder.Append($@"
-                <div class=""toc-row"">
-                    <span class=""toc-num"">{idx}.</span>
-                    <span class=""toc-title"">{noteType}{noteTitle}</span>
-                    <span class=""toc-meta"">{WebUtility.HtmlEncode(note.Author)} • {noteDate}</span>
-                </div>");
-
-                var contentHtml = SanitizeNoteHtml(note.Content ?? string.Empty);
-                if (note.Attachments != null && note.Attachments.Count > 0 && noteService != null)
-                {
-                    foreach (var att in note.Attachments)
-                    {
-                        if (string.IsNullOrEmpty(att.Id)) continue;
-                        var path = ResolveVerifiedAttachmentPath(att);
-
-                        if (!string.IsNullOrEmpty(path))
-                        {
-                            var dataUri = await NoteService.GetAttachmentDataUriAsync(path, att.ContentType);
-                            if (!string.IsNullOrEmpty(dataUri))
-                            {
-                                var escapedId = Regex.Escape(att.Id);
-                                var pattern = $@"<img([^>]*\bdata-attachment-id=[""']{escapedId}[""'][^>]*)>";
-                                contentHtml = Regex.Replace(contentHtml, pattern, m =>
-                                {
-                                    var tag = m.Value;
-                                    if (!tag.Contains("src=", StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        return tag.Insert(4, $" src=\"{dataUri}\"");
-                                    }
-                                    return Regex.Replace(tag, @"src=""[^""]*""", $"src=\"{dataUri}\"");
-                                }, RegexOptions.IgnoreCase);
-                            }
-                        }
-                    }
-                }
-
-                chaptersBuilder.Append($@"
-                <div class=""chapter"">
-                    <div class=""chapter-header"">
-                        <div class=""chapter-kicker"">Rozdział {idx} z {notes.Count} • {noteDate} • Autor: {WebUtility.HtmlEncode(note.Author)}</div>
-                        <h2 class=""chapter-title"">{noteType}{noteTitle}</h2>
-                    </div>
-                    <div class=""note-content"">
-                        {contentHtml}
-                    </div>
-                </div>");
+                tocBuilder.Append(tocRowHtml);
+                chaptersBuilder.Append(chapterHtml);
             }
 
-            return $@"<!DOCTYPE html>
-<html lang=""pl"">
-<head>
-    <meta charset=""utf-8"" />
-    <meta http-equiv=""Content-Security-Policy"" content=""{DocumentCspContent}"" />
-    <title>Skrypt — {safeTitle}</title>
-    <style>
-        @page {{ size: A4; margin: 18mm 16mm 18mm 16mm; }}
-        body {{
-            font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            color: #111827;
-            background-color: #ffffff;
-            line-height: 1.6;
-            margin: 0;
-            padding: 0;
-        }}
-        .cover {{
-            border-bottom: 3px solid #2563eb;
-            padding-bottom: 18px;
-            margin-bottom: 24px;
-        }}
-        .cover-kicker {{
-            font-size: 11px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.1em;
-            color: #2563eb;
-        }}
-        .cover-title {{
-            font-size: 28px;
-            font-weight: 800;
-            margin: 6px 0 8px 0;
-            color: #0f172a;
-        }}
-        .cover-sub {{
-            font-size: 13px;
-            color: #64748b;
-        }}
-        .toc-box {{
-            background: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 16px 20px;
-            margin-bottom: 28px;
-        }}
-        .toc-heading {{
-            font-size: 13px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.06em;
-            color: #334155;
-            margin: 0 0 10px 0;
-        }}
-        .toc-row {{
-            display: flex;
-            align-items: baseline;
-            gap: 8px;
-            padding: 5px 0;
-            border-bottom: 1px dashed #e2e8f0;
-            font-size: 13px;
-        }}
-        .toc-row:last-child {{ border-bottom: none; }}
-        .toc-num {{ font-weight: 700; color: #2563eb; min-width: 22px; }}
-        .toc-title {{ font-weight: 600; color: #0f172a; flex: 1; }}
-        .toc-meta {{ font-size: 11px; color: #64748b; }}
-        .chapter {{
-            margin-bottom: 32px;
-            padding-bottom: 22px;
-            border-bottom: 2px solid #f1f5f9;
-        }}
-        .chapter-header {{
-            background: #eff6ff;
-            border-left: 4px solid #2563eb;
-            padding: 10px 14px;
-            border-radius: 0 8px 8px 0;
-            margin-bottom: 14px;
-        }}
-        .chapter-kicker {{
-            font-size: 11px;
-            font-weight: 600;
-            color: #1d4ed8;
-            margin-bottom: 2px;
-        }}
-        .chapter-title {{
-            font-size: 19px;
-            font-weight: 800;
-            margin: 0;
-            color: #0f172a;
-        }}
-        .note-content {{ font-size: 14px; color: #1f2937; }}
-        .note-inline-image {{
-            max-width: 100%;
-            height: auto;
-            border-radius: 8px;
-            margin: 10px 0;
-            border: 1px solid #e2e8f0;
-            display: block;
-            page-break-inside: avoid;
-        }}
-        .notes-code-card {{
-            background: #0f172a;
-            color: #f8fafc;
-            border-radius: 8px;
-            padding: 12px 16px;
-            margin: 14px 0;
-            font-family: ui-monospace, Menlo, Monaco, monospace;
-            font-size: 12px;
-            page-break-inside: avoid;
-        }}
-        .code-header-actions, .code-lang-select {{ display: none !important; }}
-    </style>
-</head>
-<body>
-    <div class=""cover"">
-        <div class=""cover-kicker"">Skrypt Przed Sesją • Portal Studenta UniAvio</div>
-        <h1 class=""cover-title"">📚 {safeTitle}</h1>
-        <div class=""cover-sub"">Zestawienie {notes.Count} notatek akademickich • Wygenerowano: {generatedDate}</div>
-    </div>
-    <div class=""toc-box"">
-        <div class=""toc-heading"">Spis treści skryptu</div>
-        {tocBuilder}
-    </div>
-    {chaptersBuilder}
-</body>
-</html>";
+            return BuildSubjectCompilationDocumentHtml(safeTitle, notes.Count, generatedDate, tocBuilder.ToString(), chaptersBuilder.ToString());
         }
     }
 }

@@ -608,12 +608,20 @@ namespace Portal_Studenta.Services
         }
 
         /// <summary>
+        /// Zwraca datę poniedziałku (początek tygodnia o godzinie 00:00:00) dla wskazanej daty.
+        /// </summary>
+        public static DateTime GetMondayOfWeek(DateTime date)
+        {
+            int diff = (7 + (date.DayOfWeek - DayOfWeek.Monday)) % 7;
+            return date.Date.AddDays(-diff);
+        }
+
+        /// <summary>
         /// Zwraca przyjazny tytuł tygodnia (np. "bieżący tydzień", "następny tydzień", "poprzedni tydzień" lub zakres dat).
         /// </summary>
         public static string GetWeekDisplayName(DateTime currentWeekStart, DateTime today, string lang)
         {
-            int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
-            var thisMonday = today.Date.AddDays(-diff);
+            var thisMonday = GetMondayOfWeek(today);
 
             if (currentWeekStart.Date == thisMonday)
             {

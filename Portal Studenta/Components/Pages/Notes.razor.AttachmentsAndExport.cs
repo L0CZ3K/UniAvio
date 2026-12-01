@@ -31,7 +31,7 @@ public partial class Notes
                 }
             }
 
-            await NoteService.EnsureNoteAttachmentsLoadedFromCloudAsync(activeNote, FirebaseService, GetCurrentStudentAlbum(), AppState.GroupCode);
+            await NoteService.EnsureNoteAttachmentsLoadedFromCloudAsync(activeNote, FirebaseService, FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber), AppState.GroupCode);
             var pdfPath = await PdfExportService.ExportAndOpenPdfAsync(activeNote, NoteService);
             if (string.IsNullOrEmpty(pdfPath))
             {
@@ -58,7 +58,7 @@ public partial class Notes
 
         try
         {
-            var alb = GetCurrentStudentAlbum();
+            var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
             var grp = AppState.GroupCode;
             foreach (var n in notesToExport)
             {
@@ -82,17 +82,6 @@ public partial class Notes
     // ==============================================================================
     // OBSŁUGA ZAŁĄCZNIKÓW I LIGHTBOX
     // ==============================================================================
-
-    private string GetCachedThumbUri(NoteAttachment att)
-    {
-        if (_thumbnailCache.TryGetValue(att.Id, out var uri))
-        {
-            return uri;
-        }
-
-        _ = LoadThumbnailAsync(att);
-        return "";
-    }
 
     private async Task LoadThumbnailAsync(NoteAttachment att)
     {

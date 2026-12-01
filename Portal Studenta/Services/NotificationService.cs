@@ -141,45 +141,6 @@ namespace Portal_Studenta.Services
 #endif
         }
 
-        public async Task<bool> CheckPermissionAsync()
-        {
-#if IOS || MACCATALYST
-            try
-            {
-                var tcs = new TaskCompletionSource<bool>();
-                UNUserNotificationCenter.Current.GetNotificationSettings(settings =>
-                {
-                    bool authorized = settings.AuthorizationStatus == UNAuthorizationStatus.Authorized ||
-                                      settings.AuthorizationStatus == UNAuthorizationStatus.Provisional;
-                    tcs.TrySetResult(authorized);
-                });
-                return await tcs.Task;
-            }
-            catch
-            {
-                return false;
-            }
-#elif ANDROID
-            try
-            {
-                if (OperatingSystem.IsAndroidVersionAtLeast(33))
-                {
-                    var status = await Permissions.CheckStatusAsync<Permissions.PostNotifications>();
-                    return status == PermissionStatus.Granted;
-                }
-                var manager = NotificationManagerCompat.From(Android.App.Application.Context);
-                return manager != null && manager.AreNotificationsEnabled();
-            }
-            catch
-            {
-                return false;
-            }
-#else
-            await Task.CompletedTask;
-            return true;
-#endif
-        }
-
         public async Task<bool> EnsurePermissionRequestedAsync()
         {
 #if IOS || MACCATALYST

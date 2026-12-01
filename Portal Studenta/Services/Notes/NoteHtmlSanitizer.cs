@@ -35,6 +35,67 @@ namespace Portal_Studenta.Services
         [GeneratedRegex(@"[\x00-\x20\x7F]+", RegexOptions.CultureInvariant)]
         private static partial Regex ControlAndWhitespaceRegex();
 
+        [GeneratedRegex(@"<img\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+        private static partial Regex ImgTagRegex();
+
+        [GeneratedRegex(@"<[^>]+>", RegexOptions.Singleline | RegexOptions.CultureInvariant, 1000)]
+        private static partial Regex AnyHtmlTagRegex();
+
+        [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant, 1000)]
+        private static partial Regex MultiWhitespaceRegex();
+
+        /// <summary>
+        /// Usuwa znaczniki HTML z tekstu notatki, opcjonalnie zamieniając tagi <c>&lt;img&gt;</c> na wskazany symbol zastępczy.
+        /// </summary>
+        public static string StripHtml(string? html, string imagePlaceholder = " ")
+        {
+            if (string.IsNullOrWhiteSpace(html)) return string.Empty;
+
+            var noImg = ImgTagRegex().Replace(html, imagePlaceholder ?? " ");
+            var plain = AnyHtmlTagRegex().Replace(noImg, " ");
+            var decoded = WebUtility.HtmlDecode(plain);
+            return MultiWhitespaceRegex().Replace(decoded, " ").Trim();
+        }
+
+        /// <summary>
+        /// Tworzy krótki podgląd tekstowy z treści HTML (bez znaczników), z bezpiecznym obcinaniem długich danych obrazów.
+        /// </summary>
+        public static string CreatePlainTextSnippet(
+            string? html,
+            int maxLength = 80,
+            string emptyHtmlFallback = "",
+            string emptyTextFallback = "",
+            string imagePlaceholder = " ")
+        {
+            if (string.IsNullOrWhiteSpace(html)) return emptyHtmlFallback;
+
+            // Najpierw podmień <img>, aby duże obrazy base64 nie zajmowały bufora przed właściwym tekstem
+            var stripped = ImgTagRegex().Replace(html, imagePlaceholder ?? " ");
+            int windowLength = maxLength > 0 ? Math.Max(500, maxLength * 6) : 500;
+            if (stripped.Length > windowLength)
+            {
+                stripped = stripped.Substring(0, windowLength);
+                int lastLt = stripped.LastIndexOf('<');
+                int lastGt = stripped.LastIndexOf('>');
+                if (lastLt > lastGt)
+                {
+                    stripped = stripped.Substring(0, lastLt);
+                }
+            }
+
+            var noTags = AnyHtmlTagRegex().Replace(stripped, " ");
+            var decoded = WebUtility.HtmlDecode(noTags);
+            var plain = MultiWhitespaceRegex().Replace(decoded, " ").Trim();
+
+            if (string.IsNullOrWhiteSpace(plain)) return emptyTextFallback;
+            if (maxLength > 0 && plain.Length > maxLength)
+            {
+                return plain.Substring(0, maxLength) + "…";
+            }
+
+            return plain;
+        }
+
         /// <summary>
         /// Usuwa niebezpieczny HTML/JS z treści notatki, chroniąc przed atakami Stored XSS.
         /// </summary>

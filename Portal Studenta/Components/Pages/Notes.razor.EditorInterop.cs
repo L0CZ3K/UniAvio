@@ -60,7 +60,7 @@ public partial class Notes
         // Lazy-loading załączników z chmury na żądanie (gdy nie ma ich jeszcze lokalnie na dysku)
         if (note.Attachments != null && note.Attachments.Any(a => string.IsNullOrEmpty(a.LocalPath) || !File.Exists(a.LocalPath)))
         {
-            await NoteService.EnsureNoteAttachmentsLoadedFromCloudAsync(note, FirebaseService, GetCurrentStudentAlbum(), AppState.GroupCode);
+            await NoteService.EnsureNoteAttachmentsLoadedFromCloudAsync(note, FirebaseService, FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber), AppState.GroupCode);
         }
 
         if (!note.Content.Contains("data-attachment-id", StringComparison.OrdinalIgnoreCase)) return note.Content;
@@ -321,7 +321,7 @@ public partial class Notes
     {
         if (note == null || note.SharingMode != NoteSharingMode.SharedWithAll) return false;
 
-        var currentAlbum = GetCurrentStudentAlbum();
+        var currentAlbum = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         if (!string.IsNullOrWhiteSpace(note.AuthorAlbum) && !string.IsNullOrWhiteSpace(currentAlbum))
         {
             return !string.Equals(note.AuthorAlbum.Trim(), currentAlbum.Trim(), StringComparison.OrdinalIgnoreCase);

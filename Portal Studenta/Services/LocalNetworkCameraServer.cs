@@ -348,6 +348,13 @@ namespace Portal_Studenta.Services
             }
         }
 
+        internal readonly record struct ParsedHttpRequestHead(
+            string Method,
+            string Path,
+            int ContentLength,
+            string? AuthToken,
+            string ContentType);
+
         private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
         {
             using var clientCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -360,203 +367,234 @@ namespace Portal_Studenta.Services
                 stream.ReadTimeout = 5000;
                 stream.WriteTimeout = 5000;
 
-                // Odczytaj nagłówki HTTP w pętli do bufora dynamicznego z limitem czasu (ochrona przed Slowloris)
+                // Odczytaj nagłówki HTTP do bufora dynamicznego z limitem czasu i rozmiaru (ochrona przed Slowloris)
                 using var headerMs = new MemoryStream();
-                var readChunk = new byte[4096];
-                int headerEndIndex = -1;
-                const int maxHeaderSize = 64 * 1024; // 64 KB limit na nagłówki HTTP
-
-                while (!clientCt.IsCancellationRequested && headerMs.Length < maxHeaderSize)
-                {
-                    var read = await stream.ReadAsync(readChunk.AsMemory(0, readChunk.Length), clientCt);
-                    if (read == 0) break;
-
-                    headerMs.Write(readChunk, 0, read);
-
-                    var currentBuffer = headerMs.GetBuffer();
-                    var currentLength = (int)headerMs.Length;
-                    headerEndIndex = FindHeaderEnd(currentBuffer, currentLength);
-                    if (headerEndIndex >= 0)
-                    {
-                        break;
-                    }
-                }
-
+                int headerEndIndex = await ReadHttpHeadersAsync(stream, headerMs, clientCt);
                 if (headerEndIndex < 0) return;
 
                 var allHeaderBytes = headerMs.GetBuffer();
                 var headersText = Encoding.UTF8.GetString(allHeaderBytes, 0, headerEndIndex);
-                var lines = headersText.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
-                if (lines.Length == 0) return;
-
-                var reqParts = lines[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                var method = reqParts.Length > 0 ? reqParts[0].ToUpperInvariant() : string.Empty;
-                var rawPath = reqParts.Length > 1 ? reqParts[1] : string.Empty;
-                var qIdx = rawPath.IndexOf('?');
-                var path = qIdx >= 0 ? rawPath.Substring(0, qIdx) : rawPath;
+                if (!TryParseHttpRequestHead(headersText, out var requestHead)) return;
 
                 // Obsługa Ping / Health-check (bez Access-Control-Allow-Origin: *)
-                if ((method == "GET" || method == "HEAD") &&
-                    string.Equals(path, "/api/ping", StringComparison.OrdinalIgnoreCase))
+                if ((requestHead.Method == "GET" || requestHead.Method == "HEAD") &&
+                    string.Equals(requestHead.Path, "/api/ping", StringComparison.OrdinalIgnoreCase))
                 {
                     var pingJson = "{\"pong\":true,\"listening\":" + (IsAcceptingPhotos ? "true" : "false") + "}";
-                    var pingResp = "HTTP/1.1 200 OK\r\n" +
-                                   "Content-Type: application/json\r\n" +
-                                   "Connection: close\r\n\r\n" +
-                                   pingJson;
-                    var pingBytes = Encoding.UTF8.GetBytes(pingResp);
-                    await stream.WriteAsync(pingBytes.AsMemory(0, pingBytes.Length), clientCt);
+                    await WriteHttpResponseAsync(stream, "200 OK", pingJson, clientCt);
                     return;
                 }
 
                 // Odrzuć nieobsługiwane metody i ścieżki PRZED odczytem ciała żądania
-                if (!string.Equals(method, "POST", StringComparison.Ordinal) ||
-                    !string.Equals(path, "/api/upload_whiteboard", StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(requestHead.Method, "POST", StringComparison.Ordinal) ||
+                    !string.Equals(requestHead.Path, "/api/upload_whiteboard", StringComparison.OrdinalIgnoreCase))
                 {
-                    var notFoundResp = "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(notFoundResp).AsMemory(), clientCt);
+                    await WriteHttpResponseAsync(stream, "404 Not Found", null, clientCt);
                     return;
                 }
 
-                // Odczytaj nagłówki X-Auth-Token, Content-Length oraz Content-Type przed alokacją bufora ciała
-                int contentLength = 0;
-                string? receivedHeaderToken = null;
-                string headerContentType = "image/jpeg";
-                foreach (var line in lines.Skip(1))
-                {
-                    var colonIdx = line.IndexOf(':');
-                    if (colonIdx <= 0) continue;
-                    var headerName = line.Substring(0, colonIdx).Trim();
-                    var headerVal = line.Substring(colonIdx + 1).Trim();
-
-                    if (headerName.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int.TryParse(headerVal, out contentLength);
-                    }
-                    else if (headerName.Equals("X-Auth-Token", StringComparison.OrdinalIgnoreCase))
-                    {
-                        receivedHeaderToken = headerVal;
-                    }
-                    else if (headerName.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var semiIdx = headerVal.IndexOf(';');
-                        headerContentType = (semiIdx >= 0 ? headerVal.Substring(0, semiIdx) : headerVal).Trim();
-                    }
-                }
-
                 // Bezwzględna weryfikacja X-Auth-Token PRZED alokacją pamięci i odczytem ciała żądania (ochrona przed OOM DoS)
-                if (!AreTokensEqual(receivedHeaderToken, AuthToken))
+                if (!AreTokensEqual(requestHead.AuthToken, AuthToken))
                 {
                     Console.WriteLine("[LocalNetworkCameraServer] Odrzucono nieautoryzowane żądanie Wi-Fi (brak lub niepoprawny X-Auth-Token).");
-                    var unauthResp = "HTTP/1.1 401 Unauthorized\r\n" +
-                                     "Content-Type: application/json\r\n" +
-                                     "Connection: close\r\n\r\n" +
-                                     "{\"error\":\"Invalid or missing session token\"}";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(unauthResp).AsMemory(), clientCt);
+                    await WriteHttpResponseAsync(stream, "401 Unauthorized", "{\"error\":\"Invalid or missing session token\"}", clientCt);
                     return;
                 }
 
                 // Sprawdź czy PC aktywnie nasłuchuje (czy modal «Z telefonu» jest otwarty)
                 if (!IsAcceptingPhotos)
                 {
-                    var notListeningResp = "HTTP/1.1 409 Conflict\r\n" +
-                                           "Content-Type: application/json\r\n" +
-                                           "Connection: close\r\n\r\n" +
-                                           "{\"error\":\"PC_NOT_LISTENING\",\"message\":\"Komputer nie oczekuje obecnie na zdjęcie (kliknij «Z telefonu» na PC).\"}";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(notListeningResp).AsMemory(), clientCt);
+                    await WriteHttpResponseAsync(
+                        stream,
+                        "409 Conflict",
+                        "{\"error\":\"PC_NOT_LISTENING\",\"message\":\"Komputer nie oczekuje obecnie na zdjęcie (kliknij «Z telefonu» na PC).\"}",
+                        clientCt);
                     return;
                 }
 
-                if (contentLength <= 0 || contentLength > 25 * 1024 * 1024) // Maksymalnie 25 MB
+                if (requestHead.ContentLength <= 0 || requestHead.ContentLength > 25 * 1024 * 1024) // Maksymalnie 25 MB
                 {
-                    var badReq = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(badReq).AsMemory(), clientCt);
+                    await WriteHttpResponseAsync(stream, "400 Bad Request", null, clientCt);
                     return;
                 }
 
-                // Odczytaj ciało żądania
-                using var bodyMs = new MemoryStream(contentLength);
-                var initialBodyOffset = headerEndIndex + 4;
-                var totalHeaderBytes = (int)headerMs.Length;
-                var initialBodyBytes = totalHeaderBytes - initialBodyOffset;
-                if (initialBodyBytes > 0)
+                var bodyBytes = await ReadHttpBodyAsync(stream, allHeaderBytes, (int)headerMs.Length, headerEndIndex, requestHead.ContentLength, clientCt);
+                if (!TryExtractPhotoPayload(bodyBytes, requestHead.ContentType, out var finalPhotoBytes, out var contentType))
                 {
-                    bodyMs.Write(allHeaderBytes, initialBodyOffset, Math.Min(initialBodyBytes, contentLength));
-                }
-
-                var remaining = contentLength - (int)bodyMs.Length;
-                var chunk = new byte[8192];
-                while (remaining > 0)
-                {
-                    var read = await stream.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, remaining)), clientCt);
-                    if (read == 0) break;
-                    bodyMs.Write(chunk, 0, read);
-                    remaining -= read;
-                }
-
-                var bodyBytes = bodyMs.ToArray();
-                byte[]? finalPhotoBytes = null;
-                string contentType = headerContentType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
-                    ? "image/jpeg"
-                    : headerContentType;
-
-                // Sprawdź czy body to JSON z base64
-                if (headerContentType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
-                {
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(bodyBytes);
-                        if (doc.RootElement.TryGetProperty("base64", out var b64Prop))
-                        {
-                            var b64 = b64Prop.GetString();
-                            if (!string.IsNullOrEmpty(b64))
-                            {
-                                finalPhotoBytes = Convert.FromBase64String(b64);
-                            }
-                        }
-                        if (doc.RootElement.TryGetProperty("contentType", out var ctProp))
-                        {
-                            contentType = ctProp.GetString() ?? "image/jpeg";
-                        }
-                    }
-                    catch
-                    {
-                        var badJsonResp = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
-                        await stream.WriteAsync(Encoding.UTF8.GetBytes(badJsonResp).AsMemory(), clientCt);
-                        return;
-                    }
-                }
-                else
-                {
-                    finalPhotoBytes = bodyBytes;
+                    await WriteHttpResponseAsync(stream, "400 Bad Request", null, clientCt);
+                    return;
                 }
 
                 if (!IsAllowedImageContentType(contentType))
                 {
-                    var unsupportedResp = "HTTP/1.1 415 Unsupported Media Type\r\n" +
-                                          "Content-Type: application/json\r\n" +
-                                          "Connection: close\r\n\r\n" +
-                                          "{\"error\":\"Unsupported contentType\"}";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(unsupportedResp).AsMemory(), clientCt);
+                    await WriteHttpResponseAsync(stream, "415 Unsupported Media Type", "{\"error\":\"Unsupported contentType\"}", clientCt);
                     return;
                 }
 
                 if (finalPhotoBytes != null && finalPhotoBytes.Length > 0 && OnPhotoReceived != null)
                 {
                     await OnPhotoReceived.Invoke(finalPhotoBytes, contentType);
-
-                    var okResp = "HTTP/1.1 200 OK\r\n" +
-                                 "Content-Type: application/json\r\n" +
-                                 "Connection: close\r\n\r\n" +
-                                 "{\"success\":true,\"message\":\"Photo received over Wi-Fi\"}";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(okResp).AsMemory(), clientCt);
+                    await WriteHttpResponseAsync(stream, "200 OK", "{\"success\":true,\"message\":\"Photo received over Wi-Fi\"}", clientCt);
                 }
                 else
                 {
-                    var errResp = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(errResp).AsMemory(), clientCt);
+                    await WriteHttpResponseAsync(stream, "400 Bad Request", null, clientCt);
                 }
             }
+        }
+
+        private static async Task<int> ReadHttpHeadersAsync(NetworkStream stream, MemoryStream headerMs, CancellationToken ct)
+        {
+            var readChunk = new byte[4096];
+            const int maxHeaderSize = 64 * 1024; // 64 KB limit na nagłówki HTTP
+
+            while (!ct.IsCancellationRequested && headerMs.Length < maxHeaderSize)
+            {
+                var read = await stream.ReadAsync(readChunk.AsMemory(0, readChunk.Length), ct);
+                if (read == 0) break;
+
+                headerMs.Write(readChunk, 0, read);
+
+                var headerEndIndex = FindHeaderEnd(headerMs.GetBuffer(), (int)headerMs.Length);
+                if (headerEndIndex >= 0)
+                {
+                    return headerEndIndex;
+                }
+            }
+
+            return -1;
+        }
+
+        internal static bool TryParseHttpRequestHead(string headersText, out ParsedHttpRequestHead request)
+        {
+            request = default;
+            if (string.IsNullOrWhiteSpace(headersText)) return false;
+
+            var lines = headersText.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0) return false;
+
+            var reqParts = lines[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var method = reqParts.Length > 0 ? reqParts[0].ToUpperInvariant() : string.Empty;
+            var rawPath = reqParts.Length > 1 ? reqParts[1] : string.Empty;
+            var qIdx = rawPath.IndexOf('?');
+            var path = qIdx >= 0 ? rawPath.Substring(0, qIdx) : rawPath;
+
+            int contentLength = 0;
+            string? receivedHeaderToken = null;
+            string headerContentType = "image/jpeg";
+
+            foreach (var line in lines.Skip(1))
+            {
+                var colonIdx = line.IndexOf(':');
+                if (colonIdx <= 0) continue;
+                var headerName = line.Substring(0, colonIdx).Trim();
+                var headerVal = line.Substring(colonIdx + 1).Trim();
+
+                if (headerName.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    int.TryParse(headerVal, out contentLength);
+                }
+                else if (headerName.Equals("X-Auth-Token", StringComparison.OrdinalIgnoreCase))
+                {
+                    receivedHeaderToken = headerVal;
+                }
+                else if (headerName.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                {
+                    var semiIdx = headerVal.IndexOf(';');
+                    headerContentType = (semiIdx >= 0 ? headerVal.Substring(0, semiIdx) : headerVal).Trim();
+                }
+            }
+
+            request = new ParsedHttpRequestHead(method, path, contentLength, receivedHeaderToken, headerContentType);
+            return true;
+        }
+
+        private static async Task<byte[]> ReadHttpBodyAsync(
+            NetworkStream stream,
+            byte[] initialBuffer,
+            int totalInitialBytes,
+            int headerEndIndex,
+            int contentLength,
+            CancellationToken ct)
+        {
+            using var bodyMs = new MemoryStream(contentLength);
+            var initialBodyOffset = headerEndIndex + 4;
+            var initialBodyBytes = totalInitialBytes - initialBodyOffset;
+            if (initialBodyBytes > 0)
+            {
+                bodyMs.Write(initialBuffer, initialBodyOffset, Math.Min(initialBodyBytes, contentLength));
+            }
+
+            var remaining = contentLength - (int)bodyMs.Length;
+            var chunk = new byte[8192];
+            while (remaining > 0)
+            {
+                var read = await stream.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, remaining)), ct);
+                if (read == 0) break;
+                bodyMs.Write(chunk, 0, read);
+                remaining -= read;
+            }
+
+            return bodyMs.ToArray();
+        }
+
+        internal static bool TryExtractPhotoPayload(
+            byte[] bodyBytes,
+            string headerContentType,
+            out byte[]? photoBytes,
+            out string resolvedContentType)
+        {
+            photoBytes = null;
+            resolvedContentType = headerContentType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
+                ? "image/jpeg"
+                : headerContentType;
+
+            if (!headerContentType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
+            {
+                photoBytes = bodyBytes;
+                return true;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(bodyBytes);
+                if (doc.RootElement.TryGetProperty("base64", out var b64Prop))
+                {
+                    var b64 = b64Prop.GetString();
+                    if (!string.IsNullOrEmpty(b64))
+                    {
+                        photoBytes = Convert.FromBase64String(b64);
+                    }
+                }
+                if (doc.RootElement.TryGetProperty("contentType", out var ctProp))
+                {
+                    resolvedContentType = ctProp.GetString() ?? "image/jpeg";
+                }
+                return true;
+            }
+            catch
+            {
+                photoBytes = null;
+                return false;
+            }
+        }
+
+        private static Task WriteHttpResponseAsync(NetworkStream stream, string statusLine, string? jsonBody, CancellationToken ct)
+        {
+            var sb = new StringBuilder();
+            sb.Append($"HTTP/1.1 {statusLine}\r\n");
+            if (!string.IsNullOrEmpty(jsonBody))
+            {
+                sb.Append("Content-Type: application/json\r\n");
+            }
+            sb.Append("Connection: close\r\n\r\n");
+            if (!string.IsNullOrEmpty(jsonBody))
+            {
+                sb.Append(jsonBody);
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(sb.ToString());
+            return stream.WriteAsync(bytes.AsMemory(0, bytes.Length), ct).AsTask();
         }
 
         private static readonly HttpClient SharedUploadClient = new(new SocketsHttpHandler
@@ -644,15 +682,6 @@ namespace Portal_Studenta.Services
             {
                 return (false, false);
             }
-        }
-
-        /// <summary>
-        /// Szybko sprawdza czy serwer na Macu jest włączony i osiągalny pod danym adresem IP.
-        /// </summary>
-        public static async Task<bool> PingAsync(string endpointUrl)
-        {
-            var res = await PingWithStatusAsync(endpointUrl);
-            return res.alive;
         }
 
         private static int FindHeaderEnd(byte[] buffer, int length)

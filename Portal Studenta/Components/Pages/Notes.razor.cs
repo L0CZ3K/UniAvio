@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using Portal_Studenta.Components.Layout;
@@ -74,7 +73,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     {
         return NoteService.CanUserModifyNote(
             note,
-            GetCurrentStudentAlbum(),
+            FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber),
             AppState.UserName,
             AppState.CanManageSchedule);
     }
@@ -160,7 +159,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         try
         {
             ct.ThrowIfCancellationRequested();
-            var alb = GetCurrentStudentAlbum();
+            var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
             var grp = AppState.GroupCode;
             if (!string.IsNullOrWhiteSpace(alb) || !string.IsNullOrWhiteSpace(grp))
             {
@@ -192,7 +191,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
                 {
                     if (!BackgroundSyncService.IsOnline()) return;
 
-                    var alb = GetCurrentStudentAlbum();
+                    var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
                     var grp = AppState.GroupCode;
                     await NoteService.SyncWithCloudAsync(FirebaseService, alb, grp, forceFullSync: true);
                     await InvokeAsync(() =>
@@ -319,7 +318,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
 
         if (BackgroundSyncService.IsOnline())
         {
-            var alb = GetCurrentStudentAlbum();
+            var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
             var grp = AppState.GroupCode;
             _ = Task.Run(async () =>
             {
@@ -395,7 +394,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             CreatedAt = DateTime.Now,
             UpdatedAt = DateTime.Now,
             Author = string.IsNullOrWhiteSpace(AppState.UserName) ? "Ja" : AppState.UserName,
-            AuthorAlbum = GetCurrentStudentAlbum(),
+            AuthorAlbum = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber),
             SharingMode = selectedFolder?.FolderType == NoteFolderType.LocalOnly
                 ? NoteSharingMode.LocalOnly
                 : (selectedFolder?.FolderType == NoteFolderType.Shared && HasActiveGroup ? NoteSharingMode.SharedWithAll : NoteSharingMode.BetweenDevices)
@@ -419,7 +418,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             CreatedAt = DateTime.Now,
             UpdatedAt = DateTime.Now,
             Author = string.IsNullOrWhiteSpace(AppState.UserName) ? "Ja" : AppState.UserName,
-            AuthorAlbum = GetCurrentStudentAlbum(),
+            AuthorAlbum = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber),
             SharingMode = selectedFolder?.FolderType == NoteFolderType.LocalOnly
                 ? NoteSharingMode.LocalOnly
                 : (selectedFolder?.FolderType == NoteFolderType.Shared && HasActiveGroup ? NoteSharingMode.SharedWithAll : NoteSharingMode.BetweenDevices)
@@ -502,7 +501,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         activeNote.IsReadOnlyForGroup = !activeNote.IsReadOnlyForGroup;
         if (string.IsNullOrWhiteSpace(activeNote.AuthorAlbum))
         {
-            activeNote.AuthorAlbum = GetCurrentStudentAlbum();
+            activeNote.AuthorAlbum = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         }
         await NoteService.SaveNoteAsync(activeNote);
         SyncNoteIfCloudEnabled(activeNote);
@@ -540,14 +539,14 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         var targetNote = activeNote;
         if (string.IsNullOrWhiteSpace(targetNote.AuthorAlbum))
         {
-            targetNote.AuthorAlbum = GetCurrentStudentAlbum();
+            targetNote.AuthorAlbum = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         }
 
         bool changed = await NoteService.ChangeNoteSharingModeAsync(
             targetNote,
             mode,
             FirebaseService,
-            GetCurrentStudentAlbum(),
+            FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber),
             AppState.GroupCode);
 
         if (!changed)
@@ -568,7 +567,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             Console.WriteLine("[Notes] SyncNoteIfCloudEnabled skipped: user is not a member of any group.");
             return;
         }
-        var album = GetCurrentStudentAlbum();
+        var album = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         var group = AppState.GroupCode;
         _ = Task.Run(async () =>
         {
@@ -591,7 +590,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
 
         try
         {
-            var alb = GetCurrentStudentAlbum();
+            var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
             var grp = AppState.GroupCode;
             await NoteService.SyncWithCloudAsync(FirebaseService, alb, grp, forceFullSync: true);
             RefreshHierarchy();
@@ -621,7 +620,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         var noteToTrash = activeNote;
         await NoteService.MoveToTrashAsync(noteToTrash.Id);
 
-        var alb = GetCurrentStudentAlbum();
+        var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         var grp = AppState.GroupCode;
         _ = Task.Run(async () =>
         {
@@ -681,7 +680,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         lastLoadedNoteId = null;
         await NoteService.DeleteNoteAsync(noteToDelete.Id);
 
-        var alb = GetCurrentStudentAlbum();
+        var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         var grp = AppState.GroupCode;
         _ = Task.Run(async () =>
         {
@@ -716,7 +715,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     {
         CancelTitleDebounce();
         var deletedNotes = await NoteService.EmptyTrashAsync();
-        var alb = GetCurrentStudentAlbum();
+        var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         var grp = AppState.GroupCode;
         _ = Task.Run(async () =>
         {
@@ -742,25 +741,18 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         StateHasChanged();
     }
 
-    private string GetCurrentStudentAlbum()
-    {
-        return FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
-    }
-
     // ==============================================================================
     // POMOCNICZE FORMATOWANIE I CYKL ŻYCIA
     // ==============================================================================
 
     private static string GetCleanSnippet(string? html)
     {
-        if (string.IsNullOrWhiteSpace(html)) return "Brak dodatkowego tekstu";
-        // Usuń tagi obrazów lub wstaw ikonę, aby tekst po zdjęciu nie został ucięty
-        var stripped = Regex.Replace(html, @"<img[^>]*>", " 🖼️ ", RegexOptions.IgnoreCase);
-        var truncated = stripped.Length > 500 ? stripped.Substring(0, 500) : stripped;
-        var plain = Regex.Replace(truncated, "<.*?>", " ");
-        plain = System.Net.WebUtility.HtmlDecode(plain).Trim();
-        if (string.IsNullOrWhiteSpace(plain)) return "Brak tekstu";
-        return plain.Length > 70 ? plain.Substring(0, 70) + "…" : plain;
+        return NoteHtmlSanitizer.CreatePlainTextSnippet(
+            html,
+            maxLength: 70,
+            emptyHtmlFallback: "Brak dodatkowego tekstu",
+            emptyTextFallback: "Brak tekstu",
+            imagePlaceholder: " 🖼️ ");
     }
 
     private static DateTime ToDisplayLocalTime(DateTime date)
@@ -979,7 +971,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
 
         if (IsDesktop)
         {
-            var alb = GetCurrentStudentAlbum();
+            var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
             _ = Task.Run(async () =>
             {
                 try

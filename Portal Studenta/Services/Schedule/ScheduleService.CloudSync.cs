@@ -72,48 +72,10 @@ namespace Portal_Studenta.Services
         private bool ProcessGroupEvent(FirebaseEvent ge)
         {
             if (ge == null) return false;
-            bool changed = false;
 
-            bool isStarCustomEvent = ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_"));
-            if (isStarCustomEvent)
+            if (IsStarCustomGroupEvent(ge))
             {
-                int parsedId = ScheduleLogic.ComputeDeterministicEventId(ge.Uid, "STAR_");
-
-                var existing = CustomEvents.FirstOrDefault(c => (!c.IsPersonal || c.Type == "STAR") && (c.Id == parsedId || (c.Title == ge.Title && c.Start == ge.Start)));
-                if (existing == null)
-                {
-                    CustomEvents.Add(new Lesson
-                    {
-                        Id = parsedId,
-                        Title = ge.Title,
-                        Type = "STAR",
-                        Start = ge.Start,
-                        End = ge.End,
-                        Place = string.IsNullOrWhiteSpace(ge.Place) ? "Brak miejsca" : ge.Place,
-                        Desc = ge.Desc,
-                        Group = "ALL",
-                        Person = "Starosta",
-                        IsHighPriority = ge.IsHighPriority,
-                        IsPersonal = false,
-                        OriginalStart = ge.OriginalStart != default ? ge.OriginalStart : ge.Start,
-                        OriginalEnd = ge.OriginalEnd != default ? ge.OriginalEnd : ge.End,
-                        OriginalPlace = ge.Place
-                    });
-                    changed = true;
-                }
-                else
-                {
-                    if (existing.Start != ge.Start || existing.End != ge.End || existing.Place != ge.Place || existing.Desc != ge.Desc || existing.IsHighPriority != ge.IsHighPriority)
-                    {
-                        existing.Start = ge.Start;
-                        existing.End = ge.End;
-                        existing.Place = string.IsNullOrWhiteSpace(ge.Place) ? "Brak miejsca" : ge.Place;
-                        existing.Desc = ge.Desc;
-                        existing.IsHighPriority = ge.IsHighPriority;
-                        changed = true;
-                    }
-                }
-                return changed;
+                return UpsertStarCustomEventLocked(ge);
             }
 
             var baseDate = ge.OriginalStart != default ? ge.OriginalStart : ge.Start;
@@ -130,109 +92,155 @@ namespace Portal_Studenta.Services
                 _notificationService?.CancelClassReminder(matchedLesson);
             }
 
-            if (!_modifications.ContainsKey(key))
+            if (!_modifications.TryGetValue(key, out var existing))
             {
-                var newMod = new LessonModification
-                {
-                    LessonKey = key,
-                    Title = BuildSafeModificationTitle(ge.Title),
-                    OriginalStart = baseDate,
-                    IsCanceled = ge.IsCanceled,
-                    CancelReason = ge.Desc,
-                    ModifiedStart = ge.Start,
-                    ModifiedEnd = ge.End,
-                    ModifiedPlace = ge.Place,
-                    HasExam = ge.IsHighPriority,
-                    IsTaskOrExamGlobal = ge.IsHighPriority ? true : null,
-                    IsGroupModification = true,
-                    GroupCode = _appState?.GroupCode
-                };
-                _modifications[key] = newMod;
-                changed = true;
-
-                if (ge.IsCanceled)
-                {
-                    if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
-                    {
-                        _notificationService?.NotifyLessonCanceled(matchedLesson!, ge.Desc);
-                    }
-                }
-                else if (!string.IsNullOrEmpty(ge.Place) && !string.IsNullOrEmpty(ge.OriginalPlace) && ge.OriginalPlace != ge.Place)
-                {
-                    if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
-                    {
-                        _notificationService?.NotifyLessonRoomChanged(matchedLesson!, ge.Place);
-                    }
-                }
-                else if (ge.OriginalStart != default && ge.Start != default && ge.Start != ge.OriginalStart)
-                {
-                    if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
-                    {
-                        _notificationService?.NotifyLessonRescheduled(matchedLesson!, ge.Start, ge.End != default ? ge.End : matchedLesson!.End);
-                    }
-                }
-            }
-            else
-            {
-                var m = _modifications[key];
-                m.IsGroupModification = true;
-                m.GroupCode = _appState?.GroupCode;
-                bool wasCanceled = m.IsCanceled;
-                string? oldPlace = m.ModifiedPlace;
-                DateTime? oldStart = m.ModifiedStart;
-
-                bool priorityPromoted = ge.IsHighPriority && !m.HasExam;
-                if (m.IsCanceled != ge.IsCanceled || m.CancelReason != ge.Desc || m.ModifiedStart != ge.Start || m.ModifiedEnd != ge.End || m.ModifiedPlace != ge.Place || priorityPromoted)
-                {
-                    m.IsCanceled = ge.IsCanceled;
-                    if (!string.IsNullOrEmpty(ge.Desc)) m.CancelReason = ge.Desc;
-                    m.ModifiedStart = ge.Start;
-                    m.ModifiedEnd = ge.End;
-                    m.ModifiedPlace = ge.Place;
-                    if (priorityPromoted)
-                    {
-                        m.HasExam = true;
-                        m.IsTaskOrExamGlobal = true;
-                    }
-                    changed = true;
-
-                    if (!wasCanceled && ge.IsCanceled)
-                    {
-                        if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
-                        {
-                            _notificationService?.NotifyLessonCanceled(matchedLesson!, ge.Desc);
-                        }
-                    }
-                    else if (!string.IsNullOrEmpty(ge.Place) && oldPlace != null && oldPlace != ge.Place)
-                    {
-                        if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
-                        {
-                            _notificationService?.NotifyLessonRoomChanged(matchedLesson!, ge.Place);
-                        }
-                    }
-                    else if (ge.Start != default && oldStart.HasValue && oldStart.Value != ge.Start)
-                    {
-                        if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
-                        {
-                            _notificationService?.NotifyLessonRescheduled(matchedLesson!, ge.Start, ge.End != default ? ge.End : matchedLesson!.End);
-                        }
-                    }
-                }
+                ApplyNewGroupModificationLocked(key, ge, baseDate, matchedLesson);
+                return true;
             }
 
-            return changed;
+            return UpdateExistingGroupModificationLocked(key, existing, ge, matchedLesson);
+        }
+
+        private static bool IsStarCustomGroupEvent(FirebaseEvent ge)
+            => ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_", StringComparison.Ordinal));
+
+        private bool UpsertStarCustomEventLocked(FirebaseEvent ge)
+        {
+            int parsedId = ScheduleLogic.ComputeDeterministicEventId(ge.Uid, "STAR_");
+            var existing = CustomEvents.FirstOrDefault(c => (!c.IsPersonal || c.Type == "STAR") && (c.Id == parsedId || (c.Title == ge.Title && c.Start == ge.Start)));
+            if (existing == null)
+            {
+                CustomEvents.Add(new Lesson
+                {
+                    Id = parsedId,
+                    Title = ge.Title,
+                    Type = "STAR",
+                    Start = ge.Start,
+                    End = ge.End,
+                    Place = string.IsNullOrWhiteSpace(ge.Place) ? "Brak miejsca" : ge.Place,
+                    Desc = ge.Desc,
+                    Group = "ALL",
+                    Person = "Starosta",
+                    IsHighPriority = ge.IsHighPriority,
+                    IsPersonal = false,
+                    OriginalStart = ge.OriginalStart != default ? ge.OriginalStart : ge.Start,
+                    OriginalEnd = ge.OriginalEnd != default ? ge.OriginalEnd : ge.End,
+                    OriginalPlace = ge.Place
+                });
+                return true;
+            }
+
+            if (existing.Start != ge.Start || existing.End != ge.End || existing.Place != ge.Place || existing.Desc != ge.Desc || existing.IsHighPriority != ge.IsHighPriority)
+            {
+                existing.Start = ge.Start;
+                existing.End = ge.End;
+                existing.Place = string.IsNullOrWhiteSpace(ge.Place) ? "Brak miejsca" : ge.Place;
+                existing.Desc = ge.Desc;
+                existing.IsHighPriority = ge.IsHighPriority;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void ApplyNewGroupModificationLocked(string key, FirebaseEvent ge, DateTime baseDate, Lesson? matchedLesson)
+        {
+            var newMod = new LessonModification
+            {
+                LessonKey = key,
+                Title = BuildSafeModificationTitle(ge.Title),
+                OriginalStart = baseDate,
+                IsCanceled = ge.IsCanceled,
+                CancelReason = ge.Desc,
+                ModifiedStart = ge.Start,
+                ModifiedEnd = ge.End,
+                ModifiedPlace = ge.Place,
+                HasExam = ge.IsHighPriority,
+                IsTaskOrExamGlobal = ge.IsHighPriority ? true : null,
+                IsGroupModification = true,
+                GroupCode = _appState?.GroupCode
+            };
+            _modifications[key] = newMod;
+
+            bool isRoomChanged = !string.IsNullOrEmpty(ge.Place) && !string.IsNullOrEmpty(ge.OriginalPlace) && ge.OriginalPlace != ge.Place;
+            bool isRescheduled = ge.OriginalStart != default && ge.Start != default && ge.Start != ge.OriginalStart;
+            NotifyGroupEventChangeLocked(key, ge, matchedLesson, ge.IsCanceled, isRoomChanged, isRescheduled);
+        }
+
+        private bool UpdateExistingGroupModificationLocked(string key, LessonModification m, FirebaseEvent ge, Lesson? matchedLesson)
+        {
+            m.IsGroupModification = true;
+            m.GroupCode = _appState?.GroupCode;
+            bool wasCanceled = m.IsCanceled;
+            string? oldPlace = m.ModifiedPlace;
+            DateTime? oldStart = m.ModifiedStart;
+
+            bool priorityPromoted = ge.IsHighPriority && !m.HasExam;
+            if (m.IsCanceled == ge.IsCanceled && m.CancelReason == ge.Desc && m.ModifiedStart == ge.Start &&
+                m.ModifiedEnd == ge.End && m.ModifiedPlace == ge.Place && !priorityPromoted)
+            {
+                return false;
+            }
+
+            m.IsCanceled = ge.IsCanceled;
+            if (!string.IsNullOrEmpty(ge.Desc)) m.CancelReason = ge.Desc;
+            m.ModifiedStart = ge.Start;
+            m.ModifiedEnd = ge.End;
+            m.ModifiedPlace = ge.Place;
+            if (priorityPromoted)
+            {
+                m.HasExam = true;
+                m.IsTaskOrExamGlobal = true;
+            }
+
+            bool isCancelTransition = !wasCanceled && ge.IsCanceled;
+            bool isRoomChanged = !string.IsNullOrEmpty(ge.Place) && oldPlace != null && oldPlace != ge.Place;
+            bool isRescheduled = ge.Start != default && oldStart.HasValue && oldStart.Value != ge.Start;
+            NotifyGroupEventChangeLocked(key, ge, matchedLesson, isCancelTransition, isRoomChanged, isRescheduled);
+            return true;
+        }
+
+        private void NotifyGroupEventChangeLocked(
+            string key,
+            FirebaseEvent ge,
+            Lesson? matchedLesson,
+            bool isCancelTransition,
+            bool isRoomChanged,
+            bool isRescheduled)
+        {
+            if (isCancelTransition)
+            {
+                if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
+                {
+                    _notificationService?.NotifyLessonCanceled(matchedLesson!, ge.Desc);
+                }
+            }
+            else if (isRoomChanged)
+            {
+                if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
+                {
+                    _notificationService?.NotifyLessonRoomChanged(matchedLesson!, ge.Place);
+                }
+            }
+            else if (isRescheduled)
+            {
+                if (TryClaimLessonNotificationLocked(key, ge, matchedLesson))
+                {
+                    _notificationService?.NotifyLessonRescheduled(matchedLesson!, ge.Start, ge.End != default ? ge.End : matchedLesson!.End);
+                }
+            }
         }
 
         public async Task SyncCloudEventsAsync(CancellationToken cancellationToken = default)
         {
-            if (_firebaseService == null || IsDisposed || !IsNetworkAvailable()) return;
+            if (_firebaseService == null || IsDisposed || !NetworkStatusHelper.IsInternetAvailable()) return;
             cancellationToken.ThrowIfCancellationRequested();
             await _cloudSyncRunner.RunAsync(SyncCloudEventsCoreAsync, cancellationToken).ConfigureAwait(false);
         }
 
         private async Task SyncCloudEventsCoreAsync(CancellationToken cancellationToken)
         {
-            if (_firebaseService == null || IsDisposed || !IsNetworkAvailable()) return;
+            if (_firebaseService == null || IsDisposed || !NetworkStatusHelper.IsInternetAvailable()) return;
             cancellationToken.ThrowIfCancellationRequested();
 
             bool hasChanges = false;
@@ -240,320 +248,383 @@ namespace Portal_Studenta.Services
             // 1. Synchronizacja wydarzeń i modyfikacji grupy (Starosta/Admin -> widzą wszyscy w grupie)
             if (_appState != null && !string.IsNullOrEmpty(_appState.GroupCode))
             {
-                try
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var groupEvents = await _firebaseService.TryGetGroupEventsAsync(_appState.GroupCode);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var groupMods = await _firebaseService.TryGetGroupModificationsAsync<LessonModification>(_appState.GroupCode);
+                hasChanges |= await SyncGroupEventsAndModsAsync(_appState.GroupCode, cancellationToken);
+            }
 
-                        lock (_collectionsLock)
-                        {
-                            if (groupEvents != null)
-                            {
-                                // A + B. Bezpieczne uzgodnienie wydarzeń własnych grupy (STAR) oraz modyfikacji z events
-                                if (ScheduleLogic.ReconcileGroupCustomEvents(CustomEvents, groupEvents))
-                                {
-                                    hasChanges = true;
-                                }
+            cancellationToken.ThrowIfCancellationRequested();
 
-                                foreach (var ge in groupEvents)
-                                {
-                                    if (ge == null) continue;
-                                    bool isStarCustom = ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_", StringComparison.Ordinal));
-                                    if (!isStarCustom && ProcessGroupEvent(ge))
-                                    {
-                                        hasChanges = true;
-                                    }
-                                }
-                            }
+            // 2. Synchronizacja osobistych wydarzeń i modyfikacji (Cross-Device Sync użytkownika)
+            string userKey = GetCurrentUserKey();
+            if (!string.IsNullOrEmpty(userKey))
+            {
+                hasChanges |= await SyncPersonalEventsAndModsAsync(userKey, cancellationToken);
+            }
 
-                            // C. Synchronizacja modyfikacji/kolokwiów grupy z węzła groups/{groupCode}/modifications
-                            if (groupMods != null)
-                            {
-                                var activeGroupModsByKey = new Dictionary<string, LessonModification>(StringComparer.OrdinalIgnoreCase);
-                                foreach (var gm in groupMods)
-                                {
-                                    if (gm == null || string.IsNullOrWhiteSpace(gm.LessonKey)) continue;
-                                    var safeKey = FirebaseSecurityHelper.SanitizeKey(gm.LessonKey);
-                                    gm.LessonKey = safeKey;
-                                    activeGroupModsByKey[safeKey] = gm;
-                                }
+            cancellationToken.ThrowIfCancellationRequested();
 
-                                if (groupEvents != null)
-                                {
-                                    var legacyHighPriorityKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                                    foreach (var ge in groupEvents)
-                                    {
-                                        if (ge == null) continue;
-                                        bool isStarCustom = ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_"));
-                                        if (!isStarCustom && ge.IsHighPriority)
-                                        {
-                                            var bDate = ge.OriginalStart != default ? ge.OriginalStart : ge.Start;
-                                            var tGrp = string.IsNullOrWhiteSpace(ge.TargetGroup) ? "ALL" : ge.TargetGroup.Trim();
-                                            var legacyKey = ScheduleLogic.GetGroupEventLessonKey(ge.Title, ge.Type, bDate, tGrp);
-                                            legacyHighPriorityKeys.Add(legacyKey);
-                                        }
-                                    }
+            if (hasChanges)
+            {
+                CommitCloudSyncChanges();
+            }
+        }
 
-                                    // Usunięcie z pamięci lokalnej grupowych kolokwiów/zadań wykasowanych w chmurze grupy
-                                    var ghostGlobalKeys = new List<string>();
-                                    foreach (var kvp in _modifications)
-                                    {
-                                        var m = kvp.Value;
-                                        if (m == null) continue;
-                                        if (m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
-                                        {
-                                            bool hasActiveCloudTask = activeGroupModsByKey.TryGetValue(kvp.Key, out var cloudMod)
-                                                                      && (cloudMod.HasExam || cloudMod.HasTask);
-                                            bool hasLegacyPriority = legacyHighPriorityKeys.Contains(kvp.Key);
-                                            if (!hasActiveCloudTask && !hasLegacyPriority)
-                                            {
-                                                m.ClearTaskOrExam(null);
-                                                if (!m.HasActiveModifications())
-                                                {
-                                                    ghostGlobalKeys.Add(kvp.Key);
-                                                }
-                                                hasChanges = true;
-                                            }
-                                        }
-                                    }
-                                    foreach (var gk in ghostGlobalKeys)
-                                    {
-                                        _modifications.Remove(gk);
-                                    }
-                                }
-
-                                // Dodanie lub scalenie aktywnych modyfikacji grupowych
-                                foreach (var kvp in activeGroupModsByKey)
-                                {
-                                    var key = kvp.Key;
-                                    var gm = kvp.Value;
-                                    gm.LessonKey = key;
-                                    gm.IsGroupModification = true;
-                                    gm.GroupCode = _appState.GroupCode;
-                                    if (!gm.IsTaskOrExamGlobal.HasValue && (gm.HasExam || gm.HasTask))
-                                    {
-                                        gm.IsTaskOrExamGlobal = true;
-                                    }
-
-                                    if (!_modifications.TryGetValue(key, out var existingMod))
-                                    {
-                                        if (gm.HasActiveModifications())
-                                        {
-                                            _modifications[key] = gm;
-                                            hasChanges = true;
-                                        }
-                                    }
-                                    else
-                                    {
-                                        existingMod.IsGroupModification = true;
-                                        existingMod.GroupCode = _appState.GroupCode;
-                                        if (!string.IsNullOrWhiteSpace(gm.Title))
-                                        {
-                                            existingMod.Title = gm.Title;
-                                        }
-
-                                        if (gm.HasNonTaskModifications())
-                                        {
-                                            if (gm.IsCanceled && !existingMod.IsCanceled)
-                                            {
-                                                existingMod.IsCanceled = true;
-                                                existingMod.CancelReason = gm.CancelReason;
-                                                hasChanges = true;
-                                            }
-                                            if (gm.ModifiedStart.HasValue && existingMod.ModifiedStart != gm.ModifiedStart)
-                                            {
-                                                existingMod.ModifiedStart = gm.ModifiedStart;
-                                                hasChanges = true;
-                                            }
-                                            if (gm.ModifiedEnd.HasValue && existingMod.ModifiedEnd != gm.ModifiedEnd)
-                                            {
-                                                existingMod.ModifiedEnd = gm.ModifiedEnd;
-                                                hasChanges = true;
-                                            }
-                                            if (!string.IsNullOrEmpty(gm.ModifiedPlace) && existingMod.ModifiedPlace != gm.ModifiedPlace)
-                                            {
-                                                existingMod.ModifiedPlace = gm.ModifiedPlace;
-                                                hasChanges = true;
-                                            }
-                                        }
-
-                                        if (gm.HasExam || gm.HasTask)
-                                        {
-                                            if (existingMod.HasExam != gm.HasExam
-                                                || existingMod.HasTask != gm.HasTask
-                                                || existingMod.TaskDetails != gm.TaskDetails
-                                                || !existingMod.GetEffectiveIsTaskOrExamGlobal()
-                                                || existingMod.TaskAuthorId != gm.TaskAuthorId)
-                                            {
-                                                existingMod.HasExam = gm.HasExam;
-                                                existingMod.HasTask = gm.HasTask;
-                                                existingMod.TaskDetails = gm.TaskDetails;
-                                                existingMod.IsTaskOrExamGlobal = true;
-                                                existingMod.TaskAuthorId = gm.TaskAuthorId;
-                                                hasChanges = true;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[ScheduleService] Błąd pobierania zdarzeń grupy: {FirebaseSecurityHelper.FormatSafeError(ex)}");
-                    }
-                }
-
+        private async Task<bool> SyncGroupEventsAndModsAsync(string groupCode, CancellationToken cancellationToken)
+        {
+            try
+            {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                // 2. Synchronizacja osobistych wydarzeń i modyfikacji (Cross-Device Sync użytkownika)
-                string userKey = GetCurrentUserKey();
-                if (!string.IsNullOrEmpty(userKey))
-                {
-                    try
-                    {
-                        var personalEvents = await _firebaseService.TryGetPersonalEventsAsync(userKey);
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var personalMods = await _firebaseService.TryGetPersonalModificationsAsync<LessonModification>(userKey);
-
-                        lock (_collectionsLock)
-                        {
-                            // A + B. Bezpieczne uzgodnienie wydarzeń osobistych (nie kasuje lokalnych przy null)
-                            if (ScheduleLogic.ReconcilePersonalCustomEvents(CustomEvents, personalEvents))
-                            {
-                                hasChanges = true;
-                            }
-
-                            // C. Modyfikacje osobiste planu (z bezpiecznym usuwaniem znikających wpisów prywatnych)
-                            if (personalMods != null)
-                            {
-                                var activePersonalModsByKey = new Dictionary<string, LessonModification>(StringComparer.OrdinalIgnoreCase);
-                                foreach (var pm in personalMods)
-                                {
-                                    if (pm == null || string.IsNullOrWhiteSpace(pm.LessonKey)) continue;
-                                    var safeKey = FirebaseSecurityHelper.SanitizeKey(pm.LessonKey);
-                                    pm.LessonKey = safeKey;
-                                    activePersonalModsByKey[safeKey] = pm;
-                                }
-
-                                var ghostPersonalKeys = new List<string>();
-                                foreach (var kvp in _modifications)
-                                {
-                                    var m = kvp.Value;
-                                    if (m == null) continue;
-                                    if (!m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
-                                    {
-                                        bool hasActiveCloudPersonal = activePersonalModsByKey.TryGetValue(kvp.Key, out var cloudPersonal)
-                                                                      && (cloudPersonal.HasExam || cloudPersonal.HasTask);
-                                        if (!hasActiveCloudPersonal)
-                                        {
-                                            m.ClearTaskOrExam(null);
-                                            if (!m.HasActiveModifications())
-                                            {
-                                                ghostPersonalKeys.Add(kvp.Key);
-                                            }
-                                            hasChanges = true;
-                                        }
-                                    }
-                                }
-                                foreach (var gk in ghostPersonalKeys)
-                                {
-                                    _modifications.Remove(gk);
-                                }
-
-                                foreach (var kvp in activePersonalModsByKey)
-                                {
-                                    var key = kvp.Key;
-                                    var pmod = kvp.Value;
-                                    if (!pmod.IsTaskOrExamGlobal.HasValue)
-                                    {
-                                        pmod.IsTaskOrExamGlobal = false;
-                                    }
-                                    if (pmod.GetEffectiveIsTaskOrExamGlobal())
-                                    {
-                                        continue;
-                                    }
-
-                                    if (!_modifications.TryGetValue(key, out var existingMod))
-                                    {
-                                        pmod.LessonKey = key;
-                                        pmod.IsGroupModification = false;
-                                        pmod.GroupCode = null;
-                                        if (pmod.HasActiveModifications())
-                                        {
-                                            _modifications[key] = pmod;
-                                            hasChanges = true;
-                                        }
-                                    }
-                                    else
-                                    {
-                                        if (!existingMod.IsGroupModification)
-                                        {
-                                            if (existingMod.IsCanceled != pmod.IsCanceled || existingMod.CancelReason != pmod.CancelReason ||
-                                                existingMod.ModifiedStart != pmod.ModifiedStart || existingMod.ModifiedEnd != pmod.ModifiedEnd ||
-                                                existingMod.ModifiedPlace != pmod.ModifiedPlace)
-                                            {
-                                                existingMod.IsCanceled = pmod.IsCanceled;
-                                                existingMod.CancelReason = pmod.CancelReason;
-                                                existingMod.ModifiedStart = pmod.ModifiedStart;
-                                                existingMod.ModifiedEnd = pmod.ModifiedEnd;
-                                                existingMod.ModifiedPlace = pmod.ModifiedPlace;
-                                                hasChanges = true;
-                                            }
-                                        }
-
-                                        if ((pmod.HasExam || pmod.HasTask) && (!existingMod.GetEffectiveIsTaskOrExamGlobal() || (!existingMod.HasExam && !existingMod.HasTask)))
-                                        {
-                                            if (existingMod.HasExam != pmod.HasExam || existingMod.HasTask != pmod.HasTask ||
-                                                existingMod.TaskDetails != pmod.TaskDetails || existingMod.IsTaskOrExamGlobal != false ||
-                                                existingMod.TaskAuthorId != pmod.TaskAuthorId)
-                                            {
-                                                existingMod.HasExam = pmod.HasExam;
-                                                existingMod.HasTask = pmod.HasTask;
-                                                existingMod.TaskDetails = pmod.TaskDetails;
-                                                existingMod.IsTaskOrExamGlobal = false;
-                                                existingMod.TaskAuthorId = pmod.TaskAuthorId;
-                                                hasChanges = true;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[ScheduleService] Błąd pobierania danych osobistych użytkownika: {FirebaseSecurityHelper.FormatSafeError(ex)}");
-                    }
-                }
-
+                var groupEvents = await _firebaseService!.TryGetGroupEventsAsync(groupCode);
                 cancellationToken.ThrowIfCancellationRequested();
+                var groupMods = await _firebaseService.TryGetGroupModificationsAsync<LessonModification>(groupCode);
 
-                if (hasChanges)
+                lock (_collectionsLock)
                 {
-                    List<Lesson> reminderSnapshot;
-                    lock (_collectionsLock)
+                    bool changed = false;
+
+                    if (groupEvents != null)
                     {
-                        ApplyModificationsLocked(_lessons);
-                        if (_godModeLessons.Count > 0) ApplyModificationsLocked(_godModeLessons);
-                        reminderSnapshot = _lessons.ToList();
+                        changed |= ReconcileGroupEventsLocked(groupEvents);
                     }
-                    SaveModificationsToDisk();
-                    SaveCustomEventsToDisk();
-                    SaveCacheToDisk();
-                    _ = _notificationService?.ScheduleUpcomingClassRemindersAsync(reminderSnapshot);
-                    OnScheduleLoaded?.Invoke();
+
+                    if (groupMods != null)
+                    {
+                        changed |= ReconcileGroupModificationsLocked(groupCode, groupMods, groupEvents);
+                    }
+
+                    return changed;
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ScheduleService] Błąd pobierania zdarzeń grupy: {FirebaseSecurityHelper.FormatSafeError(ex)}");
+                return false;
+            }
+        }
+
+        private bool ReconcileGroupEventsLocked(List<FirebaseEvent> groupEvents)
+        {
+            // A + B. Bezpieczne uzgodnienie wydarzeń własnych grupy (STAR) oraz modyfikacji z events
+            bool changed = ScheduleLogic.ReconcileGroupCustomEvents(CustomEvents, groupEvents);
+
+            foreach (var ge in groupEvents)
+            {
+                if (ge == null) continue;
+                if (!IsStarCustomGroupEvent(ge) && ProcessGroupEvent(ge))
+                {
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        private bool ReconcileGroupModificationsLocked(string groupCode, List<LessonModification> groupMods, List<FirebaseEvent>? groupEvents)
+        {
+            bool changed = false;
+            var activeGroupModsByKey = IndexModificationsBySafeKey(groupMods);
+
+            if (groupEvents != null)
+            {
+                changed |= PruneDeletedGlobalTasksLocked(activeGroupModsByKey, groupEvents);
+            }
+
+            changed |= MergeActiveGroupModificationsLocked(groupCode, activeGroupModsByKey);
+            return changed;
+        }
+
+        private bool PruneDeletedGlobalTasksLocked(Dictionary<string, LessonModification> activeGroupModsByKey, List<FirebaseEvent> groupEvents)
+        {
+            var legacyHighPriorityKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ge in groupEvents)
+            {
+                if (ge == null) continue;
+                if (!IsStarCustomGroupEvent(ge) && ge.IsHighPriority)
+                {
+                    var bDate = ge.OriginalStart != default ? ge.OriginalStart : ge.Start;
+                    var tGrp = string.IsNullOrWhiteSpace(ge.TargetGroup) ? "ALL" : ge.TargetGroup.Trim();
+                    legacyHighPriorityKeys.Add(ScheduleLogic.GetGroupEventLessonKey(ge.Title, ge.Type, bDate, tGrp));
+                }
+            }
+
+            bool changed = false;
+            var ghostGlobalKeys = new List<string>();
+            foreach (var kvp in _modifications)
+            {
+                var m = kvp.Value;
+                if (m == null) continue;
+                if (m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
+                {
+                    bool hasActiveCloudTask = activeGroupModsByKey.TryGetValue(kvp.Key, out var cloudMod)
+                                              && (cloudMod.HasExam || cloudMod.HasTask);
+                    bool hasLegacyPriority = legacyHighPriorityKeys.Contains(kvp.Key);
+                    if (!hasActiveCloudTask && !hasLegacyPriority)
+                    {
+                        m.ClearTaskOrExam(null);
+                        if (!m.HasActiveModifications())
+                        {
+                            ghostGlobalKeys.Add(kvp.Key);
+                        }
+                        changed = true;
+                    }
+                }
+            }
+
+            foreach (var gk in ghostGlobalKeys)
+            {
+                _modifications.Remove(gk);
+            }
+
+            return changed;
+        }
+
+        private bool MergeActiveGroupModificationsLocked(string groupCode, Dictionary<string, LessonModification> activeGroupModsByKey)
+        {
+            bool changed = false;
+
+            foreach (var kvp in activeGroupModsByKey)
+            {
+                var key = kvp.Key;
+                var gm = kvp.Value;
+                gm.LessonKey = key;
+                gm.IsGroupModification = true;
+                gm.GroupCode = groupCode;
+                if (!gm.IsTaskOrExamGlobal.HasValue && (gm.HasExam || gm.HasTask))
+                {
+                    gm.IsTaskOrExamGlobal = true;
+                }
+
+                if (!_modifications.TryGetValue(key, out var existingMod))
+                {
+                    if (gm.HasActiveModifications())
+                    {
+                        _modifications[key] = gm;
+                        changed = true;
+                    }
+                    continue;
+                }
+
+                existingMod.IsGroupModification = true;
+                existingMod.GroupCode = groupCode;
+                if (!string.IsNullOrWhiteSpace(gm.Title))
+                {
+                    existingMod.Title = gm.Title;
+                }
+
+                if (gm.HasNonTaskModifications())
+                {
+                    if (gm.IsCanceled && !existingMod.IsCanceled)
+                    {
+                        existingMod.IsCanceled = true;
+                        existingMod.CancelReason = gm.CancelReason;
+                        changed = true;
+                    }
+                    if (gm.ModifiedStart.HasValue && existingMod.ModifiedStart != gm.ModifiedStart)
+                    {
+                        existingMod.ModifiedStart = gm.ModifiedStart;
+                        changed = true;
+                    }
+                    if (gm.ModifiedEnd.HasValue && existingMod.ModifiedEnd != gm.ModifiedEnd)
+                    {
+                        existingMod.ModifiedEnd = gm.ModifiedEnd;
+                        changed = true;
+                    }
+                    if (!string.IsNullOrEmpty(gm.ModifiedPlace) && existingMod.ModifiedPlace != gm.ModifiedPlace)
+                    {
+                        existingMod.ModifiedPlace = gm.ModifiedPlace;
+                        changed = true;
+                    }
+                }
+
+                if (gm.HasExam || gm.HasTask)
+                {
+                    if (existingMod.HasExam != gm.HasExam
+                        || existingMod.HasTask != gm.HasTask
+                        || existingMod.TaskDetails != gm.TaskDetails
+                        || !existingMod.GetEffectiveIsTaskOrExamGlobal()
+                        || existingMod.TaskAuthorId != gm.TaskAuthorId)
+                    {
+                        existingMod.HasExam = gm.HasExam;
+                        existingMod.HasTask = gm.HasTask;
+                        existingMod.TaskDetails = gm.TaskDetails;
+                        existingMod.IsTaskOrExamGlobal = true;
+                        existingMod.TaskAuthorId = gm.TaskAuthorId;
+                        changed = true;
+                    }
+                }
+            }
+
+            return changed;
+        }
+
+        private async Task<bool> SyncPersonalEventsAndModsAsync(string userKey, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var personalEvents = await _firebaseService!.TryGetPersonalEventsAsync(userKey);
+                cancellationToken.ThrowIfCancellationRequested();
+                var personalMods = await _firebaseService.TryGetPersonalModificationsAsync<LessonModification>(userKey);
+
+                lock (_collectionsLock)
+                {
+                    // A + B. Bezpieczne uzgodnienie wydarzeń osobistych (nie kasuje lokalnych przy null)
+                    bool changed = ScheduleLogic.ReconcilePersonalCustomEvents(CustomEvents, personalEvents);
+
+                    // C. Modyfikacje osobiste planu (z bezpiecznym usuwaniem znikających wpisów prywatnych)
+                    if (personalMods != null)
+                    {
+                        changed |= ReconcilePersonalModificationsLocked(personalMods);
+                    }
+
+                    return changed;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ScheduleService] Błąd pobierania danych osobistych użytkownika: {FirebaseSecurityHelper.FormatSafeError(ex)}");
+                return false;
+            }
+        }
+
+        private bool ReconcilePersonalModificationsLocked(List<LessonModification> personalMods)
+        {
+            var activePersonalModsByKey = IndexModificationsBySafeKey(personalMods);
+            bool changed = PruneDeletedPersonalTasksLocked(activePersonalModsByKey);
+            changed |= MergeActivePersonalModificationsLocked(activePersonalModsByKey);
+            return changed;
+        }
+
+        private bool PruneDeletedPersonalTasksLocked(Dictionary<string, LessonModification> activePersonalModsByKey)
+        {
+            bool changed = false;
+            var ghostPersonalKeys = new List<string>();
+
+            foreach (var kvp in _modifications)
+            {
+                var m = kvp.Value;
+                if (m == null) continue;
+                if (!m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
+                {
+                    bool hasActiveCloudPersonal = activePersonalModsByKey.TryGetValue(kvp.Key, out var cloudPersonal)
+                                                  && (cloudPersonal.HasExam || cloudPersonal.HasTask);
+                    if (!hasActiveCloudPersonal)
+                    {
+                        m.ClearTaskOrExam(null);
+                        if (!m.HasActiveModifications())
+                        {
+                            ghostPersonalKeys.Add(kvp.Key);
+                        }
+                        changed = true;
+                    }
+                }
+            }
+
+            foreach (var gk in ghostPersonalKeys)
+            {
+                _modifications.Remove(gk);
+            }
+
+            return changed;
+        }
+
+        private bool MergeActivePersonalModificationsLocked(Dictionary<string, LessonModification> activePersonalModsByKey)
+        {
+            bool changed = false;
+
+            foreach (var kvp in activePersonalModsByKey)
+            {
+                var key = kvp.Key;
+                var pmod = kvp.Value;
+                if (!pmod.IsTaskOrExamGlobal.HasValue)
+                {
+                    pmod.IsTaskOrExamGlobal = false;
+                }
+                if (pmod.GetEffectiveIsTaskOrExamGlobal())
+                {
+                    continue;
+                }
+
+                if (!_modifications.TryGetValue(key, out var existingMod))
+                {
+                    pmod.LessonKey = key;
+                    pmod.IsGroupModification = false;
+                    pmod.GroupCode = null;
+                    if (pmod.HasActiveModifications())
+                    {
+                        _modifications[key] = pmod;
+                        changed = true;
+                    }
+                    continue;
+                }
+
+                if (!existingMod.IsGroupModification)
+                {
+                    if (existingMod.IsCanceled != pmod.IsCanceled || existingMod.CancelReason != pmod.CancelReason ||
+                        existingMod.ModifiedStart != pmod.ModifiedStart || existingMod.ModifiedEnd != pmod.ModifiedEnd ||
+                        existingMod.ModifiedPlace != pmod.ModifiedPlace)
+                    {
+                        existingMod.IsCanceled = pmod.IsCanceled;
+                        existingMod.CancelReason = pmod.CancelReason;
+                        existingMod.ModifiedStart = pmod.ModifiedStart;
+                        existingMod.ModifiedEnd = pmod.ModifiedEnd;
+                        existingMod.ModifiedPlace = pmod.ModifiedPlace;
+                        changed = true;
+                    }
+                }
+
+                if ((pmod.HasExam || pmod.HasTask) && (!existingMod.GetEffectiveIsTaskOrExamGlobal() || (!existingMod.HasExam && !existingMod.HasTask)))
+                {
+                    if (existingMod.HasExam != pmod.HasExam || existingMod.HasTask != pmod.HasTask ||
+                        existingMod.TaskDetails != pmod.TaskDetails || existingMod.IsTaskOrExamGlobal != false ||
+                        existingMod.TaskAuthorId != pmod.TaskAuthorId)
+                    {
+                        existingMod.HasExam = pmod.HasExam;
+                        existingMod.HasTask = pmod.HasTask;
+                        existingMod.TaskDetails = pmod.TaskDetails;
+                        existingMod.IsTaskOrExamGlobal = false;
+                        existingMod.TaskAuthorId = pmod.TaskAuthorId;
+                        changed = true;
+                    }
+                }
+            }
+
+            return changed;
+        }
+
+        private static Dictionary<string, LessonModification> IndexModificationsBySafeKey(IEnumerable<LessonModification> mods)
+        {
+            var result = new Dictionary<string, LessonModification>(StringComparer.OrdinalIgnoreCase);
+            foreach (var mod in mods)
+            {
+                if (mod == null || string.IsNullOrWhiteSpace(mod.LessonKey)) continue;
+                var safeKey = FirebaseSecurityHelper.SanitizeKey(mod.LessonKey);
+                mod.LessonKey = safeKey;
+                result[safeKey] = mod;
+            }
+            return result;
+        }
+
+        private void CommitCloudSyncChanges()
+        {
+            List<Lesson> reminderSnapshot;
+            lock (_collectionsLock)
+            {
+                ApplyModificationsLocked(_lessons);
+                if (_godModeLessons.Count > 0) ApplyModificationsLocked(_godModeLessons);
+                reminderSnapshot = _lessons.ToList();
+            }
+            SaveModificationsToDisk();
+            SaveCustomEventsToDisk();
+            SaveCacheToDisk();
+            _ = _notificationService?.ScheduleUpcomingClassRemindersAsync(reminderSnapshot);
+            OnScheduleLoaded?.Invoke();
         }
     }
 }

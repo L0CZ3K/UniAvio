@@ -118,11 +118,9 @@ public partial class Profile : ComponentBase, IDisposable
         Layout?.ShowToast(CurrentLang == "en-US" ? $"Switched to {uni.ShortName}!" : $"Przełączono na {uni.ShortName}!", MainLayout.ToastType.Success);
     }
 
-    private string GetCurrentFirebaseUid() => FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
-
     private async Task CheckGroupOwnershipAsync()
     {
-        string myId = GetCurrentFirebaseUid();
+        string myId = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
 
         if (!string.IsNullOrEmpty(myId))
         {
@@ -145,7 +143,7 @@ public partial class Profile : ComponentBase, IDisposable
         {
             AppState.SetGroupCode(code);
 
-            string myId = GetCurrentFirebaseUid();
+            string myId = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
 
             bool isMeOwner = !string.IsNullOrEmpty(group.OwnerId) &&
                              !string.IsNullOrEmpty(myId) &&
@@ -199,7 +197,7 @@ public partial class Profile : ComponentBase, IDisposable
                 await ProfileService.LoadProfileAsync();
             }
 
-            string ownerId = GetCurrentFirebaseUid();
+            string ownerId = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
             if (string.IsNullOrEmpty(ownerId))
             {
                 Layout?.ShowToast(CurrentLang == "en-US"
@@ -246,7 +244,7 @@ public partial class Profile : ComponentBase, IDisposable
         }
 
         string newOwner = targetStarostaAlbum.Trim();
-        string myId = GetCurrentFirebaseUid();
+        string myId = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         string groupCode = AppState.GroupCode;
 
         if (!string.IsNullOrEmpty(myId) && newOwner.Equals(myId.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -317,7 +315,7 @@ public partial class Profile : ComponentBase, IDisposable
 
     private async Task ConfirmLeave()
     {
-        string myId = GetCurrentFirebaseUid();
+        string myId = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         string currentGroup = AppState.GroupCode;
 
         // Natychmiastowa aktualizacja interfejsu (0ms opóźnienia)
@@ -506,13 +504,13 @@ public partial class Profile : ComponentBase, IDisposable
 
         if (confirmed)
         {
-            string myId = GetCurrentFirebaseUid();
+            string myId = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
 
             if (!string.IsNullOrEmpty(myId))
             {
                 await FirebaseService.DeleteUserAccountAsync(myId);
             }
-            else if (AppState.IsStarostaMode && !string.IsNullOrEmpty(AppState.GroupCode))
+            else if (AppState.IsStarosta && !string.IsNullOrEmpty(AppState.GroupCode))
             {
                 await FirebaseService.DeleteGroupAsync(AppState.GroupCode);
             }

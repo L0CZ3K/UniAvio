@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reactive.Linq;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 using Firebase.Database.Query;
 using Microsoft.Maui.Storage;
@@ -227,62 +225,6 @@ namespace Portal_Studenta.Services
                 Console.WriteLine($"[FirebaseService] Błąd pobierania ankiet: {FormatFirebaseError(ex)}");
                 return new List<GroupPoll>();
             }
-        }
-
-        public IObservable<GroupPoll> SubscribeToGroupPolls(string groupCode)
-        {
-            if (string.IsNullOrWhiteSpace(groupCode)) return Observable.Empty<GroupPoll>();
-            var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
-
-            return Observable.Create<GroupPoll>(observer =>
-            {
-                var knownPolls = new Dictionary<string, int>();
-                int isChecking = 0;
-
-                async Task CheckPolls(CancellationToken ct)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (Interlocked.CompareExchange(ref isChecking, 1, 0) != 0) return;
-                    try
-                    {
-                        var polls = await GetGroupPollsAsync(sGroup);
-                        foreach (var poll in polls)
-                        {
-                            int voteCount = poll.Votes?.Count ?? 0;
-                            int hash = voteCount * 31 + (poll.IsClosed ? 1 : 0);
-                            if (!knownPolls.TryGetValue(poll.Id, out var oldHash) || oldHash != hash)
-                            {
-                                knownPolls[poll.Id] = hash;
-                                observer.OnNext(poll);
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[FirebaseService] Błąd odpytywania ankiet grupy ({sGroup}): {FormatFirebaseError(ex)}");
-                    }
-                    finally
-                    {
-                        Interlocked.Exchange(ref isChecking, 0);
-                    }
-                }
-
-                Func<CancellationToken, Task> callback = CheckPolls;
-                lock (_reactivePollCallbacks)
-                {
-                    _reactivePollCallbacks.Add(callback);
-                }
-
-                _ = Task.Run(() => CheckPolls(CancellationToken.None));
-
-                return () =>
-                {
-                    lock (_reactivePollCallbacks)
-                    {
-                        _reactivePollCallbacks.Remove(callback);
-                    }
-                };
-            });
         }
     }
 }

@@ -186,5 +186,46 @@ namespace PortalStudenta.Tests
             }
             catch { }
         }
+
+        [Fact]
+        public void BuildNoteBadgesHtml_EncodesSpecialCharactersAndSkipsEmptyFields()
+        {
+            var note = new Note
+            {
+                Subject = "Analiza <I>",
+                LessonType = "",
+                GroupName = "G1 & G2",
+                Author = "Jan <Kowalski>"
+            };
+
+            var badgesHtml = PdfExportService.BuildNoteBadgesHtml(note);
+
+            Assert.Contains("Analiza &lt;I&gt;", badgesHtml);
+            Assert.Contains("G1 &amp; G2", badgesHtml);
+            Assert.Contains("Autor: Jan &lt;Kowalski&gt;", badgesHtml);
+            Assert.DoesNotContain("Wykład", badgesHtml);
+        }
+
+        [Fact]
+        public void BuildSubjectChapterFragments_GeneratesMatchingTocAndChapterHtml()
+        {
+            var note = new Note
+            {
+                Title = "Temat <1>",
+                LessonType = "Lab",
+                Author = "Anna & Piotr",
+                UpdatedAt = new DateTime(2026, 11, 20, 10, 0, 0)
+            };
+
+            var (tocRowHtml, chapterHtml) = PdfExportService.BuildSubjectChapterFragments(note, 2, 5, "<p>Treść</p>");
+
+            Assert.Contains("2.", tocRowHtml);
+            Assert.Contains("[Lab] Temat &lt;1&gt;", tocRowHtml);
+            Assert.Contains("Anna &amp; Piotr • 20.11.2026", tocRowHtml);
+
+            Assert.Contains("Rozdział 2 z 5 • 20.11.2026 • Autor: Anna &amp; Piotr", chapterHtml);
+            Assert.Contains("[Lab] Temat &lt;1&gt;", chapterHtml);
+            Assert.Contains("<p>Treść</p>", chapterHtml);
+        }
     }
 }

@@ -34,6 +34,14 @@ namespace Portal_Studenta.Services
             }
         }
 
+        private sealed record CloudNotesFetchResult(
+            bool Fetched,
+            HashSet<Guid> DeletedIds,
+            Dictionary<Guid, Note> NotesById)
+        {
+            public static CloudNotesFetchResult NotFetched { get; } = new(false, new HashSet<Guid>(), new Dictionary<Guid, Note>());
+        }
+
         /// <summary>
         /// Changes the sharing scope of a note, saves it locally with UTC timestamp,
         /// pushes the full note to the target Firebase RTDB path, and explicitly deletes
@@ -84,96 +92,14 @@ namespace Portal_Studenta.Services
                 if (IsDisposed) return true;
 
                 var cloudSnapshot = CaptureNoteSnapshot(note.Id) ?? CloneNote(note);
-                bool targetUploadSucceeded = true;
-
-                if (cloudSnapshot.SharingMode == NoteSharingMode.BetweenDevices)
-                {
-                    if (!string.IsNullOrWhiteSpace(albumNumber))
-                    {
-                        try
-                        {
-                            await firebaseService.SyncNoteToCloudAsync(albumNumber, cloudSnapshot);
-                            await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, cloudSnapshot);
-                            await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
-                        }
-                        catch (Exception ex)
-                        {
-                            targetUploadSucceeded = false;
-                            LogCloudError("[NoteService] ChangeNoteSharingModeAsync user cloud upload error", ex);
-                        }
-                    }
-                    else
-                    {
-                        targetUploadSucceeded = false;
-                        Console.WriteLine("[NoteService] ChangeNoteSharingModeAsync user cloud skipped: missing user UID/album.");
-                    }
-                }
-                else if (cloudSnapshot.SharingMode == NoteSharingMode.SharedWithAll)
-                {
-                    try
-                    {
-                        await firebaseService.ShareNoteToGroupLobbyAsync(effectiveGroupCode, cloudSnapshot);
-                        await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, cloudSnapshot);
-                        await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
-                    }
-                    catch (Exception ex)
-                    {
-                        targetUploadSucceeded = false;
-                        LogCloudError("[NoteService] ChangeNoteSharingModeAsync group cloud upload error", ex);
-                    }
-                }
+                bool targetUploadSucceeded = await UploadNoteForTargetScopeAsync(firebaseService, cloudSnapshot, albumNumber, effectiveGroupCode);
 
                 if (oldScope != cloudSnapshot.SharingMode && (cloudSnapshot.SharingMode == NoteSharingMode.LocalOnly || targetUploadSucceeded))
                 {
-                    if (oldScope == NoteSharingMode.BetweenDevices && !string.IsNullOrWhiteSpace(albumNumber))
-                    {
-                        try
-                        {
-                            await firebaseService.UnsyncNoteFromCloudAsync(albumNumber, cloudSnapshot.Id);
-                        }
-                        catch (Exception ex)
-                        {
-                            LogCloudError("[NoteService] ChangeNoteSharingModeAsync user cloud delete error", ex);
-                        }
-                    }
-                    else if (oldScope == NoteSharingMode.SharedWithAll)
-                    {
-                        if (!string.IsNullOrEmpty(normalizedGroupCode))
-                        {
-                            try
-                            {
-                                await firebaseService.UnshareNoteFromGroupLobbyAsync(normalizedGroupCode, cloudSnapshot.Id);
-                            }
-                            catch (Exception ex)
-                            {
-                                LogCloudError("[NoteService] ChangeNoteSharingModeAsync group cloud delete error", ex);
-                            }
-                        }
-
-                        if (cloudSnapshot.SharingMode == NoteSharingMode.LocalOnly && !string.IsNullOrWhiteSpace(albumNumber))
-                        {
-                            try
-                            {
-                                await firebaseService.UnsyncNoteFromCloudAsync(albumNumber, cloudSnapshot.Id);
-                            }
-                            catch (Exception ex)
-                            {
-                                LogCloudError("[NoteService] ChangeNoteSharingModeAsync legacy user cloud cleanup error", ex);
-                            }
-                        }
-                    }
+                    await CleanupPreviousCloudScopeAsync(firebaseService, oldScope, cloudSnapshot, albumNumber, normalizedGroupCode);
                 }
 
-                if (!string.IsNullOrWhiteSpace(albumNumber))
-                {
-                    var uTicks = await firebaseService.GetUserNotesLastModifiedTicksAsync(albumNumber);
-                    if (uTicks > 0) _lastSyncedUserCloudTicks = uTicks;
-                }
-                if (!string.IsNullOrEmpty(effectiveGroupCode))
-                {
-                    var gTicks = await firebaseService.GetGroupNotesLastModifiedTicksAsync(effectiveGroupCode);
-                    if (gTicks > 0) _lastSyncedGroupCloudTicks = gTicks;
-                }
+                await RefreshCloudTicksAfterScopeChangeAsync(firebaseService, albumNumber, effectiveGroupCode);
             }
             catch (ObjectDisposedException)
             {
@@ -188,6 +114,117 @@ namespace Portal_Studenta.Services
             }
 
             return true;
+        }
+
+        private async Task<bool> UploadNoteForTargetScopeAsync(
+            IFirebaseNoteSync firebaseService,
+            Note cloudSnapshot,
+            string? albumNumber,
+            string effectiveGroupCode)
+        {
+            if (cloudSnapshot.SharingMode == NoteSharingMode.BetweenDevices)
+            {
+                if (string.IsNullOrWhiteSpace(albumNumber))
+                {
+                    Console.WriteLine("[NoteService] ChangeNoteSharingModeAsync user cloud skipped: missing user UID/album.");
+                    return false;
+                }
+
+                try
+                {
+                    await firebaseService.SyncNoteToCloudAsync(albumNumber, cloudSnapshot);
+                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, cloudSnapshot);
+                    await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LogCloudError("[NoteService] ChangeNoteSharingModeAsync user cloud upload error", ex);
+                    return false;
+                }
+            }
+
+            if (cloudSnapshot.SharingMode == NoteSharingMode.SharedWithAll)
+            {
+                try
+                {
+                    await firebaseService.ShareNoteToGroupLobbyAsync(effectiveGroupCode, cloudSnapshot);
+                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, cloudSnapshot);
+                    await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LogCloudError("[NoteService] ChangeNoteSharingModeAsync group cloud upload error", ex);
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private async Task CleanupPreviousCloudScopeAsync(
+            IFirebaseNoteSync firebaseService,
+            NoteSharingMode oldScope,
+            Note cloudSnapshot,
+            string? albumNumber,
+            string normalizedGroupCode)
+        {
+            if (oldScope == NoteSharingMode.BetweenDevices && !string.IsNullOrWhiteSpace(albumNumber))
+            {
+                try
+                {
+                    await firebaseService.UnsyncNoteFromCloudAsync(albumNumber, cloudSnapshot.Id);
+                }
+                catch (Exception ex)
+                {
+                    LogCloudError("[NoteService] ChangeNoteSharingModeAsync user cloud delete error", ex);
+                }
+                return;
+            }
+
+            if (oldScope != NoteSharingMode.SharedWithAll) return;
+
+            if (!string.IsNullOrEmpty(normalizedGroupCode))
+            {
+                try
+                {
+                    await firebaseService.UnshareNoteFromGroupLobbyAsync(normalizedGroupCode, cloudSnapshot.Id);
+                }
+                catch (Exception ex)
+                {
+                    LogCloudError("[NoteService] ChangeNoteSharingModeAsync group cloud delete error", ex);
+                }
+            }
+
+            if (cloudSnapshot.SharingMode == NoteSharingMode.LocalOnly && !string.IsNullOrWhiteSpace(albumNumber))
+            {
+                try
+                {
+                    await firebaseService.UnsyncNoteFromCloudAsync(albumNumber, cloudSnapshot.Id);
+                }
+                catch (Exception ex)
+                {
+                    LogCloudError("[NoteService] ChangeNoteSharingModeAsync legacy user cloud cleanup error", ex);
+                }
+            }
+        }
+
+        private async Task RefreshCloudTicksAfterScopeChangeAsync(
+            IFirebaseNoteSync firebaseService,
+            string? albumNumber,
+            string effectiveGroupCode)
+        {
+            if (!string.IsNullOrWhiteSpace(albumNumber))
+            {
+                var uTicks = await firebaseService.GetUserNotesLastModifiedTicksAsync(albumNumber);
+                if (uTicks > 0) _lastSyncedUserCloudTicks = uTicks;
+            }
+            if (!string.IsNullOrEmpty(effectiveGroupCode))
+            {
+                var gTicks = await firebaseService.GetGroupNotesLastModifiedTicksAsync(effectiveGroupCode);
+                if (gTicks > 0) _lastSyncedGroupCloudTicks = gTicks;
+            }
         }
 
         /// <summary>
@@ -282,350 +319,25 @@ namespace Portal_Studenta.Services
                 cancellationToken.ThrowIfCancellationRequested();
                 await EnsureInitializedAsync();
                 cancellationToken.ThrowIfCancellationRequested();
+
                 long syncStartVersion = Interlocked.Read(ref _localChangeVersion);
                 bool anyChangesApplied = false;
                 bool hadPendingLocal = _hasPendingLocalSyncChanges || !_pendingCloudUploads.IsEmpty;
 
                 // 1. Pobierz stan obu ścieżek chmurowych (niezależne bloki try/catch, aby błąd sieci nigdy nie wymazał cache'u)
-                bool userCloudFetched = false;
-                HashSet<Guid> cloudDeletedIds = new();
-                Dictionary<Guid, Note> cloudUserMap = new();
-
-                if (!string.IsNullOrWhiteSpace(albumNumber))
-                {
-                    var remoteUserTicks = await firebaseService.GetUserNotesLastModifiedTicksAsync(albumNumber);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    bool shouldSyncUser = forceFullSync ||
-                                          hadPendingLocal ||
-                                          _lastSyncedUserCloudTicks == 0 ||
-                                          remoteUserTicks == 0 ||
-                                          remoteUserTicks != _lastSyncedUserCloudTicks;
-
-                    if (shouldSyncUser)
-                    {
-                        try
-                        {
-                            cloudDeletedIds = await firebaseService.GetDeletedNoteIdsFromCloudAsync(albumNumber);
-                            cancellationToken.ThrowIfCancellationRequested();
-                            var cloudUserNotes = await firebaseService.GetUserNotesFromCloudAsync(albumNumber);
-                            cancellationToken.ThrowIfCancellationRequested();
-                            cloudUserMap = DeduplicateNotesById(cloudUserNotes);
-                            userCloudFetched = true;
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            throw;
-                        }
-                        catch (Exception ex)
-                        {
-                            LogCloudError("[NoteService] SyncWithCloudAsync user cloud fetch error", ex);
-                        }
-                    }
-                }
-
-                bool groupCloudFetched = false;
-                HashSet<Guid> groupDeletedIds = new();
-                Dictionary<Guid, Note> cloudGroupMap = new();
-
-                if (!string.IsNullOrWhiteSpace(groupCode))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var remoteGroupTicks = await firebaseService.GetGroupNotesLastModifiedTicksAsync(groupCode);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    bool shouldSyncGroup = forceFullSync ||
-                                           hadPendingLocal ||
-                                           _lastSyncedGroupCloudTicks == 0 ||
-                                           remoteGroupTicks == 0 ||
-                                           remoteGroupTicks != _lastSyncedGroupCloudTicks;
-
-                    if (shouldSyncGroup)
-                    {
-                        try
-                        {
-                            groupDeletedIds = await firebaseService.GetGroupDeletedNoteIdsFromCloudAsync(groupCode);
-                            cancellationToken.ThrowIfCancellationRequested();
-                            var groupNotes = await firebaseService.GetGroupSharedNotesAsync(groupCode);
-                            cancellationToken.ThrowIfCancellationRequested();
-                            cloudGroupMap = DeduplicateNotesById(groupNotes);
-                            groupCloudFetched = true;
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            throw;
-                        }
-                        catch (Exception ex)
-                        {
-                            LogCloudError("[NoteService] SyncWithCloudAsync group cloud fetch error", ex);
-                        }
-                    }
-                }
+                var userCloud = await FetchUserCloudStateAsync(firebaseService, albumNumber, forceFullSync, hadPendingLocal, cancellationToken);
+                var groupCloud = await FetchGroupCloudStateAsync(firebaseService, groupCode, forceFullSync, hadPendingLocal, cancellationToken);
 
                 // 2. Uzgadnianie chmury prywatnej użytkownika (BetweenDevices)
-                if (userCloudFetched)
+                if (userCloud.Fetched)
                 {
-                    var localNotesSnapshot = GetAllNotesIncludingTrash();
-
-                    // A. Usuń notatki trwale skasowane w chmurze użytkownika
-                    foreach (var localNote in localNotesSnapshot)
-                    {
-                        // Notatki LocalOnly są wyłącznie lokalne; notatki aktywne w lobby grupy należą do fazy grupowej
-                        if (localNote.SharingMode == NoteSharingMode.LocalOnly)
-                            continue;
-                        if (localNote.SharingMode == NoteSharingMode.SharedWithAll && groupCloudFetched && cloudGroupMap.ContainsKey(localNote.Id))
-                            continue;
-
-                        if (cloudDeletedIds.Contains(localNote.Id) || _locallyDeletedNoteIds.ContainsKey(localNote.Id))
-                        {
-                            await DeleteNoteAsync(localNote.Id);
-                            anyChangesApplied = true;
-                        }
-                    }
-
-                    // B. Scal notatki pobrane z chmury użytkownika
-                    foreach (var cloudNote in cloudUserMap.Values)
-                    {
-                        if (_locallyDeletedNoteIds.ContainsKey(cloudNote.Id) || cloudDeletedIds.Contains(cloudNote.Id))
-                        {
-                            await firebaseService.DeleteNoteFromCloudAsync(albumNumber!, cloudNote.Id);
-                            continue;
-                        }
-
-                        Note? localMatch;
-                        lock (_notes)
-                        {
-                            var match = _notes.FirstOrDefault(l => l.Id == cloudNote.Id);
-                            localMatch = match != null ? CloneNote(match) : null;
-                        }
-
-                        if (localMatch == null)
-                        {
-                            // Jeśli ta sama notatka ma nowszą wersję w lobby grupy, oddaj ją fazie grupowej
-                            if (groupCloudFetched &&
-                                cloudGroupMap.TryGetValue(cloudNote.Id, out var newerGroupCopy) &&
-                                newerGroupCopy.UpdatedAt.ToUniversalTime() >= cloudNote.UpdatedAt.ToUniversalTime())
-                            {
-                                continue;
-                            }
-
-                            if (await ApplyCloudNoteAsync(cloudNote))
-                            {
-                                anyChangesApplied = true;
-                            }
-                        }
-                        else
-                        {
-                            var cloudUtc = cloudNote.UpdatedAt.ToUniversalTime();
-                            var localUtc = localMatch.UpdatedAt.ToUniversalTime();
-                            if (cloudUtc > localUtc)
-                            {
-                                if (await ApplyCloudNoteAsync(cloudNote, localMatch))
-                                {
-                                    anyChangesApplied = true;
-                                }
-                            }
-                            else if (localUtc > cloudUtc && localMatch.SharingMode == NoteSharingMode.BetweenDevices)
-                            {
-                                await firebaseService.SyncNoteToCloudAsync(albumNumber!, localMatch);
-                                await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
-                                await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
-                            }
-                            else if (localUtc == cloudUtc)
-                            {
-                                await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
-                            }
-                        }
-                    }
-
-                    // C. Uzgodnij lokalne notatki BetweenDevices, których nie ma w chmurze użytkownika
-                    var remainingUserNotes = GetAllNotesIncludingTrash()
-                        .Where(n => n.SharingMode == NoteSharingMode.BetweenDevices)
-                        .ToList();
-
-                    foreach (var localNote in remainingUserNotes)
-                    {
-                        if (cloudUserMap.ContainsKey(localNote.Id) ||
-                            cloudDeletedIds.Contains(localNote.Id) ||
-                            _locallyDeletedNoteIds.ContainsKey(localNote.Id))
-                        {
-                            continue;
-                        }
-
-                        // Jeśli notatka została przeniesiona do grupy na innym urządzeniu, zaktualizuje ją faza grupowa
-                        if (groupCloudFetched && cloudGroupMap.ContainsKey(localNote.Id))
-                        {
-                            continue;
-                        }
-
-                        if (_pendingCloudUploads.ContainsKey(localNote.Id))
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            try
-                            {
-                                await firebaseService.SyncNoteToCloudAsync(albumNumber!, localNote);
-                                cancellationToken.ThrowIfCancellationRequested();
-                                await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localNote);
-                                await RemovePendingCloudUploadIfUnchangedAsync(localNote);
-                            }
-                            catch (OperationCanceledException)
-                            {
-                                throw;
-                            }
-                            catch (Exception ex)
-                            {
-                                LogCloudError("[NoteService] Pending user upload error", ex);
-                            }
-                        }
-                        else
-                        {
-                            // Notatka zniknęła z chmury (np. zmieniona na LocalOnly na innym urządzeniu) -> usuń z cache'u bez tombstona
-                            await PurgeNoteFromLocalCacheAsync(localNote.Id);
-                            anyChangesApplied = true;
-                        }
-                    }
-
-                    var refreshedUserTicks = await firebaseService.GetUserNotesLastModifiedTicksAsync(albumNumber!);
-                    if (refreshedUserTicks > 0) _lastSyncedUserCloudTicks = refreshedUserTicks;
+                    anyChangesApplied |= await ReconcileUserCloudNotesAsync(firebaseService, albumNumber!, groupCode, userCloud, groupCloud, cancellationToken);
                 }
 
                 // 3. Uzgadnianie notatek grupowych (SharedWithAll) na świeżej migawce
-                if (groupCloudFetched)
+                if (groupCloud.Fetched)
                 {
-                    var groupSnapshot = GetAllNotesIncludingTrash();
-
-                    // A. Usuń z cache'u notatki wycofane lub usunięte z lobby grupy (bez dodawania blokującego tombstona)
-                    foreach (var localNote in groupSnapshot.Where(n => n.SharingMode == NoteSharingMode.SharedWithAll))
-                    {
-                        if (groupDeletedIds.Contains(localNote.Id))
-                        {
-                            await PurgeNoteFromLocalCacheAsync(localNote.Id);
-                            anyChangesApplied = true;
-                        }
-                    }
-
-                    // B. Scal notatki z lobby grupy
-                    foreach (var gNote in cloudGroupMap.Values)
-                    {
-                        if (groupDeletedIds.Contains(gNote.Id) || _locallyDeletedNoteIds.ContainsKey(gNote.Id))
-                        {
-                            continue;
-                        }
-
-                        Note? localMatch;
-                        lock (_notes)
-                        {
-                            var match = _notes.FirstOrDefault(l => l.Id == gNote.Id);
-                            localMatch = match != null ? CloneNote(match) : null;
-                        }
-
-                        if (localMatch == null)
-                        {
-                            var incomingGroupNote = CloneNote(gNote);
-                            incomingGroupNote.SharingMode = NoteSharingMode.SharedWithAll;
-                            if (string.IsNullOrWhiteSpace(incomingGroupNote.SharedGroupCode)) incomingGroupNote.SharedGroupCode = groupCode!;
-                            if (await ApplyCloudNoteAsync(incomingGroupNote))
-                            {
-                                anyChangesApplied = true;
-                            }
-                        }
-                        else
-                        {
-                            var groupUtc = gNote.UpdatedAt.ToUniversalTime();
-                            var localUtc = localMatch.UpdatedAt.ToUniversalTime();
-
-                            bool allowTransitionFromBetweenDevices =
-                                localMatch.SharingMode == NoteSharingMode.BetweenDevices &&
-                                userCloudFetched &&
-                                !cloudUserMap.ContainsKey(gNote.Id) &&
-                                !_pendingCloudUploads.ContainsKey(gNote.Id) &&
-                                groupUtc > localUtc;
-
-                            // Nigdy nie nadpisuj aktywnej notatki prywatnej (LocalOnly lub BetweenDevices) treścią z lobby grupy
-                            if (localMatch.SharingMode != NoteSharingMode.SharedWithAll && !allowTransitionFromBetweenDevices)
-                            {
-                                continue;
-                            }
-
-                            if (groupUtc > localUtc)
-                            {
-                                var incomingGroupNote = CloneNote(gNote);
-                                incomingGroupNote.SharingMode = NoteSharingMode.SharedWithAll;
-                                if (string.IsNullOrWhiteSpace(incomingGroupNote.SharedGroupCode)) incomingGroupNote.SharedGroupCode = groupCode!;
-                                if (await ApplyCloudNoteAsync(incomingGroupNote, localMatch))
-                                {
-                                    anyChangesApplied = true;
-                                }
-                            }
-                            else if (localUtc > groupUtc &&
-                                     localMatch.SharingMode == NoteSharingMode.SharedWithAll &&
-                                     _pendingCloudUploads.ContainsKey(localMatch.Id))
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                try
-                                {
-                                    await firebaseService.ShareNoteToGroupLobbyAsync(groupCode!, localMatch);
-                                    cancellationToken.ThrowIfCancellationRequested();
-                                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
-                                    await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
-                                }
-                                catch (OperationCanceledException)
-                                {
-                                    throw;
-                                }
-                                catch (Exception ex)
-                                {
-                                    LogCloudError("[NoteService] Pending group update error", ex);
-                                }
-                            }
-                            else if (localUtc == groupUtc && localMatch.SharingMode == NoteSharingMode.SharedWithAll)
-                            {
-                                await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
-                            }
-                        }
-                    }
-
-                    // C. Uzgodnij lokalne notatki SharedWithAll, których nie ma w lobby grupy
-                    var remainingGroupNotes = GetAllNotesIncludingTrash()
-                        .Where(n => n.SharingMode == NoteSharingMode.SharedWithAll)
-                        .ToList();
-
-                    foreach (var localNote in remainingGroupNotes)
-                    {
-                        if (cloudGroupMap.ContainsKey(localNote.Id) ||
-                            groupDeletedIds.Contains(localNote.Id) ||
-                            _locallyDeletedNoteIds.ContainsKey(localNote.Id))
-                        {
-                            continue;
-                        }
-
-                        if (_pendingCloudUploads.ContainsKey(localNote.Id))
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            try
-                            {
-                                await firebaseService.ShareNoteToGroupLobbyAsync(groupCode!, localNote);
-                                cancellationToken.ThrowIfCancellationRequested();
-                                await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localNote);
-                                await RemovePendingCloudUploadIfUnchangedAsync(localNote);
-                            }
-                            catch (OperationCanceledException)
-                            {
-                                throw;
-                            }
-                            catch (Exception ex)
-                            {
-                                LogCloudError("[NoteService] Pending group upload error", ex);
-                            }
-                        }
-                        else
-                        {
-                            // Notatka zniknęła z lobby grupy na innym urządzeniu -> usuń z lokalnego cache'u
-                            await PurgeNoteFromLocalCacheAsync(localNote.Id);
-                            anyChangesApplied = true;
-                        }
-                    }
-
-                    var refreshedGroupTicks = await firebaseService.GetGroupNotesLastModifiedTicksAsync(groupCode!);
-                    if (refreshedGroupTicks > 0) _lastSyncedGroupCloudTicks = refreshedGroupTicks;
+                    anyChangesApplied |= await ReconcileGroupCloudNotesAsync(firebaseService, albumNumber, groupCode!, userCloud, groupCloud, cancellationToken);
                 }
 
                 if (Interlocked.Read(ref _localChangeVersion) == syncStartVersion)
@@ -652,6 +364,427 @@ namespace Portal_Studenta.Services
             {
                 ReleaseLockSafely(_syncLock);
             }
+        }
+
+        private async Task<CloudNotesFetchResult> FetchUserCloudStateAsync(
+            IFirebaseNoteSync firebaseService,
+            string? albumNumber,
+            bool forceFullSync,
+            bool hadPendingLocal,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(albumNumber))
+            {
+                return CloudNotesFetchResult.NotFetched;
+            }
+
+            var remoteUserTicks = await firebaseService.GetUserNotesLastModifiedTicksAsync(albumNumber);
+            cancellationToken.ThrowIfCancellationRequested();
+            bool shouldSyncUser = forceFullSync ||
+                                  hadPendingLocal ||
+                                  _lastSyncedUserCloudTicks == 0 ||
+                                  remoteUserTicks == 0 ||
+                                  remoteUserTicks != _lastSyncedUserCloudTicks;
+            if (!shouldSyncUser)
+            {
+                return CloudNotesFetchResult.NotFetched;
+            }
+
+            try
+            {
+                var deletedIds = await firebaseService.GetDeletedNoteIdsFromCloudAsync(albumNumber);
+                cancellationToken.ThrowIfCancellationRequested();
+                var cloudUserNotes = await firebaseService.GetUserNotesFromCloudAsync(albumNumber);
+                cancellationToken.ThrowIfCancellationRequested();
+                return new CloudNotesFetchResult(true, deletedIds, DeduplicateNotesById(cloudUserNotes));
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                LogCloudError("[NoteService] SyncWithCloudAsync user cloud fetch error", ex);
+                return CloudNotesFetchResult.NotFetched;
+            }
+        }
+
+        private async Task<CloudNotesFetchResult> FetchGroupCloudStateAsync(
+            IFirebaseNoteSync firebaseService,
+            string? groupCode,
+            bool forceFullSync,
+            bool hadPendingLocal,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(groupCode))
+            {
+                return CloudNotesFetchResult.NotFetched;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var remoteGroupTicks = await firebaseService.GetGroupNotesLastModifiedTicksAsync(groupCode);
+            cancellationToken.ThrowIfCancellationRequested();
+            bool shouldSyncGroup = forceFullSync ||
+                                   hadPendingLocal ||
+                                   _lastSyncedGroupCloudTicks == 0 ||
+                                   remoteGroupTicks == 0 ||
+                                   remoteGroupTicks != _lastSyncedGroupCloudTicks;
+            if (!shouldSyncGroup)
+            {
+                return CloudNotesFetchResult.NotFetched;
+            }
+
+            try
+            {
+                var deletedIds = await firebaseService.GetGroupDeletedNoteIdsFromCloudAsync(groupCode);
+                cancellationToken.ThrowIfCancellationRequested();
+                var groupNotes = await firebaseService.GetGroupSharedNotesAsync(groupCode);
+                cancellationToken.ThrowIfCancellationRequested();
+                return new CloudNotesFetchResult(true, deletedIds, DeduplicateNotesById(groupNotes));
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                LogCloudError("[NoteService] SyncWithCloudAsync group cloud fetch error", ex);
+                return CloudNotesFetchResult.NotFetched;
+            }
+        }
+
+        private async Task<bool> ReconcileUserCloudNotesAsync(
+            IFirebaseNoteSync firebaseService,
+            string albumNumber,
+            string? groupCode,
+            CloudNotesFetchResult userCloud,
+            CloudNotesFetchResult groupCloud,
+            CancellationToken cancellationToken)
+        {
+            bool changed = false;
+
+            // A. Usuń notatki trwale skasowane w chmurze użytkownika
+            changed |= await DeleteCloudTombstonedUserNotesAsync(userCloud, groupCloud);
+
+            // B. Scal notatki pobrane z chmury użytkownika
+            changed |= await MergeIncomingUserCloudNotesAsync(firebaseService, albumNumber, groupCode, userCloud, groupCloud);
+
+            // C. Uzgodnij lokalne notatki BetweenDevices, których nie ma w chmurze użytkownika
+            changed |= await ReconcileMissingUserCloudNotesAsync(firebaseService, albumNumber, groupCode, userCloud, groupCloud, cancellationToken);
+
+            var refreshedUserTicks = await firebaseService.GetUserNotesLastModifiedTicksAsync(albumNumber);
+            if (refreshedUserTicks > 0) _lastSyncedUserCloudTicks = refreshedUserTicks;
+            return changed;
+        }
+
+        private async Task<bool> DeleteCloudTombstonedUserNotesAsync(CloudNotesFetchResult userCloud, CloudNotesFetchResult groupCloud)
+        {
+            bool changed = false;
+            foreach (var localNote in GetAllNotesIncludingTrash())
+            {
+                // Notatki LocalOnly są wyłącznie lokalne; notatki aktywne w lobby grupy należą do fazy grupowej
+                if (localNote.SharingMode == NoteSharingMode.LocalOnly)
+                    continue;
+                if (localNote.SharingMode == NoteSharingMode.SharedWithAll && groupCloud.Fetched && groupCloud.NotesById.ContainsKey(localNote.Id))
+                    continue;
+
+                if (userCloud.DeletedIds.Contains(localNote.Id) || _locallyDeletedNoteIds.ContainsKey(localNote.Id))
+                {
+                    await DeleteNoteAsync(localNote.Id);
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
+        private async Task<bool> MergeIncomingUserCloudNotesAsync(
+            IFirebaseNoteSync firebaseService,
+            string albumNumber,
+            string? groupCode,
+            CloudNotesFetchResult userCloud,
+            CloudNotesFetchResult groupCloud)
+        {
+            bool changed = false;
+            foreach (var cloudNote in userCloud.NotesById.Values)
+            {
+                if (_locallyDeletedNoteIds.ContainsKey(cloudNote.Id) || userCloud.DeletedIds.Contains(cloudNote.Id))
+                {
+                    await firebaseService.DeleteNoteFromCloudAsync(albumNumber, cloudNote.Id);
+                    continue;
+                }
+
+                var localMatch = CaptureNoteSnapshot(cloudNote.Id);
+                if (localMatch == null)
+                {
+                    // Jeśli ta sama notatka ma nowszą wersję w lobby grupy, oddaj ją fazie grupowej
+                    if (groupCloud.Fetched &&
+                        groupCloud.NotesById.TryGetValue(cloudNote.Id, out var newerGroupCopy) &&
+                        newerGroupCopy.UpdatedAt.ToUniversalTime() >= cloudNote.UpdatedAt.ToUniversalTime())
+                    {
+                        continue;
+                    }
+
+                    if (await ApplyCloudNoteAsync(cloudNote))
+                    {
+                        changed = true;
+                    }
+                    continue;
+                }
+
+                var cloudUtc = cloudNote.UpdatedAt.ToUniversalTime();
+                var localUtc = localMatch.UpdatedAt.ToUniversalTime();
+                if (cloudUtc > localUtc)
+                {
+                    if (await ApplyCloudNoteAsync(cloudNote, localMatch))
+                    {
+                        changed = true;
+                    }
+                }
+                else if (localUtc > cloudUtc && localMatch.SharingMode == NoteSharingMode.BetweenDevices)
+                {
+                    await firebaseService.SyncNoteToCloudAsync(albumNumber, localMatch);
+                    await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
+                    await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
+                }
+                else if (localUtc == cloudUtc)
+                {
+                    await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
+                }
+            }
+            return changed;
+        }
+
+        private async Task<bool> ReconcileMissingUserCloudNotesAsync(
+            IFirebaseNoteSync firebaseService,
+            string albumNumber,
+            string? groupCode,
+            CloudNotesFetchResult userCloud,
+            CloudNotesFetchResult groupCloud,
+            CancellationToken cancellationToken)
+        {
+            bool changed = false;
+            var remainingUserNotes = GetAllNotesIncludingTrash()
+                .Where(n => n.SharingMode == NoteSharingMode.BetweenDevices)
+                .ToList();
+
+            foreach (var localNote in remainingUserNotes)
+            {
+                if (userCloud.NotesById.ContainsKey(localNote.Id) ||
+                    userCloud.DeletedIds.Contains(localNote.Id) ||
+                    _locallyDeletedNoteIds.ContainsKey(localNote.Id))
+                {
+                    continue;
+                }
+
+                // Jeśli notatka została przeniesiona do grupy na innym urządzeniu, zaktualizuje ją faza grupowa
+                if (groupCloud.Fetched && groupCloud.NotesById.ContainsKey(localNote.Id))
+                {
+                    continue;
+                }
+
+                if (_pendingCloudUploads.ContainsKey(localNote.Id))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await firebaseService.SyncNoteToCloudAsync(albumNumber, localNote);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localNote);
+                        await RemovePendingCloudUploadIfUnchangedAsync(localNote);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        LogCloudError("[NoteService] Pending user upload error", ex);
+                    }
+                }
+                else
+                {
+                    // Notatka zniknęła z chmury (np. zmieniona na LocalOnly na innym urządzeniu) -> usuń z cache'u bez tombstona
+                    await PurgeNoteFromLocalCacheAsync(localNote.Id);
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        private async Task<bool> ReconcileGroupCloudNotesAsync(
+            IFirebaseNoteSync firebaseService,
+            string? albumNumber,
+            string groupCode,
+            CloudNotesFetchResult userCloud,
+            CloudNotesFetchResult groupCloud,
+            CancellationToken cancellationToken)
+        {
+            bool changed = false;
+
+            // A. Usuń z cache'u notatki wycofane lub usunięte z lobby grupy (bez dodawania blokującego tombstona)
+            changed |= await PurgeCloudDeletedGroupNotesAsync(groupCloud);
+
+            // B. Scal notatki z lobby grupy
+            changed |= await MergeIncomingGroupCloudNotesAsync(firebaseService, albumNumber, groupCode, userCloud, groupCloud, cancellationToken);
+
+            // C. Uzgodnij lokalne notatki SharedWithAll, których nie ma w lobby grupy
+            changed |= await ReconcileMissingGroupCloudNotesAsync(firebaseService, albumNumber, groupCode, groupCloud, cancellationToken);
+
+            var refreshedGroupTicks = await firebaseService.GetGroupNotesLastModifiedTicksAsync(groupCode);
+            if (refreshedGroupTicks > 0) _lastSyncedGroupCloudTicks = refreshedGroupTicks;
+            return changed;
+        }
+
+        private async Task<bool> PurgeCloudDeletedGroupNotesAsync(CloudNotesFetchResult groupCloud)
+        {
+            bool changed = false;
+            foreach (var localNote in GetAllNotesIncludingTrash().Where(n => n.SharingMode == NoteSharingMode.SharedWithAll))
+            {
+                if (groupCloud.DeletedIds.Contains(localNote.Id))
+                {
+                    await PurgeNoteFromLocalCacheAsync(localNote.Id);
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
+        private async Task<bool> MergeIncomingGroupCloudNotesAsync(
+            IFirebaseNoteSync firebaseService,
+            string? albumNumber,
+            string groupCode,
+            CloudNotesFetchResult userCloud,
+            CloudNotesFetchResult groupCloud,
+            CancellationToken cancellationToken)
+        {
+            bool changed = false;
+
+            foreach (var gNote in groupCloud.NotesById.Values)
+            {
+                if (groupCloud.DeletedIds.Contains(gNote.Id) || _locallyDeletedNoteIds.ContainsKey(gNote.Id))
+                {
+                    continue;
+                }
+
+                var localMatch = CaptureNoteSnapshot(gNote.Id);
+                if (localMatch == null)
+                {
+                    var incomingGroupNote = CloneNote(gNote);
+                    incomingGroupNote.SharingMode = NoteSharingMode.SharedWithAll;
+                    if (string.IsNullOrWhiteSpace(incomingGroupNote.SharedGroupCode)) incomingGroupNote.SharedGroupCode = groupCode;
+                    if (await ApplyCloudNoteAsync(incomingGroupNote))
+                    {
+                        changed = true;
+                    }
+                    continue;
+                }
+
+                var groupUtc = gNote.UpdatedAt.ToUniversalTime();
+                var localUtc = localMatch.UpdatedAt.ToUniversalTime();
+
+                bool allowTransitionFromBetweenDevices =
+                    localMatch.SharingMode == NoteSharingMode.BetweenDevices &&
+                    userCloud.Fetched &&
+                    !userCloud.NotesById.ContainsKey(gNote.Id) &&
+                    !_pendingCloudUploads.ContainsKey(gNote.Id) &&
+                    groupUtc > localUtc;
+
+                // Nigdy nie nadpisuj aktywnej notatki prywatnej (LocalOnly lub BetweenDevices) treścią z lobby grupy
+                if (localMatch.SharingMode != NoteSharingMode.SharedWithAll && !allowTransitionFromBetweenDevices)
+                {
+                    continue;
+                }
+
+                if (groupUtc > localUtc)
+                {
+                    var incomingGroupNote = CloneNote(gNote);
+                    incomingGroupNote.SharingMode = NoteSharingMode.SharedWithAll;
+                    if (string.IsNullOrWhiteSpace(incomingGroupNote.SharedGroupCode)) incomingGroupNote.SharedGroupCode = groupCode;
+                    if (await ApplyCloudNoteAsync(incomingGroupNote, localMatch))
+                    {
+                        changed = true;
+                    }
+                }
+                else if (localUtc > groupUtc &&
+                         localMatch.SharingMode == NoteSharingMode.SharedWithAll &&
+                         _pendingCloudUploads.ContainsKey(localMatch.Id))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await firebaseService.ShareNoteToGroupLobbyAsync(groupCode, localMatch);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
+                        await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        LogCloudError("[NoteService] Pending group update error", ex);
+                    }
+                }
+                else if (localUtc == groupUtc && localMatch.SharingMode == NoteSharingMode.SharedWithAll)
+                {
+                    await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
+                }
+            }
+
+            return changed;
+        }
+
+        private async Task<bool> ReconcileMissingGroupCloudNotesAsync(
+            IFirebaseNoteSync firebaseService,
+            string? albumNumber,
+            string groupCode,
+            CloudNotesFetchResult groupCloud,
+            CancellationToken cancellationToken)
+        {
+            bool changed = false;
+            var remainingGroupNotes = GetAllNotesIncludingTrash()
+                .Where(n => n.SharingMode == NoteSharingMode.SharedWithAll)
+                .ToList();
+
+            foreach (var localNote in remainingGroupNotes)
+            {
+                if (groupCloud.NotesById.ContainsKey(localNote.Id) ||
+                    groupCloud.DeletedIds.Contains(localNote.Id) ||
+                    _locallyDeletedNoteIds.ContainsKey(localNote.Id))
+                {
+                    continue;
+                }
+
+                if (_pendingCloudUploads.ContainsKey(localNote.Id))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        await firebaseService.ShareNoteToGroupLobbyAsync(groupCode, localNote);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localNote);
+                        await RemovePendingCloudUploadIfUnchangedAsync(localNote);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        LogCloudError("[NoteService] Pending group upload error", ex);
+                    }
+                }
+                else
+                {
+                    // Notatka zniknęła z lobby grupy na innym urządzeniu -> usuń z lokalnego cache'u
+                    await PurgeNoteFromLocalCacheAsync(localNote.Id);
+                    changed = true;
+                }
+            }
+
+            return changed;
         }
 
         private static Dictionary<Guid, Note> DeduplicateNotesById(IEnumerable<Note>? notes)

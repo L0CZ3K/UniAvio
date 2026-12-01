@@ -378,7 +378,7 @@
             }
 
             DateTime? curSession = GetSessionStartedAt();
-            bool isDeleted = await FirebaseService.IsUserAccountDeletedAsync(currentId, null, curSession);
+            bool isDeleted = await FirebaseService.IsUserAccountDeletedAsync(currentId, curSession);
             if (isDeleted)
             {
                 await InvokeAsync(async () =>
@@ -408,7 +408,7 @@
                         Console.WriteLine($"[MainLayout] Account deletion logout error: {FirebaseService.FormatFirebaseError(ex)}");
                     }
                 });
-            }, null, curSession);
+            }, curSession);
 
             await FirebaseService.SyncUserSessionAsync(currentId, AppState, ScheduleService);
             _isUserSessionInitialized = true;

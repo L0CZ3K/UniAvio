@@ -6,12 +6,27 @@ namespace Portal_Studenta.Services
     public class UsosApiService : IDisposable
     {
         private readonly HttpClient _httpClient;
+        private readonly UniversityService? _universityService;
         private int _disposed;
         private static readonly JsonSerializerOptions CaseInsensitiveOptions = new() { PropertyNameCaseInsensitive = true };
 
-        public UsosApiService()
+        public UsosApiService(UniversityService? universityService = null)
         {
+            _universityService = universityService;
             _httpClient = UsosAuthService.CreateUsosHttpClient();
+        }
+
+        private (string UniCode, string ApiBaseUrl) GetActiveUniversityEndpoint()
+        {
+            try
+            {
+                var selected = _universityService?.GetSelectedUniversity();
+                return UsosAuthService.ResolveUniversityEndpoint(selected?.Code, selected?.ApiBaseUrl);
+            }
+            catch
+            {
+                return (UsosAuthService.DefaultUniversityCode, UsosAuthService.DefaultUsosBaseUrl);
+            }
         }
 
         public void Dispose()
@@ -45,11 +60,13 @@ namespace Portal_Studenta.Services
                 relativeEndpoint = relativeEndpoint.Contains('?') ? $"{relativeEndpoint}&{query}" : $"{relativeEndpoint}?{query}";
             }
 
+            var (uniCode, apiBaseUrl) = GetActiveUniversityEndpoint();
+
             if (UsosSecrets.IsProxyConfigured)
             {
                 var proxyPayload = JsonSerializer.Serialize(new
                 {
-                    uni = "polsl",
+                    uni = uniCode,
                     endpoint = relativeEndpoint,
                     token,
                     tokenSecret
@@ -77,7 +94,7 @@ namespace Portal_Studenta.Services
                 throw new Exception($"USOS API Error: {proxyResponse.StatusCode} - {proxyError}");
             }
 
-            string url = $"{UsosAuthService.BaseUrl}/{relativeEndpoint}";
+            string url = $"{apiBaseUrl}/{relativeEndpoint}";
 
             // Generowanie nagłówka OAuth dla konkretnego żądania (fallback bez proxy)
             string header = UsosAuthService.GenerateOAuthHeader("GET", url, UsosAuthService.ConsumerKey, UsosAuthService.ConsumerSecret, token, tokenSecret, null, null, null);

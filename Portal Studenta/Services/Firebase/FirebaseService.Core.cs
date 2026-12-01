@@ -24,7 +24,6 @@ namespace Portal_Studenta.Services
         private readonly FirebaseAuthService? _authService;
         private readonly Dictionary<string, MembershipSubscription> _membershipSubscriptions = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DeletionSubscription> _deletionSubscriptions = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<Func<CancellationToken, Task>> _reactivePollCallbacks = new();
         private readonly SemaphoreSlim _subscriptionsPollLock = new(1, 1);
         private int _disposed;
 
@@ -245,11 +244,13 @@ namespace Portal_Studenta.Services
         public static string FormatFirebaseError(Exception ex) => FirebaseSecurityHelper.FormatSafeError(ex);
 
         /// <summary>
-        /// Rozwiązuje identyfikator użytkownika zgodny z <c>auth.uid</c> w regułach RTDB (priorytet: <see cref="AuthenticatedUid"/>, następnie numer albumu, nigdy <c>usosId</c>).
+        /// Centralny resolver identyfikatora użytkownika zgodnego z <c>auth.uid</c> w regułach RTDB
+        /// (priorytet: <paramref name="authenticatedUid"/>, następnie numer albumu, nigdy <c>usosId</c>).
         /// </summary>
+        /// <param name="authenticatedUid">Aktualny UID sesji Firebase Auth (jeśli dostępny).</param>
         /// <param name="fallbackAlbumNumber">Opcjonalny numer albumu przekazany przez warstwę wywołującą.</param>
         /// <returns>Oczyszczony identyfikator UID użytkownika lub pusty ciąg znaków.</returns>
-        public string ResolveCurrentUserUid(string? fallbackAlbumNumber = null)
+        public static string ResolveAuthorizedUserUid(string? authenticatedUid, string? fallbackAlbumNumber = null)
         {
             string? storedStudentNumber = null;
             string? storedUsosId = null;
@@ -265,11 +266,25 @@ namespace Portal_Studenta.Services
             }
 
             return FirebaseSecurityHelper.ResolveAuthorizedUserId(
-                AuthenticatedUid,
+                authenticatedUid,
                 fallbackAlbumNumber,
                 storedStudentNumber,
                 storedUsosId);
         }
+
+        /// <summary>
+        /// Rozwiązuje identyfikator użytkownika zgodny z <c>auth.uid</c> w regułach RTDB (priorytet: <see cref="AuthenticatedUid"/>, następnie numer albumu, nigdy <c>usosId</c>).
+        /// </summary>
+        /// <param name="fallbackAlbumNumber">Opcjonalny numer albumu przekazany przez warstwę wywołującą.</param>
+        /// <returns>Oczyszczony identyfikator UID użytkownika lub pusty ciąg znaków.</returns>
+        public string ResolveCurrentUserUid(string? fallbackAlbumNumber = null)
+            => ResolveAuthorizedUserUid(AuthenticatedUid, fallbackAlbumNumber);
+
+        /// <summary>
+        /// Przeciążenie rozwiązujące UID użytkownika na podstawie serwisu profilu.
+        /// </summary>
+        public string ResolveCurrentUserUid(ProfileService? profileService)
+            => ResolveCurrentUserUid(profileService?.StudentNumber);
 
         private async Task<string> ResolveCurrentUserUidAsync(string? fallbackAlbumNumber = null)
         {
@@ -407,7 +422,7 @@ namespace Portal_Studenta.Services
                     cancellationToken.ThrowIfCancellationRequested();
                     try
                     {
-                        bool isDeleted = await IsUserAccountDeletedAsync(entry.AlbumNumber, null, entry.SessionStartedAt);
+                        bool isDeleted = await IsUserAccountDeletedAsync(entry.AlbumNumber, entry.SessionStartedAt);
                         if (isDeleted)
                         {
                             lock (_deletionSubscriptions)
@@ -424,29 +439,6 @@ namespace Portal_Studenta.Services
                     catch (Exception ex)
                     {
                         Console.WriteLine($"[FirebaseService] Błąd sprawdzania usunięcia konta w tle: {FormatFirebaseError(ex)}");
-                    }
-                }
-
-                List<Func<CancellationToken, Task>> callbacksSnapshot;
-                lock (_reactivePollCallbacks)
-                {
-                    callbacksSnapshot = _reactivePollCallbacks.ToList();
-                }
-
-                foreach (var callback in callbacksSnapshot)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    try
-                    {
-                        await callback(cancellationToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[FirebaseService] Błąd reaktywnego odpytywania subskrypcji: {FormatFirebaseError(ex)}");
                     }
                 }
             }
@@ -472,11 +464,6 @@ namespace Portal_Studenta.Services
             lock (_deletionSubscriptions)
             {
                 _deletionSubscriptions.Clear();
-            }
-
-            lock (_reactivePollCallbacks)
-            {
-                _reactivePollCallbacks.Clear();
             }
         }
 

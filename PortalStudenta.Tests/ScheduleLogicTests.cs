@@ -1080,6 +1080,29 @@ namespace PortalStudenta.Tests
             Assert.True(ScheduleLogic.ComputeDeterministicEventId("STAR_-5", "STAR_") >= 1);
         }
 
+        [Theory]
+        [InlineData("2026-11-30T14:25:30", "2026-11-30")] // Poniedziałek
+        [InlineData("2026-12-01T08:00:00", "2026-11-30")] // Wtorek
+        [InlineData("2026-12-02T23:59:59", "2026-11-30")] // Środa
+        [InlineData("2026-12-03T12:00:00", "2026-11-30")] // Czwartek
+        [InlineData("2026-12-04T18:45:00", "2026-11-30")] // Piątek
+        [InlineData("2026-12-05T10:15:00", "2026-11-30")] // Sobota
+        [InlineData("2026-12-06T22:10:00", "2026-11-30")] // Niedziela (-6 dni)
+        [InlineData("2024-03-01T09:00:00", "2024-02-26")] // Rok przestępny (29 lutego)
+        [InlineData("2025-01-01T15:30:00", "2024-12-30")] // Przełom roku
+        public void GetMondayOfWeek_ReturnsMidnightMondayWithPreservedKind(string inputIso, string expectedMondayIso)
+        {
+            var input = DateTime.SpecifyKind(DateTime.Parse(inputIso, System.Globalization.CultureInfo.InvariantCulture), DateTimeKind.Local);
+            var expected = DateTime.SpecifyKind(DateTime.Parse(expectedMondayIso, System.Globalization.CultureInfo.InvariantCulture), DateTimeKind.Local);
+
+            var monday = ScheduleLogic.GetMondayOfWeek(input);
+
+            Assert.Equal(DayOfWeek.Monday, monday.DayOfWeek);
+            Assert.Equal(expected, monday);
+            Assert.Equal(TimeSpan.Zero, monday.TimeOfDay);
+            Assert.Equal(input.Kind, monday.Kind);
+        }
+
         [Fact]
         public void Stage2Hardening_SourceGuardrails_SafeEventsFetchLockingAndDiskSerialization()
         {

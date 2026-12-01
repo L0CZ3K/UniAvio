@@ -36,7 +36,7 @@ public partial class Notes
                     if (Interlocked.CompareExchange(ref _isCheckingPcHeartbeat, 1, 0) != 0) return;
                     try
                     {
-                        var alb = GetCurrentStudentAlbum();
+                        var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
                         await FirebaseService.UpdatePermanentRemoteCameraHeartbeatAsync(alb);
                     }
                     catch { }
@@ -60,7 +60,7 @@ public partial class Notes
         if (!IsDesktop) return;
         try
         {
-            var album = GetCurrentStudentAlbum();
+            var album = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
             var noteId = activeNote?.Id.ToString() ?? "";
             var noteTitle = activeNote?.Title ?? "Nowa notatka";
             var endpoint = wifiServer?.EndpointUrl;
@@ -141,7 +141,7 @@ public partial class Notes
                     });
 
                     // Zresetuj zdjęcie w Firebase, aby umożliwić przesyłanie kolejnych zdjęć
-                    var alb = GetCurrentStudentAlbum();
+                    var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
                     if (!string.IsNullOrWhiteSpace(alb))
                     {
                         _ = Task.Run(async () =>
@@ -165,7 +165,7 @@ public partial class Notes
     private async Task StartRemoteCameraSessionAsync()
     {
         if (activeNote == null) return;
-        var album = GetCurrentStudentAlbum();
+        var album = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
 
         await InitLocalCameraServerAsync();
         showRemoteCameraModal = true;
@@ -182,7 +182,7 @@ public partial class Notes
             if (Interlocked.CompareExchange(ref _isCheckingRemoteCamera, 1, 0) != 0) return;
             try
             {
-                await CheckRemoteCameraUploadAsync(album, FirebaseService.PermanentCameraSessionId);
+                await CheckRemoteCameraUploadAsync(album);
             }
             catch (Exception ex)
             {
@@ -198,7 +198,7 @@ public partial class Notes
         StateHasChanged();
     }
 
-    private async Task CheckRemoteCameraUploadAsync(string album, string sessionId)
+    private async Task CheckRemoteCameraUploadAsync(string album)
     {
         try
         {
@@ -297,7 +297,7 @@ public partial class Notes
     {
         try
         {
-            var album = GetCurrentStudentAlbum();
+            var album = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
             var session = await FirebaseService.GetPermanentRemoteCameraSessionAsync(album);
 
             if (session == null || session.Status == "offline")
@@ -569,7 +569,7 @@ public partial class Notes
                     StateHasChanged();
                 });
 
-                var album = GetCurrentStudentAlbum();
+                var album = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
                 var success = await FirebaseService.UploadRemoteCameraPhotoAsync(album, FirebaseService.PermanentCameraSessionId, base64, "image/jpeg");
 
                 if (success)

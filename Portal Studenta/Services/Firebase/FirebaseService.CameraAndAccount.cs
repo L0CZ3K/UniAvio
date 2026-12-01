@@ -106,33 +106,6 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task<RemoteCameraSession?> CreateRemoteCameraSessionAsync(string albumNumber, string noteId, string noteTitle)
-        {
-            try
-            {
-                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
-                if (string.IsNullOrEmpty(sAlbum)) return null;
-                var sessionId = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
-                var session = new RemoteCameraSession
-                {
-                    SessionId = sessionId,
-                    NoteId = noteId,
-                    NoteTitle = noteTitle,
-                    Status = "waiting",
-                    CreatedAt = DateTime.UtcNow,
-                    UpdatedAt = DateTime.UtcNow
-                };
-
-                await _firebase.Child("users").Child(sAlbum).Child("camera_sessions").Child(sessionId).PutAsync(session);
-                return session;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[FirebaseService] Błąd tworzenia sesji aparatu zdalnego: {FormatFirebaseError(ex)}");
-                return null;
-            }
-        }
-
         public async Task<bool> UploadRemoteCameraPhotoAsync(string albumNumber, string sessionId, string base64Photo, string contentType = "image/jpeg")
         {
             if (string.IsNullOrWhiteSpace(sessionId)) return false;
@@ -209,22 +182,6 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task DeleteRemoteCameraSessionAsync(string albumNumber, string sessionId)
-        {
-            if (string.IsNullOrWhiteSpace(sessionId)) return;
-            try
-            {
-                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
-                if (string.IsNullOrEmpty(sAlbum)) return;
-                var sSession = SanitizeKey(sessionId);
-                await _firebase.Child("users").Child(sAlbum).Child("camera_sessions").Child(sSession).DeleteAsync();
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania sesji aparatu: {FormatFirebaseError(ex)}");
-            }
-        }
-
         // ==============================================================================
         // USUWANIE KONTA I TOMBSTONY (DELETED_ACCOUNTS)
         // ==============================================================================
@@ -279,7 +236,7 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task<bool> IsUserAccountDeletedAsync(string? albumNumber, string? secondaryId = null, DateTime? sessionStartedAt = null)
+        public async Task<bool> IsUserAccountDeletedAsync(string? albumNumber, DateTime? sessionStartedAt = null)
         {
             var uid = await ResolveCurrentUserUidAsync(albumNumber);
             if (string.IsNullOrEmpty(uid)) return false;
@@ -309,7 +266,7 @@ namespace Portal_Studenta.Services
             return false;
         }
 
-        public async Task ClearUserAccountDeletedAsync(string? albumNumber, string? secondaryId = null)
+        public async Task ClearUserAccountDeletedAsync(string? albumNumber)
         {
             var uid = await ResolveCurrentUserUidAsync(albumNumber);
             if (string.IsNullOrEmpty(uid)) return;
@@ -324,7 +281,7 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public void SubscribeToUserAccountDeletion(string albumNumber, Action onDeleted, string? secondaryId = null, DateTime? sessionStartedAt = null)
+        public void SubscribeToUserAccountDeletion(string albumNumber, Action onDeleted, DateTime? sessionStartedAt = null)
         {
             var uid = ResolveCurrentUserUid(albumNumber);
             if (string.IsNullOrEmpty(uid)) return;
@@ -333,17 +290,6 @@ namespace Portal_Studenta.Services
             {
                 if (_deletionSubscriptions.ContainsKey(uid)) return;
                 _deletionSubscriptions[uid] = new DeletionSubscription(uid, uid, sessionStartedAt, onDeleted);
-            }
-        }
-
-        public void UnsubscribeUserAccountDeletion(string albumNumber, string? secondaryId = null)
-        {
-            var uid = ResolveCurrentUserUid(albumNumber);
-            if (string.IsNullOrEmpty(uid)) return;
-
-            lock (_deletionSubscriptions)
-            {
-                _deletionSubscriptions.Remove(uid);
             }
         }
     }

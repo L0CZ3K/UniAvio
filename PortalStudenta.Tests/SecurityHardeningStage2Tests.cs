@@ -296,6 +296,56 @@ namespace PortalStudenta.Tests
             Assert.Contains("SyncCloudEventsAsync(CancellationToken cancellationToken = default)", cloudSync);
         }
 
+        [Fact]
+        public void LocalNetworkCameraServer_TryParseHttpRequestHead_ParsesMethodPathAndHeaders()
+        {
+            Assert.False(LocalNetworkCameraServer.TryParseHttpRequestHead("", out _));
+
+            const string postHeaders =
+                "POST /api/upload_whiteboard?v=1 HTTP/1.1\r\n" +
+                "Host: 192.168.1.10:5273\r\n" +
+                "Content-Length: 1024\r\n" +
+                "X-Auth-Token: secret-token-123\r\n" +
+                "Content-Type: application/json; charset=utf-8";
+
+            Assert.True(LocalNetworkCameraServer.TryParseHttpRequestHead(postHeaders, out var parsedPost));
+            Assert.Equal("POST", parsedPost.Method);
+            Assert.Equal("/api/upload_whiteboard", parsedPost.Path);
+            Assert.Equal(1024, parsedPost.ContentLength);
+            Assert.Equal("secret-token-123", parsedPost.AuthToken);
+            Assert.Equal("application/json", parsedPost.ContentType);
+
+            const string getHeaders = "get /api/ping?check=1 HTTP/1.1\r\nHost: localhost";
+            Assert.True(LocalNetworkCameraServer.TryParseHttpRequestHead(getHeaders, out var parsedGet));
+            Assert.Equal("GET", parsedGet.Method);
+            Assert.Equal("/api/ping", parsedGet.Path);
+            Assert.Equal(0, parsedGet.ContentLength);
+            Assert.Null(parsedGet.AuthToken);
+            Assert.Equal("image/jpeg", parsedGet.ContentType);
+        }
+
+        [Fact]
+        public void LocalNetworkCameraServer_TryExtractPhotoPayload_HandlesJsonBase64RawAndMalformedPayloads()
+        {
+            var rawSample = new byte[] { 1, 2, 3, 4 };
+            var jsonPayload = System.Text.Encoding.UTF8.GetBytes(
+                $"{{\"base64\":\"{Convert.ToBase64String(rawSample)}\",\"contentType\":\"image/webp\"}}");
+
+            Assert.True(LocalNetworkCameraServer.TryExtractPhotoPayload(jsonPayload, "application/json", out var decodedBytes, out var decodedType));
+            Assert.Equal(rawSample, decodedBytes);
+            Assert.Equal("image/webp", decodedType);
+
+            var badJson = System.Text.Encoding.UTF8.GetBytes("{not valid json");
+            Assert.False(LocalNetworkCameraServer.TryExtractPhotoPayload(badJson, "application/json", out _, out _));
+
+            var badBase64Json = System.Text.Encoding.UTF8.GetBytes("{\"base64\":\"%%%invalid%%%\"}");
+            Assert.False(LocalNetworkCameraServer.TryExtractPhotoPayload(badBase64Json, "application/json", out _, out _));
+
+            Assert.True(LocalNetworkCameraServer.TryExtractPhotoPayload(rawSample, "image/png", out var rawOut, out var rawType));
+            Assert.Equal(rawSample, rawOut);
+            Assert.Equal("image/png", rawType);
+        }
+
         private static string? FindRepositoryRoot()
         {
             var candidates = new[]

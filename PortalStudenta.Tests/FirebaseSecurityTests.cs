@@ -410,6 +410,86 @@ namespace PortalStudenta.Tests
                 requestedId: "1179243",
                 storedStudentNumber: null,
                 storedUsosId: "1179243"));
+
+            // Białe znaki i niedozwolone znaki klucza RTDB są bezpiecznie obsługiwane, a usosId z spacjami też jest odrzucane
+            Assert.Equal("320606_1", FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: null,
+                requestedId: " 320606.1 ",
+                storedStudentNumber: "",
+                storedUsosId: " 1179243 "));
+            Assert.Equal(string.Empty, FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: null,
+                requestedId: " 1179243 ",
+                storedStudentNumber: "",
+                storedUsosId: "1179243"));
+        }
+
+        [Fact]
+        public void Stage5CleanupAndConsolidation_SourceGuardrails_NoDeadCodeAndUnifiedHelpersUsed()
+        {
+            string? repoRoot = FindRepositoryRoot();
+            Assert.NotNull(repoRoot);
+
+            var fbCore = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.Core.cs"));
+            Assert.Contains("ResolveAuthorizedUserUid", fbCore);
+            Assert.DoesNotContain("_reactivePollCallbacks", fbCore);
+
+            var fbEvents = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.Events.cs"));
+            Assert.DoesNotContain("SubscribeToGroupEvents", fbEvents);
+            Assert.DoesNotContain("SaveAttendanceAsync", fbEvents);
+
+            var fbAnnouncements = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.AnnouncementsAndPolls.cs"));
+            Assert.DoesNotContain("SubscribeToGroupPolls", fbAnnouncements);
+
+            var fbGroups = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.Groups.cs"));
+            Assert.DoesNotContain("DeleteUserMembershipAsync", fbGroups);
+            Assert.DoesNotContain("FindUserGroupAsync", fbGroups);
+            Assert.DoesNotContain("UnsubscribeUserMembership", fbGroups);
+            Assert.DoesNotContain("AddGroupStarostaAsync", fbGroups);
+            Assert.DoesNotContain("RemoveGroupStarostaAsync", fbGroups);
+            Assert.DoesNotContain("GroupExistsAsync", fbGroups);
+
+            var fbCamera = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.CameraAndAccount.cs"));
+            Assert.DoesNotContain("CreateRemoteCameraSessionAsync", fbCamera);
+            Assert.DoesNotContain("DeleteRemoteCameraSessionAsync", fbCamera);
+            Assert.DoesNotContain("UnsubscribeUserAccountDeletion", fbCamera);
+
+            var appState = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/AppState.cs"));
+            foreach (var removed in new[] { "IsStarostaMode", "IsAdminMode", "CycleWeekParity", "Unsubscribe(", "ToggleInvertWeeks", "ToggleAdminMode", "SetStarostaMode", "app_starosta", "app_admin", "app_invertweeks" })
+            {
+                Assert.DoesNotContain(removed, appState);
+            }
+
+            var profileCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Components/Pages/Profile.razor.cs"));
+            Assert.DoesNotContain("IsStarostaMode", profileCs);
+            Assert.DoesNotContain("GetCurrentFirebaseUid", profileCs);
+
+            var homeCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Components/Pages/Home.razor.cs"));
+            Assert.DoesNotContain("GetUserAlbum", homeCs);
+            Assert.Contains("ScheduleLogic.GetMondayOfWeek", homeCs);
+
+            var notesCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Components/Pages/Notes.razor.cs"));
+            Assert.DoesNotContain("GetCurrentStudentAlbum", notesCs);
+            Assert.Contains("NoteHtmlSanitizer.CreatePlainTextSnippet", notesCs);
+
+            var searchModal = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Components/Layout/GlobalSearchModal.razor"));
+            Assert.Contains("NoteHtmlSanitizer.StripHtml", searchModal);
+            Assert.Contains("NoteHtmlSanitizer.CreatePlainTextSnippet", searchModal);
+
+            var scheduleCloud = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Schedule/ScheduleService.CloudSync.cs"));
+            Assert.Contains("NetworkStatusHelper.IsInternetAvailable()", scheduleCloud);
+
+            var bgSync = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/BackgroundSyncService.cs"));
+            Assert.Contains("NetworkStatusHelper.IsInternetAvailable()", bgSync);
+            Assert.Contains("ScheduleLogic.GetMondayOfWeek", bgSync);
+
+            var usosApi = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/UsosApiService.cs"));
+            Assert.Contains("GetSelectedUniversity()", usosApi);
+            Assert.DoesNotContain("\"polsl\"", usosApi);
+
+            var usosAuth = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/UsosAuthService.cs"));
+            Assert.Contains("GetSelectedUniversity()", usosAuth);
+            Assert.DoesNotContain("\"polsl\"", usosAuth);
         }
 
         [Fact]

@@ -137,19 +137,14 @@ public partial class Schedule : ComponentBase, IDisposable
     {
         get
         {
-            var today = DateTime.Today;
-            int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
-            var thisMonday = today.AddDays(-diff);
-            return CurrentWeekStart.Date == thisMonday.Date;
+            return CurrentWeekStart.Date == ScheduleLogic.GetMondayOfWeek(DateTime.Today);
         }
     }
 
     private async Task JumpToToday()
     {
         HapticHelper.TriggerClick();
-        var today = DateTime.Today;
-        int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
-        CurrentWeekStart = today.AddDays(-diff);
+        CurrentWeekStart = ScheduleLogic.GetMondayOfWeek(DateTime.Today);
         await LoadWeekDataAsync();
         SelectedMobileDayIndex = GetTodayIndex();
         StateHasChanged();
@@ -192,9 +187,7 @@ public partial class Schedule : ComponentBase, IDisposable
     protected override async Task OnInitializedAsync()
     {
         CurrentLang = AppState.Language;
-        var today = DateTime.Today;
-        int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
-        CurrentWeekStart = today.AddDays(-diff);
+        CurrentWeekStart = ScheduleLogic.GetMondayOfWeek(DateTime.Today);
         CurrentView = "List";
         RecalculateWeekMetrics();
         SelectedMobileDayIndex = GetTodayIndex(); // Na liście domyślnie zaznaczony dzisiejszy dzień (o ile widoczny)

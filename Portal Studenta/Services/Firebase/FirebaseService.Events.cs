@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reactive.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Firebase.Database.Query;
 
@@ -36,61 +34,6 @@ namespace Portal_Studenta.Services
             {
                 Console.WriteLine($"[FirebaseService] Błąd usuwania wydarzenia: {FormatFirebaseError(ex)}");
             }
-        }
-
-        public IObservable<FirebaseEvent> SubscribeToGroupEvents(string groupCode)
-        {
-            if (string.IsNullOrWhiteSpace(groupCode)) return Observable.Empty<FirebaseEvent>();
-            var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
-
-            return Observable.Create<FirebaseEvent>(observer =>
-            {
-                var knownEvents = new Dictionary<string, string>();
-                int isChecking = 0;
-
-                async Task CheckForUpdates(CancellationToken ct)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (Interlocked.CompareExchange(ref isChecking, 1, 0) != 0) return;
-                    try
-                    {
-                        var events = await GetGroupEventsAsync(sGroup);
-                        foreach (var ev in events)
-                        {
-                            var sig = $"{ev.Start:O}_{ev.End:O}_{ev.Place}_{ev.Desc}_{ev.IsCanceled}_{ev.IsHighPriority}";
-                            if (!knownEvents.TryGetValue(ev.Uid, out var oldSig) || oldSig != sig)
-                            {
-                                knownEvents[ev.Uid] = sig;
-                                observer.OnNext(ev);
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[FirebaseService] Błąd odpytywania zdarzeń grupy ({sGroup}): {FormatFirebaseError(ex)}");
-                    }
-                    finally
-                    {
-                        Interlocked.Exchange(ref isChecking, 0);
-                    }
-                }
-
-                Func<CancellationToken, Task> callback = CheckForUpdates;
-                lock (_reactivePollCallbacks)
-                {
-                    _reactivePollCallbacks.Add(callback);
-                }
-
-                _ = Task.Run(() => CheckForUpdates(CancellationToken.None));
-
-                return () =>
-                {
-                    lock (_reactivePollCallbacks)
-                    {
-                        _reactivePollCallbacks.Remove(callback);
-                    }
-                };
-            });
         }
 
         /// <summary>
@@ -297,22 +240,6 @@ namespace Portal_Studenta.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"[FirebaseService] Błąd usuwania modyfikacji osobistej: {FormatFirebaseError(ex)}");
-            }
-        }
-
-        public async Task SaveAttendanceAsync(string albumNumber, string courseKey, bool isAttended)
-        {
-            if (string.IsNullOrWhiteSpace(courseKey)) return;
-            try
-            {
-                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
-                if (string.IsNullOrEmpty(sAlbum)) return;
-                var sCourse = SanitizeKey(courseKey);
-                await _firebase.Child("users").Child(sAlbum).Child("attendances").Child(sCourse).PutAsync(isAttended);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[FirebaseService] Błąd zapisu obecności: {FormatFirebaseError(ex)}");
             }
         }
     }

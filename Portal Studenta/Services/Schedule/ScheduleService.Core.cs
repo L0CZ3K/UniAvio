@@ -176,18 +176,6 @@ namespace Portal_Studenta.Services
             GC.SuppressFinalize(this);
         }
 
-        private static bool IsNetworkAvailable()
-        {
-            try
-            {
-                return Microsoft.Maui.Networking.Connectivity.Current.NetworkAccess == Microsoft.Maui.Networking.NetworkAccess.Internet;
-            }
-            catch
-            {
-                return true;
-            }
-        }
-
         private void OnAppStateChanged()
         {
             var curGroup = _appState?.GroupCode ?? "";
@@ -307,16 +295,9 @@ namespace Portal_Studenta.Services
 
         public string GetCurrentUserKey()
         {
-            if (_firebaseService != null)
-            {
-                return _firebaseService.ResolveCurrentUserUid(_profileService?.StudentNumber);
-            }
-
-            if (_profileService != null && !string.IsNullOrWhiteSpace(_profileService.StudentNumber))
-                return FirebaseSecurityHelper.SanitizeKey(_profileService.StudentNumber);
-            var prefNum = Preferences.Default.Get("user_student_number", "");
-            if (!string.IsNullOrWhiteSpace(prefNum)) return FirebaseSecurityHelper.SanitizeKey(prefNum);
-            return string.Empty;
+            return _firebaseService != null
+                ? _firebaseService.ResolveCurrentUserUid(_profileService)
+                : FirebaseService.ResolveAuthorizedUserUid(null, _profileService?.StudentNumber);
         }
 
         private static void DeleteFileIfExists(string path)

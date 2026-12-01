@@ -189,5 +189,25 @@ namespace PortalStudenta.Tests
             var result = OAuth1Helper.Rfc3986UriEscape(input);
             Assert.Equal(expected, result);
         }
+
+        [Theory]
+        [InlineData("POLSL", "https://usosapi.polsl.pl/", "polsl", "https://usosapi.polsl.pl")]
+        [InlineData(" PW ", "https://usosapi.pw.edu.pl", "pw", "https://usosapi.pw.edu.pl")]
+        [InlineData(null, null, "polsl", "https://usosapi.polsl.pl")]
+        [InlineData("", "   ", "polsl", "https://usosapi.polsl.pl")]
+        [InlineData("pw", "http://usosapi.pw.edu.pl", "pw", "https://usosapi.polsl.pl")]
+        [InlineData("pw", "https://attacker@usosapi.pw.edu.pl", "pw", "https://usosapi.polsl.pl")]
+        [InlineData("pw", "not-a-valid-uri", "pw", "https://usosapi.polsl.pl")]
+        public void ResolveUniversityEndpoint_NormalizesValidHttpsOrFallsBackSafely(
+            string? code,
+            string? apiBaseUrl,
+            string expectedCode,
+            string expectedBaseUrl)
+        {
+            var (uniCode, resolvedUrl) = UsosAuthService.ResolveUniversityEndpoint(code, apiBaseUrl);
+
+            Assert.Equal(expectedCode, uniCode);
+            Assert.Equal(expectedBaseUrl, resolvedUrl);
+        }
     }
 }

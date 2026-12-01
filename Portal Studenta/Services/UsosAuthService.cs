@@ -11,22 +11,37 @@ namespace Portal_Studenta.Services
     {
         public static string ConsumerKey => UsosSecrets.ConsumerKey;
         public static string ConsumerSecret => UsosSecrets.ConsumerSecret;
-        public static readonly string BaseUrl = "https://usosapi.polsl.pl";
+        public static readonly string BaseUrl = DefaultUsosBaseUrl;
         public static readonly string CallbackUrl = "uniavio://callback";
 
         private readonly HttpClient _httpClient;
         private readonly FirebaseAuthService? _firebaseAuthService;
+        private readonly UniversityService? _universityService;
         private readonly Action? _sessionExpiredHandler;
         private int _disposed;
 
-        public UsosAuthService(FirebaseAuthService? firebaseAuthService = null)
+        public UsosAuthService(FirebaseAuthService? firebaseAuthService = null, UniversityService? universityService = null)
         {
             _firebaseAuthService = firebaseAuthService;
+            _universityService = universityService;
             _httpClient = CreateUsosHttpClient();
             if (_firebaseAuthService != null)
             {
                 _sessionExpiredHandler = _firebaseAuthService.SignOut;
                 OnSessionExpired += _sessionExpiredHandler;
+            }
+        }
+
+        private (string UniCode, string ApiBaseUrl) GetActiveUniversityEndpoint()
+        {
+            try
+            {
+                var selected = _universityService?.GetSelectedUniversity();
+                return ResolveUniversityEndpoint(selected?.Code, selected?.ApiBaseUrl);
+            }
+            catch
+            {
+                return (DefaultUniversityCode, DefaultUsosBaseUrl);
             }
         }
 
@@ -241,17 +256,14 @@ namespace Portal_Studenta.Services
             }
 
             // Jeśli urządzenie jest w trybie offline, zachowujemy sesję offline dla lokalnej pamięci podręcznej
-            try
+            if (!NetworkStatusHelper.IsInternetAvailable())
             {
-                if (Connectivity.Current.NetworkAccess != NetworkAccess.Internet)
-                {
-                    return true;
-                }
+                return true;
             }
-            catch { }
 
             try
             {
+                var (uniCode, apiBaseUrl) = GetActiveUniversityEndpoint();
                 HttpResponseMessage resp;
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
 
@@ -259,7 +271,7 @@ namespace Portal_Studenta.Services
                 {
                     var payload = JsonSerializer.Serialize(new
                     {
-                        uni = "polsl",
+                        uni = uniCode,
                         endpoint = "services/users/user?fields=id",
                         token,
                         tokenSecret = secret
@@ -272,7 +284,7 @@ namespace Portal_Studenta.Services
                 }
                 else
                 {
-                    string url = $"{BaseUrl}/services/users/user?fields=id";
+                    string url = $"{apiBaseUrl}/services/users/user?fields=id";
                     string header = GenerateOAuthHeader("GET", url, ConsumerKey, ConsumerSecret, token, secret, null, null, null);
 
                     using var req = new HttpRequestMessage(HttpMethod.Get, url);
@@ -319,15 +331,17 @@ namespace Portal_Studenta.Services
         {
             try
             {
+                var (uniCode, apiBaseUrl) = GetActiveUniversityEndpoint();
+
                 // 1. Zdobądź Request Token
                 var (requestToken, requestTokenSecret, proxyAuthorizeUrl) = await GetRequestTokenAsync();
 
                 // 2. Zweryfikuj adres URL i otwórz przeglądarkę dla użytkownika
                 string authUrl = !string.IsNullOrWhiteSpace(proxyAuthorizeUrl)
                     ? proxyAuthorizeUrl
-                    : $"{BaseUrl}/services/oauth/authorize?oauth_token={requestToken}";
+                    : $"{apiBaseUrl}/services/oauth/authorize?oauth_token={requestToken}";
 
-                if (!IsAllowedAuthorizeUrl(authUrl, BaseUrl))
+                if (!IsAllowedAuthorizeUrl(authUrl, apiBaseUrl))
                 {
                     throw new InvalidOperationException("Nieprawidłowy lub niezaufany adres URL autoryzacji USOS.");
                 }
@@ -397,7 +411,7 @@ namespace Portal_Studenta.Services
                 {
                     try
                     {
-                        await _firebaseAuthService.ExchangeUsosTokensAsync(accessToken, accessTokenSecret, "polsl");
+                        await _firebaseAuthService.ExchangeUsosTokensAsync(accessToken, accessTokenSecret, uniCode);
                     }
                     catch (Exception fbEx)
                     {
@@ -575,13 +589,14 @@ namespace Portal_Studenta.Services
 
         private async Task<(string token, string secret, string? authorizeUrl)> GetRequestTokenAsync(bool isRetry = false)
         {
+            var (uniCode, apiBaseUrl) = GetActiveUniversityEndpoint();
             string scopes = "offline_access|studies|grades|cards";
 
             if (UsosSecrets.IsProxyConfigured)
             {
                 var payloadJson = JsonSerializer.Serialize(new
                 {
-                    uni = "polsl",
+                    uni = uniCode,
                     callbackUrl = CallbackUrl,
                     scopes
                 });
@@ -609,7 +624,7 @@ namespace Portal_Studenta.Services
                 return (oauthToken, oauthTokenSecret, authorizeUrl);
             }
 
-            string url = $"{BaseUrl}/services/oauth/request_token";
+            string url = $"{apiBaseUrl}/services/oauth/request_token";
             string header = GenerateOAuthHeader("POST", url, ConsumerKey, ConsumerSecret, null, null, CallbackUrl, null, scopes);
             
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{url}?scopes={Uri.EscapeDataString(scopes)}")
@@ -661,11 +676,13 @@ namespace Portal_Studenta.Services
 
         private async Task<(string token, string secret)> GetAccessTokenAsync(string requestToken, string requestTokenSecret, string verifier, bool isRetry = false)
         {
+            var (uniCode, apiBaseUrl) = GetActiveUniversityEndpoint();
+
             if (UsosSecrets.IsProxyConfigured)
             {
                 var payloadJson = JsonSerializer.Serialize(new
                 {
-                    uni = "polsl",
+                    uni = uniCode,
                     oauthToken = requestToken,
                     oauthTokenSecret = requestTokenSecret,
                     oauthVerifier = verifier
@@ -688,7 +705,7 @@ namespace Portal_Studenta.Services
                 return (root.GetProperty("oauth_token").GetString()!, root.GetProperty("oauth_token_secret").GetString()!);
             }
 
-            string url = $"{BaseUrl}/services/oauth/access_token";
+            string url = $"{apiBaseUrl}/services/oauth/access_token";
             string header = GenerateOAuthHeader("POST", url, ConsumerKey, ConsumerSecret, requestToken, requestTokenSecret, null, verifier, null);
             
             using var request = new HttpRequestMessage(HttpMethod.Post, url)

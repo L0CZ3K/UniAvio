@@ -11,6 +11,34 @@ namespace Portal_Studenta.Services
 {
     public partial class UsosAuthService
     {
+        public const string DefaultUniversityCode = "polsl";
+        public const string DefaultUsosBaseUrl = "https://usosapi.polsl.pl";
+
+        /// <summary>
+        /// Rozwiązuje kod uczelni (małymi literami) oraz bezpieczny bazowy adres HTTPS API USOS
+        /// z automatycznym fallbackiem do Politechniki Śląskiej (<c>polsl</c>).
+        /// </summary>
+        public static (string UniCode, string ApiBaseUrl) ResolveUniversityEndpoint(string? code, string? apiBaseUrl)
+        {
+            var uniCode = !string.IsNullOrWhiteSpace(code)
+                ? code.Trim().ToLowerInvariant()
+                : DefaultUniversityCode;
+
+            string resolvedUrl = DefaultUsosBaseUrl;
+            if (!string.IsNullOrWhiteSpace(apiBaseUrl))
+            {
+                var candidate = apiBaseUrl.Trim().TrimEnd('/');
+                if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri) &&
+                    string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                    string.IsNullOrEmpty(uri.UserInfo))
+                {
+                    resolvedUrl = candidate;
+                }
+            }
+
+            return (uniCode, resolvedUrl);
+        }
+
         /// <summary>
         /// Ścisła walidacja certyfikatu TLS serwera USOS / proxy — akceptuje wyłącznie w pełni poprawny łańcuch bez żadnych błędów SSL.
         /// </summary>

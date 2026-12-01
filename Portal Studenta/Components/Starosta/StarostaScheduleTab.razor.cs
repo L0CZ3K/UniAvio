@@ -122,8 +122,7 @@ public partial class StarostaScheduleTab : ComponentBase
             }
             else if (lessonFilterDay == "this_week")
             {
-                int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
-                var mon = today.AddDays(-diff);
+                var mon = ScheduleLogic.GetMondayOfWeek(today);
                 var sun = mon.AddDays(7);
                 list = list.Where(l => l.Start.Date >= mon && l.Start.Date < sun);
             }

@@ -75,7 +75,7 @@
 
         <HomeActivePollCard Poll="ActivePoll"
                             CurrentLang="@CurrentLang"
-                            UserAlbum="@GetUserAlbum()"
+                            UserAlbum="@FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber)"
                             OnVote="VoteInPollAsync" />
 
         <HomeAnnouncementsSection Announcements="RecentAnnouncements"

@@ -146,8 +146,7 @@ public partial class Home : ComponentBase, IDisposable
             });
         }
 
-        int diff = (7 + (DateTime.Today.DayOfWeek - DayOfWeek.Monday)) % 7;
-        var thisMonday = DateTime.Today.AddDays(-diff);
+        var thisMonday = ScheduleLogic.GetMondayOfWeek(DateTime.Today);
 
         var allEvents = ScheduleService.GetAllEvents();
 
@@ -427,11 +426,6 @@ public partial class Home : ComponentBase, IDisposable
         }
     }
 
-    private string GetUserAlbum()
-    {
-        return FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
-    }
-
     private void ApplyPolls(IReadOnlyList<GroupPoll> polls)
     {
         if (string.IsNullOrEmpty(AppState.GroupCode))
@@ -467,7 +461,7 @@ public partial class Home : ComponentBase, IDisposable
     private async Task VoteInPollAsync(int optionIndex)
     {
         if (ActivePoll == null) return;
-        string myAlbum = GetUserAlbum();
+        string myAlbum = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         if (string.IsNullOrEmpty(myAlbum))
         {
             Layout?.ShowToast(CurrentLang == "en-US" ? "Please sign in to vote!" : "Zaloguj się, aby oddać głos!", MainLayout.ToastType.Warning);

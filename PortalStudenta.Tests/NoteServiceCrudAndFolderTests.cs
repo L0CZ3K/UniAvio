@@ -1460,5 +1460,43 @@ namespace PortalStudenta.Tests
             public Task UploadGroupNoteAttachmentAsync(string groupCode, Guid noteId, CloudNoteAttachmentPayload payload) => Task.CompletedTask;
             public Task<CloudNoteAttachmentPayload?> DownloadGroupNoteAttachmentAsync(string groupCode, Guid noteId, string attachmentId) => Task.FromResult<CloudNoteAttachmentPayload?>(null);
         }
+
+        [Fact]
+        public void StripHtml_RemovesTagsDecodesEntitiesAndNormalizesWhitespace()
+        {
+            Assert.Equal(string.Empty, NoteHtmlSanitizer.StripHtml(null));
+            Assert.Equal(string.Empty, NoteHtmlSanitizer.StripHtml("   \n\t "));
+
+            var html = "<div><h2>Wykład &amp; Laboratorium</h2><p>Temat:&nbsp;<b>Całki</b>   i <i>macierze</i></p><img src=\"data:image/png;base64,AAAA\" alt=\"tablica\" /><span>koniec</span></div>";
+
+            var stripped = NoteHtmlSanitizer.StripHtml(html);
+            Assert.Equal("Wykład & Laboratorium Temat: Całki i macierze koniec", stripped);
+
+            var strippedWithEmoji = NoteHtmlSanitizer.StripHtml(html, " 🖼️ ");
+            Assert.Contains("🖼️", strippedWithEmoji);
+            Assert.DoesNotContain("<img", strippedWithEmoji);
+            Assert.DoesNotContain("<div>", strippedWithEmoji);
+        }
+
+        [Fact]
+        public void CreatePlainTextSnippet_HandlesEmptyLargeImagesTruncationAndUnclosedTags()
+        {
+            Assert.Equal("Brak dodatkowego tekstu", NoteHtmlSanitizer.CreatePlainTextSnippet(null, 70, "Brak dodatkowego tekstu", "Brak tekstu", " 🖼️ "));
+            Assert.Equal("—", NoteHtmlSanitizer.CreatePlainTextSnippet("   ", 80, "—", "—"));
+            Assert.Equal("Brak tekstu", NoteHtmlSanitizer.CreatePlainTextSnippet("<div><br/><p> </p></div>", 70, "Brak dodatkowego tekstu", "Brak tekstu"));
+
+            // Duży obraz przed tekstem zostaje wcześniej podmieniony, dzięki czemu tekst po nim nie ginie
+            var hugeBase64 = new string('A', 2000);
+            var htmlWithHugeImg = $"<p><img src=\"data:image/jpeg;base64,{hugeBase64}\" />Notatka z wykładu</p>";
+            var snippet = NoteHtmlSanitizer.CreatePlainTextSnippet(htmlWithHugeImg, 70, "Brak dodatkowego tekstu", "Brak tekstu", " 🖼️ ");
+            Assert.Contains("🖼️", snippet);
+            Assert.Contains("Notatka z wykładu", snippet);
+
+            // Długi tekst jest bezpiecznie ucinany z wielokropkiem, bez przeciętych tagów
+            var longText = string.Concat(Enumerable.Repeat("Słowo ", 30));
+            var longSnippet = NoteHtmlSanitizer.CreatePlainTextSnippet($"<p>{longText}</p><span>ukryte</span>", 40);
+            Assert.True(longSnippet.Length <= 41);
+            Assert.EndsWith("…", longSnippet);
+        }
     }
 }

@@ -267,8 +267,7 @@ namespace Portal_Studenta.Platforms.MacCatalyst
         {
             if (_scheduleService != null && _usosApiService != null)
             {
-                int diff = (7 + (DateTime.Today.DayOfWeek - DayOfWeek.Monday)) % 7;
-                var thisMonday = DateTime.Today.AddDays(-diff);
+                var thisMonday = ScheduleLogic.GetMondayOfWeek(DateTime.Today);
                 _ = Task.Run(async () =>
                 {
                     try

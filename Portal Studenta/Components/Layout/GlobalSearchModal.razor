@@ -342,7 +342,7 @@
                     (n.Title != null && n.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
                     (n.Subject != null && n.Subject.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
                     (n.Author != null && n.Author.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
-                    (n.Content != null && StripHtml(n.Content).Contains(q, StringComparison.OrdinalIgnoreCase)))
+                    (n.Content != null && NoteHtmlSanitizer.StripHtml(n.Content).Contains(q, StringComparison.OrdinalIgnoreCase)))
                 .Take(8)
                 .ToList();
         }
@@ -386,19 +386,9 @@
         }
     }
 
-    private static string StripHtml(string? html)
-    {
-        if (string.IsNullOrWhiteSpace(html)) return "";
-        var noImg = System.Text.RegularExpressions.Regex.Replace(html, @"<img[^>]*>", " ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        var plain = System.Text.RegularExpressions.Regex.Replace(noImg, "<.*?>", " ");
-        return System.Net.WebUtility.HtmlDecode(plain).Trim();
-    }
-
     private static string GetNoteSnippet(string? html)
     {
-        var text = StripHtml(html);
-        if (string.IsNullOrWhiteSpace(text)) return "—";
-        return text.Length > 80 ? text.Substring(0, 80) + "…" : text;
+        return NoteHtmlSanitizer.CreatePlainTextSnippet(html, maxLength: 80, emptyHtmlFallback: "—", emptyTextFallback: "—");
     }
 
     private void ClearSearch()
