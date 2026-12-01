@@ -1,4 +1,5 @@
 using Portal_Studenta.Models;
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Maui.Storage;
 
@@ -26,7 +27,8 @@ namespace Portal_Studenta.Services
         private readonly List<string> _knownLessonNotificationOrder = new();
         private readonly HashSet<string> _knownLessonNotificationSet = new(StringComparer.Ordinal);
 
-        private static readonly Dictionary<string, string> _lecturersCache = new();
+        private static readonly ConcurrentDictionary<string, string> _lecturersCache = new();
+        private bool _requiresTitleCacheRefresh;
         private DateTime? _lastGodModeFetchTime;
 
         public bool IsLoaded { get; private set; } = false;
@@ -274,14 +276,15 @@ namespace Portal_Studenta.Services
 
         public string GetCurrentUserKey()
         {
-            if (_profileService != null && !string.IsNullOrEmpty(_profileService.StudentNumber))
-                return _profileService.StudentNumber.Trim();
-            if (_profileService != null && !string.IsNullOrEmpty(_profileService.Id))
-                return _profileService.Id.Trim();
+            if (_firebaseService != null)
+            {
+                return _firebaseService.ResolveCurrentUserUid(_profileService?.StudentNumber);
+            }
+
+            if (_profileService != null && !string.IsNullOrWhiteSpace(_profileService.StudentNumber))
+                return FirebaseSecurityHelper.SanitizeKey(_profileService.StudentNumber);
             var prefNum = Preferences.Default.Get("user_student_number", "");
-            if (!string.IsNullOrEmpty(prefNum)) return prefNum.Trim();
-            var prefId = Preferences.Default.Get("user_usos_id", "");
-            if (!string.IsNullOrEmpty(prefId)) return prefId.Trim();
+            if (!string.IsNullOrWhiteSpace(prefNum)) return FirebaseSecurityHelper.SanitizeKey(prefNum);
             return string.Empty;
         }
 
@@ -293,6 +296,8 @@ namespace Portal_Studenta.Services
                 _godModeLessons.Clear();
                 CustomEvents.Clear();
                 _modifications.Clear();
+                _lecturersCache.Clear();
+                _requiresTitleCacheRefresh = false;
                 IsLoaded = false;
                 LastUsosFetchTime = null;
                 _lastGodModeFetchTime = null;

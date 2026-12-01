@@ -813,7 +813,7 @@
             }
             catch
             {
-                return "1.0.0-preview.1";
+                return "1.0.0-preview.5";
             }
         }
     }
@@ -1009,19 +1009,15 @@
                 {
                     await ProfileService.LoadProfileAsync();
 
-                    var album = ProfileService.StudentNumber;
-                    if (string.IsNullOrEmpty(album)) album = Preferences.Default.Get("user_student_number", "");
-                    var usosId = ProfileService.Id;
-                    if (string.IsNullOrEmpty(usosId)) usosId = Preferences.Default.Get("user_usos_id", "");
-
-                    if (!string.IsNullOrEmpty(album) || !string.IsNullOrEmpty(usosId))
+                    var userUid = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
+                    if (!string.IsNullOrEmpty(userUid))
                     {
-                        await FirebaseService.ClearUserAccountDeletedAsync(album, usosId);
+                        await FirebaseService.ClearUserAccountDeletedAsync(userUid);
                     }
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[Login] Błąd inicjalizacji profilu po zalogowaniu: {ex.Message}");
+                    Console.WriteLine($"[Login] Błąd inicjalizacji profilu po zalogowaniu: {FirebaseService.FormatFirebaseError(ex)}");
                 }
 
                 Navigation.NavigateTo("/");

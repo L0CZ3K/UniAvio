@@ -7,6 +7,7 @@
 @inject Portal_Studenta.Services.ScheduleService ScheduleService
 @inject Portal_Studenta.Services.NotificationService NotificationService
 @inject Portal_Studenta.Services.BackgroundSyncService BackgroundSyncService
+@inject Portal_Studenta.Services.NoteService NoteService
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IDisposable
@@ -232,6 +233,7 @@
     private string CurrentLang = "pl-PL";
     private bool showGlobalSearch = false;
     private DotNetObjectReference<MainLayout>? _layoutDotNetRef;
+    private volatile bool _isDisposed = false;
 
     private void OpenGlobalSearch()
     {
@@ -279,15 +281,30 @@
 
     public void ShowToast(string message, ToastType type = ToastType.Success)
     {
+        if (_isDisposed) return;
+
         _ = InvokeAsync(async () =>
         {
-            var toast = new ToastMessage { Message = message, Type = type };
-            ActiveToasts.Add(toast);
-            StateHasChanged();
+            try
+            {
+                if (_isDisposed) return;
+                var toast = new ToastMessage { Message = message, Type = type };
+                ActiveToasts.Add(toast);
+                StateHasChanged();
 
-            await Task.Delay(3000);
-            ActiveToasts.Remove(toast);
-            StateHasChanged();
+                await Task.Delay(3000);
+                if (_isDisposed) return;
+                ActiveToasts.Remove(toast);
+                StateHasChanged();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Komponent został zamknięty przed zakończeniem wyświetlania toasta
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[MainLayout] ShowToast error: {FirebaseService.FormatFirebaseError(ex)}");
+            }
         });
     }
 
@@ -339,32 +356,34 @@
 
     private async Task EnsureUserSessionInitializedAsync()
     {
-        await _userSessionInitLock.WaitAsync();
+        if (_isDisposed) return;
+
+        bool lockAcquired = false;
         try
         {
-            if (_isUserSessionInitialized) return;
+            await _userSessionInitLock.WaitAsync();
+            lockAcquired = true;
+            if (_isDisposed || _isUserSessionInitialized) return;
 
             if (!ProfileService.IsLoaded)
             {
                 await ProfileService.LoadProfileAsync();
             }
 
-            string currentId = ProfileService.StudentNumber;
-            if (string.IsNullOrEmpty(currentId)) currentId = Preferences.Default.Get("user_student_number", "");
-            string currentSec = ProfileService.Id;
-            if (string.IsNullOrEmpty(currentSec)) currentSec = Preferences.Default.Get("user_usos_id", "");
+            string currentId = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
 
-            if (string.IsNullOrEmpty(currentId) && string.IsNullOrEmpty(currentSec))
+            if (string.IsNullOrEmpty(currentId))
             {
                 return;
             }
 
             DateTime? curSession = GetSessionStartedAt();
-            bool isDeleted = await FirebaseService.IsUserAccountDeletedAsync(currentId, currentSec, curSession);
+            bool isDeleted = await FirebaseService.IsUserAccountDeletedAsync(currentId, null, curSession);
             if (isDeleted)
             {
                 await InvokeAsync(async () =>
                 {
+                    if (_isDisposed) return;
                     await PerformLogoutAsync();
                 });
                 return;
@@ -372,22 +391,49 @@
 
             FirebaseService.SubscribeToUserAccountDeletion(currentId, () =>
             {
-                InvokeAsync(async () =>
+                if (_isDisposed) return;
+                _ = InvokeAsync(async () =>
                 {
-                    await PerformLogoutAsync();
+                    try
+                    {
+                        if (_isDisposed) return;
+                        await PerformLogoutAsync();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Komponent został zamknięty podczas obsługi usunięcia konta
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[MainLayout] Account deletion logout error: {FirebaseService.FormatFirebaseError(ex)}");
+                    }
                 });
-            }, currentSec, curSession);
+            }, null, curSession);
 
             await FirebaseService.SyncUserSessionAsync(currentId, AppState, ScheduleService);
             _isUserSessionInitialized = true;
         }
+        catch (ObjectDisposedException)
+        {
+            // Layout został zamknięty podczas inicjalizacji sesji
+        }
         catch (Exception ex)
         {
-            Console.WriteLine($"[MainLayout] Błąd synchronizacji sesji użytkownika: {ex.Message}");
+            Console.WriteLine($"[MainLayout] Błąd synchronizacji sesji użytkownika: {FirebaseService.FormatFirebaseError(ex)}");
         }
         finally
         {
-            _userSessionInitLock.Release();
+            if (lockAcquired)
+            {
+                try
+                {
+                    _userSessionInitLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Lock zwolniony podczas Dispose()
+                }
+            }
         }
     }
 
@@ -430,7 +476,7 @@
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[MainLayout] Startup token validation error: {ex.Message}");
+                Console.WriteLine($"[MainLayout] Startup token validation error: {FirebaseService.FormatFirebaseError(ex)}");
             }
         });
 
@@ -442,7 +488,7 @@
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[MainLayout] Notification permission check error: {ex.Message}");
+                Console.WriteLine($"[MainLayout] Notification permission check error: {FirebaseService.FormatFirebaseError(ex)}");
             }
         });
 
@@ -454,7 +500,7 @@
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[MainLayout] Startup user session check error: {ex.Message}");
+                Console.WriteLine($"[MainLayout] Startup user session check error: {FirebaseService.FormatFirebaseError(ex)}");
             }
         });
 
@@ -483,6 +529,8 @@
 
     private void OnProfileLoaded()
     {
+        if (_isDisposed) return;
+
         _ = Task.Run(async () =>
         {
             try
@@ -491,7 +539,7 @@
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[MainLayout] OnProfileLoaded session check error: {ex.Message}");
+                Console.WriteLine($"[MainLayout] OnProfileLoaded session check error: {FirebaseService.FormatFirebaseError(ex)}");
             }
         });
     }
@@ -503,6 +551,7 @@
 
     public void Dispose()
     {
+        _isDisposed = true;
         AppState.OnChange -= OnAppStateChanged;
         UniversityService.OnHealthChanged -= OnHealthChanged;
         NotificationService.OnInAppNotification -= HandleInAppNotification;
@@ -514,26 +563,42 @@
 
     private void HandleSessionExpired()
     {
-        InvokeAsync(async () =>
+        if (_isDisposed) return;
+
+        _ = InvokeAsync(async () =>
         {
-            ShowToast(
-                CurrentLang == "en-US" 
-                    ? "Your USOS session has expired. Please sign in again." 
-                    : "Twoja sesja USOS wygasła lub token został cofnięty. Zaloguj się ponownie.", 
-                ToastType.Error
-            );
-            await PerformLogoutAsync();
+            try
+            {
+                if (_isDisposed) return;
+                ShowToast(
+                    CurrentLang == "en-US" 
+                        ? "Your USOS session has expired. Please sign in again." 
+                        : "Twoja sesja USOS wygasła lub token został cofnięty. Zaloguj się ponownie.", 
+                    ToastType.Error
+                );
+                await PerformLogoutAsync();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Komponent został zamknięty podczas wylogowywania po wygaśnięciu sesji
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[MainLayout] HandleSessionExpired error: {FirebaseService.FormatFirebaseError(ex)}");
+            }
         });
     }
 
     private void OnAppStateChanged()
     {
+        if (_isDisposed) return;
         CurrentLang = AppState.Language;
         InvokeAsync(StateHasChanged);
     }
 
     private void OnHealthChanged()
     {
+        if (_isDisposed) return;
         InvokeAsync(StateHasChanged);
     }
 
@@ -567,7 +632,7 @@
                         }
                         catch
                         {
-                            currentVersion = "1.0.0-preview.1";
+                            currentVersion = "1.0.0-preview.5";
                         }
 
                         if (IsVersionNewer(currentVersion, latestTag))
@@ -637,6 +702,7 @@
     {
         FirebaseService.UnsubscribeAllSubscriptions();
         BackgroundSyncService.ClearCachedState();
+        await NoteService.ClearLocalSessionDataAsync();
         await AuthService.LogoutAsync();
         ProfileService.Clear();
         ScheduleService.Clear();

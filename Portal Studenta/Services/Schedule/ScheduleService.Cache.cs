@@ -116,6 +116,8 @@ namespace Portal_Studenta.Services
             }
         }
 
+        private const int CurrentScheduleCacheVersion = 3;
+
         private void LoadCacheFromDisk()
         {
             try
@@ -127,13 +129,29 @@ namespace Portal_Studenta.Services
                     {
                         File.Delete(CacheFilePath);
                     }
-                    Preferences.Default.Set("schedule_cache_version", 2);
+                    Preferences.Default.Set("schedule_cache_version", CurrentScheduleCacheVersion);
+                    _lecturersCache.Clear();
+                    _requiresTitleCacheRefresh = false;
                     LastUsosFetchTime = null;
                     lock (_collectionsLock)
                     {
                         _lessons.Clear();
                     }
                     return;
+                }
+
+                if (cacheVer < CurrentScheduleCacheVersion)
+                {
+                    _lecturersCache.Clear();
+                    if (File.Exists(CacheFilePath))
+                    {
+                        LastUsosFetchTime = null;
+                        _requiresTitleCacheRefresh = true;
+                    }
+                    else
+                    {
+                        Preferences.Default.Set("schedule_cache_version", CurrentScheduleCacheVersion);
+                    }
                 }
 
                 if (File.Exists(CacheFilePath))

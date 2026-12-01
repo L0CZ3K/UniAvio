@@ -160,9 +160,8 @@
                 <div class="day-abbr">@(CurrentLang == "en-US" ? "All" : "Wsz")</div>
                 <div class="day-date">📅</div>
             </div>
-            @for (int i = 0; i < DaysToDisplay; i++)
+            @foreach (var dayIdx in VisibleDayIndices)
             {
-                var dayIdx = i;
                 var dayDate = CurrentWeekStart.AddDays(dayIdx);
                 var isSelected = SelectedMobileDayIndex == dayIdx;
                 <div class="day-pill mobile-day-pill @(isSelected ? "active" : "")" @onclick="() => SelectMobileDay(dayIdx)" title="@GetDayName(dayDate.DayOfWeek)">
@@ -246,12 +245,6 @@
     {
         @if (CurrentView == "Calendar")
         {
-            var hasWeekendClasses = LessonsInWeek.Any(l =>
-            {
-                var d = ShowModified ? l.Start.DayOfWeek : (l.OriginalStart != default ? l.OriginalStart.DayOfWeek : l.Start.DayOfWeek);
-                return d == DayOfWeek.Saturday || d == DayOfWeek.Sunday;
-            });
-
             <div class="calendar-container" style="--hour-h: @(CalendarHourHeight)px;">
                 <div class="calendar-time-col">
                     <div class="calendar-header">
@@ -266,11 +259,8 @@
                 @for (int i = 0; i < 7; i++)
                 {
                     var currentDate = CurrentWeekStart.AddDays(i);
-                    bool isSaturday = currentDate.DayOfWeek == DayOfWeek.Saturday;
-                    bool isSunday = currentDate.DayOfWeek == DayOfWeek.Sunday;
-                    bool isWeekend = isSaturday || isSunday;
                     bool isToday = currentDate.Date == DateTime.Today;
-                    bool isCompactWeekend = isWeekend && !hasWeekendClasses && !isToday;
+                    bool isCompactWeekend = ScheduleLogic.ShouldCollapseCalendarDay(LessonsInWeek, currentDate, ShowModified);
                     var calendarEvents = GetCalendarEvents(currentDate);
 
                     <div class="calendar-day-col @(isCompactWeekend ? "compact-weekend-col" : "")">
@@ -291,7 +281,7 @@
                             <div class="calendar-hour-cell"></div>
                         }
 
-                        @if (isToday)
+                        @if (isToday && !isCompactWeekend)
                         {
                             var now = DateTime.Now;
                             var nowPx = CalendarHeaderHeight + (now.Hour - StartHour) * CalendarHourHeight + (int)(now.Minute * CalendarHourHeight / 60.0);
@@ -370,13 +360,13 @@
         else
         {
             <div>
-                @for (int i = 0; i < DaysToDisplay; i++)
+                @foreach (var dayIdx in VisibleDayIndices)
                 {
-                    if (SelectedMobileDayIndex.HasValue && SelectedMobileDayIndex.Value != i)
+                    if (SelectedMobileDayIndex.HasValue && SelectedMobileDayIndex.Value != dayIdx)
                     {
                         continue;
                     }
-                    var currentDate = CurrentWeekStart.AddDays(i);
+                    var currentDate = CurrentWeekStart.AddDays(dayIdx);
                     var dailyLessons = GetLessonsForDay(currentDate).ToList();
 
                     @if (dailyLessons.Any())
@@ -448,11 +438,25 @@
                                                     <span>Gr. @ev.Group</span>
                                                 </span>
                                             }
-                                            @if (!string.IsNullOrWhiteSpace(ev.Person))
+                                            @{
+                                                var evLecturers = ScheduleLogic.GetLessonLecturers(ev);
+                                                var cardLecturer = ScheduleLogic.FormatPrimaryLecturerForCard(evLecturers);
+                                            }
+                                            @if (!string.IsNullOrEmpty(cardLecturer))
                                             {
-                                                <span class="meta-item meta-item-person" title="@ev.Person">
+                                                <span class="meta-item meta-item-person" title="@string.Join(" / ", evLecturers)">
                                                     <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                                                    <span style="word-break: break-word;">@ev.Person</span>
+                                                    <span class="meta-lecturer-single">@cardLecturer</span>
+                                                </span>
+                                            }
+                                            else if (!string.IsNullOrWhiteSpace(ev.Person))
+                                            {
+                                                var fallbackPerson = ev.Person.Trim().Equals("Brak danych", StringComparison.OrdinalIgnoreCase) && CurrentLang == "en-US"
+                                                    ? "No data"
+                                                    : ev.Person;
+                                                <span class="meta-item meta-item-person" title="@fallbackPerson">
+                                                    <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                                                    <span class="meta-lecturer-single">@fallbackPerson</span>
                                                 </span>
                                             }
                                         </div>
@@ -461,7 +465,7 @@
                             </div>
                         </div>
                     }
-                    else if (SelectedMobileDayIndex.HasValue && SelectedMobileDayIndex.Value == i)
+                    else if (SelectedMobileDayIndex.HasValue && SelectedMobileDayIndex.Value == dayIdx)
                     {
                         <div class="empty-state-card" style="padding: 32px 16px; margin-bottom: 24px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; border-bottom: 1px solid var(--border-color); padding-bottom: 8px; margin-bottom: 16px;">

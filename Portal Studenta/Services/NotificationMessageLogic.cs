@@ -40,7 +40,7 @@ namespace Portal_Studenta.Services
 
         public static (string title, string body) FormatAnnouncement(AnnouncementItem announcement)
         {
-            var isDev = announcement.IsSystem || string.Equals(announcement.Author, "dev", StringComparison.OrdinalIgnoreCase) || string.Equals(announcement.Author, "system", StringComparison.OrdinalIgnoreCase);
+            var isDev = announcement.IsSystem;
             var author = string.IsNullOrWhiteSpace(announcement.Author) ? "System" : announcement.Author;
             var title = isDev ? "🛠️ Nowy komunikat od Devów" : $"📢 Ogłoszenie od: {author}";
             var textContent = !string.IsNullOrWhiteSpace(announcement.ShortContent) 

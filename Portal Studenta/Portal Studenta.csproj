@@ -37,8 +37,8 @@
         <ApplicationId>L0CZ3K.UniAvio</ApplicationId>
 
         <!-- Versions -->
-        <ApplicationDisplayVersion>1.0.0-preview.4</ApplicationDisplayVersion>
-        <ApplicationVersion>4</ApplicationVersion>
+        <ApplicationDisplayVersion>1.0.0-preview.5</ApplicationDisplayVersion>
+        <ApplicationVersion>5</ApplicationVersion>
 
         <!-- To develop, package, and publish an app to the Microsoft Store, see: https://aka.ms/MauiTemplateUnpackaged -->
         <WindowsPackageType>None</WindowsPackageType>
@@ -110,6 +110,11 @@
         <AutoGen>True</AutoGen>
         <DependentUpon>AppStrings.resx</DependentUpon>
       </Compile>
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(Configuration)' != 'Debug'">
+      <Compile Remove="Services\UsosSecrets.Local.cs" />
+      <None Include="Services\UsosSecrets.Local.cs" Condition="Exists('Services\UsosSecrets.Local.cs')" />
     </ItemGroup>
 
     <ItemGroup>

@@ -8,6 +8,7 @@ using Xunit;
 
 namespace PortalStudenta.Tests
 {
+    [Collection("NoteStorage")]
     public class PdfExportServiceTests
     {
         [Fact]
@@ -73,8 +74,9 @@ namespace PortalStudenta.Tests
         [Fact]
         public async Task GeneratePrintableHtmlAsync_EmbedsAttachmentDataUri_WhenAttachmentExists()
         {
-            // Arrange
-            var tempImgPath = Path.Combine(Path.GetTempPath(), $"test_att_{Guid.NewGuid():N}.jpg");
+            // Arrange - plik musi znajdować się ściśle wewnątrz katalogu załączników NoteService
+            var attachmentsDir = NoteService.GetAttachmentsDirectory();
+            var tempImgPath = Path.Combine(attachmentsDir, $"test_att_{Guid.NewGuid():N}.jpg");
             var dummyImageBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46 }; // JPG signature
             await File.WriteAllBytesAsync(tempImgPath, dummyImageBytes);
 
@@ -112,6 +114,44 @@ namespace PortalStudenta.Tests
             finally
             {
                 if (File.Exists(tempImgPath)) File.Delete(tempImgPath);
+            }
+        }
+
+        [Fact]
+        public async Task GeneratePrintableHtmlAsync_IgnoresAttachmentOutsideAttachmentsDirectory()
+        {
+            var externalPath = Path.Combine(Path.GetTempPath(), $"outside_att_{Guid.NewGuid():N}.jpg");
+            await File.WriteAllBytesAsync(externalPath, new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 });
+
+            try
+            {
+                var attId = Guid.NewGuid().ToString("N");
+                var note = new Note
+                {
+                    Id = Guid.NewGuid(),
+                    Title = "Path Traversal Test",
+                    Author = "Attacker",
+                    Content = $"<img data-attachment-id=\"{attId}\">",
+                    Attachments = new List<NoteAttachment>
+                    {
+                        new NoteAttachment
+                        {
+                            Id = attId,
+                            FileName = "outside.jpg",
+                            ContentType = "image/jpeg",
+                            LocalPath = externalPath
+                        }
+                    }
+                };
+
+                var noteService = new NoteService();
+                var html = await PdfExportService.GeneratePrintableHtmlAsync(note, noteService);
+
+                Assert.DoesNotContain("data:image/jpeg;base64,", html);
+            }
+            finally
+            {
+                if (File.Exists(externalPath)) File.Delete(externalPath);
             }
         }
 

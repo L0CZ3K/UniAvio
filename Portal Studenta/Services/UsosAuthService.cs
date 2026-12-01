@@ -86,6 +86,7 @@ namespace Portal_Studenta.Services
                     throw new TimeoutException("SecureStorage write timed out.");
                 }
                 await setTask;
+                Preferences.Default.Remove(key);
             }
             catch (Exception ex)
             {
@@ -246,15 +247,20 @@ namespace Portal_Studenta.Services
                 // 1. Zdobądź Request Token
                 var (requestToken, requestTokenSecret, proxyAuthorizeUrl) = await GetRequestTokenAsync();
 
-                // 2. Otwórz przeglądarkę dla użytkownika
+                // 2. Zweryfikuj adres URL i otwórz przeglądarkę dla użytkownika
                 string authUrl = !string.IsNullOrWhiteSpace(proxyAuthorizeUrl)
                     ? proxyAuthorizeUrl
                     : $"{BaseUrl}/services/oauth/authorize?oauth_token={requestToken}";
+
+                if (!IsAllowedAuthorizeUrl(authUrl, BaseUrl))
+                {
+                    throw new InvalidOperationException("Nieprawidłowy lub niezaufany adres URL autoryzacji USOS.");
+                }
                 
                 string verifier = "";
 
 #if WINDOWS
-                verifier = await AuthenticateViaWebViewAsync(authUrl, CallbackUrl);
+                verifier = await AuthenticateViaWebViewAsync(authUrl, CallbackUrl, requestToken);
 #else
                 try
                 {
@@ -266,6 +272,22 @@ namespace Portal_Studenta.Services
                             PrefersEphemeralWebBrowserSession = true
                         });
 
+                    string? returnedToken = null;
+                    if (authResult.Properties.TryGetValue("oauth_token", out var tokProp) && !string.IsNullOrWhiteSpace(tokProp))
+                    {
+                        returnedToken = tokProp;
+                    }
+                    else if (authResult.CallbackUri != null)
+                    {
+                        var cbQuery = HttpUtility.ParseQueryString(authResult.CallbackUri.Query);
+                        returnedToken = cbQuery["oauth_token"];
+                    }
+
+                    if (!ValidateCallbackToken(returnedToken, requestToken))
+                    {
+                        throw new InvalidOperationException("Odrzucono odpowiedź OAuth: niezgodny oauth_token.");
+                    }
+
                     if (authResult.Properties.TryGetValue("oauth_verifier", out var v) && !string.IsNullOrWhiteSpace(v))
                     {
                         verifier = v;
@@ -276,10 +298,10 @@ namespace Portal_Studenta.Services
                         verifier = query["oauth_verifier"] ?? "";
                     }
                 }
-                catch (Exception authEx) when (authEx is not TaskCanceledException)
+                catch (Exception authEx) when (authEx is not TaskCanceledException && authEx is not InvalidOperationException)
                 {
                     Console.WriteLine($"[UsosAuthService] WebAuthenticator błąd ({authEx.Message}), próba przez wbudowany WebView...");
-                    verifier = await AuthenticateViaWebViewAsync(authUrl, CallbackUrl);
+                    verifier = await AuthenticateViaWebViewAsync(authUrl, CallbackUrl, requestToken);
                 }
 #endif
 
@@ -321,7 +343,7 @@ namespace Portal_Studenta.Services
             }
         }
 
-        private Task<string> AuthenticateViaWebViewAsync(string authUrl, string callbackUrl)
+        private Task<string> AuthenticateViaWebViewAsync(string authUrl, string callbackUrl, string expectedRequestToken)
         {
             var tcs = new TaskCompletionSource<string>();
 
@@ -403,7 +425,7 @@ namespace Portal_Studenta.Services
                     {
                         try
                         {
-                            if (e.Url.StartsWith(callbackUrl))
+                            if (e.Url.StartsWith(callbackUrl, StringComparison.OrdinalIgnoreCase))
                             {
                                 e.Cancel = true;
                                 await SafePopModalAsync();
@@ -412,6 +434,12 @@ namespace Portal_Studenta.Services
                                 {
                                     var uri = new Uri(e.Url);
                                     var query = HttpUtility.ParseQueryString(uri.Query);
+                                    var returnedToken = query["oauth_token"];
+                                    if (!ValidateCallbackToken(returnedToken, expectedRequestToken))
+                                    {
+                                        tcs.TrySetException(new InvalidOperationException("Odrzucono odpowiedź OAuth: niezgodny oauth_token."));
+                                        return;
+                                    }
                                     var oauthVerifier = query["oauth_verifier"];
                                     tcs.TrySetResult(oauthVerifier!);
                                 }

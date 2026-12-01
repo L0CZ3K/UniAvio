@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -17,25 +18,94 @@ namespace Portal_Studenta.Services
     /// </summary>
     public class LocalNetworkCameraServer : IDisposable
     {
+        private static readonly HashSet<string> AllowedImageContentTypes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "image/jpeg",
+            "image/png",
+            "image/webp"
+        };
+
         private TcpListener? _listener;
         private CancellationTokenSource? _cts;
         private bool _isRunning;
         private readonly SemaphoreSlim _lock = new(1, 1);
+        private readonly SemaphoreSlim _connectionLimit = new(4, 4);
 
         public event Func<byte[], string, Task>? OnPhotoReceived;
 
         public int Port { get; private set; } = 5273;
         public string? LocalIpAddress { get; private set; }
-        public string AuthToken { get; set; } = Guid.NewGuid().ToString("N");
+        public string AuthToken { get; set; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         public string? EndpointUrl => !string.IsNullOrEmpty(LocalIpAddress) && _isRunning ? $"http://{LocalIpAddress}:{Port}" : null;
         public bool IsRunning => _isRunning;
         public volatile bool IsAcceptingPhotos = false;
+
+        /// <summary>
+        /// Weryfikuje, czy adres IPv4 należy do prywatnych zakresów RFC 1918 (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16).
+        /// </summary>
+        public static bool IsPrivateIpv4(IPAddress? ip)
+        {
+            if (ip == null || ip.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(ip))
+            {
+                return false;
+            }
+
+            var bytes = ip.GetAddressBytes();
+            if (bytes.Length != 4) return false;
+
+            if (bytes[0] == 10) return true;
+            if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return true;
+            if (bytes[0] == 192 && bytes[1] == 168) return true;
+
+            return false;
+        }
+
+        /// <summary>
+        /// Waliduje adres endpointu lokalnego serwera Wi-Fi (wyłącznie schemat http:// i literalny prywatny IPv4 RFC 1918).
+        /// Chroni przed atakami SSRF i wyciekiem AuthToken poza sieć LAN.
+        /// </summary>
+        public static bool IsValidPrivateEndpointUrl(string? endpointUrl)
+        {
+            if (string.IsNullOrWhiteSpace(endpointUrl)) return false;
+
+            if (!Uri.TryCreate(endpointUrl.Trim(), UriKind.Absolute, out var uri))
+            {
+                return false;
+            }
+
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                !string.IsNullOrEmpty(uri.UserInfo) ||
+                uri.HostNameType != UriHostNameType.IPv4 ||
+                uri.Port <= 0 || uri.Port > 65535)
+            {
+                return false;
+            }
+
+            return IPAddress.TryParse(uri.Host, out var ip) && IsPrivateIpv4(ip);
+        }
+
+        /// <summary>
+        /// Sprawdza, czy typ MIME obrazu znajduje się na ścisłej białej liście.
+        /// </summary>
+        public static bool IsAllowedImageContentType(string? contentType)
+        {
+            if (string.IsNullOrWhiteSpace(contentType)) return false;
+            return AllowedImageContentTypes.Contains(contentType.Trim());
+        }
+
+        private static bool AreTokensEqual(string? provided, string? expected)
+        {
+            if (string.IsNullOrEmpty(provided) || string.IsNullOrEmpty(expected)) return false;
+            var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
+            var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
+            return CryptographicOperations.FixedTimeEquals(providedHash, expectedHash);
+        }
 
         public static string? GetLocalIpAddress()
         {
             try
             {
-                // Preferuj interfejsy Wi-Fi (en0 / en1 na Macu) lub aktywne interfejsy Ethernet
+                // Preferuj interfejsy Wi-Fi (en0 / en1 na Macu) lub aktywne interfejsy Ethernet w sieci prywatnej RFC 1918
                 var interfaces = NetworkInterface.GetAllNetworkInterfaces()
                     .Where(ni => ni.OperationalStatus == OperationalStatus.Up &&
                                  ni.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
@@ -47,24 +117,18 @@ namespace Portal_Studenta.Services
                     var props = ni.GetIPProperties();
                     foreach (var ip in props.UnicastAddresses)
                     {
-                        if (ip.Address.AddressFamily == AddressFamily.InterNetwork &&
-                            !IPAddress.IsLoopback(ip.Address))
+                        if (IsPrivateIpv4(ip.Address))
                         {
-                            var str = ip.Address.ToString();
-                            // Wybierz typowy adres z sieci domowej / uczelnianej
-                            if (str.StartsWith("192.168.") || str.StartsWith("10.") || str.StartsWith("172."))
-                            {
-                                return str;
-                            }
+                            return ip.Address.ToString();
                         }
                     }
                 }
 
-                // Fallback na DNS host name
+                // Fallback na DNS host name (również wyłącznie prywatny RFC 1918)
                 var host = Dns.GetHostEntry(Dns.GetHostName());
                 foreach (var ip in host.AddressList)
                 {
-                    if (ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip))
+                    if (IsPrivateIpv4(ip))
                     {
                         return ip.ToString();
                     }
@@ -85,18 +149,20 @@ namespace Portal_Studenta.Services
                 if (_isRunning) return true;
 
                 LocalIpAddress = GetLocalIpAddress();
-                if (string.IsNullOrEmpty(LocalIpAddress))
+                if (string.IsNullOrEmpty(LocalIpAddress) ||
+                    !IPAddress.TryParse(LocalIpAddress, out var bindIp) ||
+                    !IsPrivateIpv4(bindIp))
                 {
-                    Console.WriteLine("[LocalNetworkCameraServer] Brak aktywnego adresu IP w sieci lokalnej.");
+                    Console.WriteLine("[LocalNetworkCameraServer] Brak aktywnego prywatnego adresu IP w sieci lokalnej.");
                     return false;
                 }
 
-                // Spróbuj portu preferowanego lub kolejnych 5 portów
+                // Binduj wyłącznie do prywatnego interfejsu LAN (zamiast IPAddress.Any)
                 for (int port = preferredPort; port < preferredPort + 5; port++)
                 {
                     try
                     {
-                        _listener = new TcpListener(IPAddress.Any, port);
+                        _listener = new TcpListener(bindIp, port);
                         _listener.Start();
                         Port = port;
                         _isRunning = true;
@@ -161,15 +227,29 @@ namespace Portal_Studenta.Services
                 try
                 {
                     var client = await _listener.AcceptTcpClientAsync(ct);
+                    if (!await _connectionLimit.WaitAsync(0, ct))
+                    {
+                        client.Dispose();
+                        continue;
+                    }
+
                     _ = Task.Run(async () =>
                     {
                         try
                         {
                             await HandleClientAsync(client, ct);
                         }
+                        catch (OperationCanceledException)
+                        {
+                            // Limit czasu klienta lub zatrzymanie serwera
+                        }
                         catch (Exception ex)
                         {
                             Console.WriteLine($"[LocalNetworkCameraServer] Błąd obsługi klienta: {ex.Message}");
+                        }
+                        finally
+                        {
+                            try { _connectionLimit.Release(); } catch (ObjectDisposedException) { }
                         }
                     }, ct);
                 }
@@ -190,21 +270,25 @@ namespace Portal_Studenta.Services
 
         private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
         {
+            using var clientCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            clientCts.CancelAfter(TimeSpan.FromSeconds(10));
+            var clientCt = clientCts.Token;
+
             using (client)
             using (var stream = client.GetStream())
             {
                 stream.ReadTimeout = 5000;
                 stream.WriteTimeout = 5000;
 
-                // Odczytaj nagłówki HTTP w pętli do bufora dynamicznego
+                // Odczytaj nagłówki HTTP w pętli do bufora dynamicznego z limitem czasu (ochrona przed Slowloris)
                 using var headerMs = new MemoryStream();
                 var readChunk = new byte[4096];
                 int headerEndIndex = -1;
                 const int maxHeaderSize = 64 * 1024; // 64 KB limit na nagłówki HTTP
 
-                while (!ct.IsCancellationRequested && headerMs.Length < maxHeaderSize)
+                while (!clientCt.IsCancellationRequested && headerMs.Length < maxHeaderSize)
                 {
-                    var read = await stream.ReadAsync(readChunk.AsMemory(0, readChunk.Length), ct);
+                    var read = await stream.ReadAsync(readChunk.AsMemory(0, readChunk.Length), clientCt);
                     if (read == 0) break;
 
                     headerMs.Write(readChunk, 0, read);
@@ -225,70 +309,88 @@ namespace Portal_Studenta.Services
                 var lines = headersText.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
                 if (lines.Length == 0) return;
 
-                var requestLine = lines[0]; // np. "POST /api/upload_whiteboard HTTP/1.1"
+                var reqParts = lines[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var method = reqParts.Length > 0 ? reqParts[0].ToUpperInvariant() : string.Empty;
+                var rawPath = reqParts.Length > 1 ? reqParts[1] : string.Empty;
+                var qIdx = rawPath.IndexOf('?');
+                var path = qIdx >= 0 ? rawPath.Substring(0, qIdx) : rawPath;
 
-                // Obsługa CORS OPTIONS (Preflight)
-                if (requestLine.StartsWith("OPTIONS", StringComparison.OrdinalIgnoreCase))
-                {
-                    var corsResp = "HTTP/1.1 204 No Content\r\n" +
-                                   "Access-Control-Allow-Origin: *\r\n" +
-                                   "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n" +
-                                   "Access-Control-Allow-Headers: Content-Type, X-Auth-Token\r\n" +
-                                   "Content-Length: 0\r\n" +
-                                   "Connection: close\r\n\r\n";
-                    var corsBytes = Encoding.UTF8.GetBytes(corsResp);
-                    await stream.WriteAsync(corsBytes.AsMemory(0, corsBytes.Length), ct);
-                    return;
-                }
-
-                // Obsługa Ping / Health-check (sprawdzanie czy PC rzeczywiście żyje w sieci i czy nasłuchuje)
-                if (requestLine.StartsWith("GET /api/ping", StringComparison.OrdinalIgnoreCase) ||
-                    requestLine.StartsWith("HEAD", StringComparison.OrdinalIgnoreCase))
+                // Obsługa Ping / Health-check (bez Access-Control-Allow-Origin: *)
+                if ((method == "GET" || method == "HEAD") &&
+                    string.Equals(path, "/api/ping", StringComparison.OrdinalIgnoreCase))
                 {
                     var pingJson = "{\"pong\":true,\"listening\":" + (IsAcceptingPhotos ? "true" : "false") + "}";
                     var pingResp = "HTTP/1.1 200 OK\r\n" +
-                                   "Access-Control-Allow-Origin: *\r\n" +
                                    "Content-Type: application/json\r\n" +
                                    "Connection: close\r\n\r\n" +
                                    pingJson;
                     var pingBytes = Encoding.UTF8.GetBytes(pingResp);
-                    await stream.WriteAsync(pingBytes.AsMemory(0, pingBytes.Length), ct);
+                    await stream.WriteAsync(pingBytes.AsMemory(0, pingBytes.Length), clientCt);
                     return;
                 }
 
-                // Sprawdź czy PC aktywnie nasłuchuje (czy użytkownik kliknął «Z telefonu»)
+                // Odrzuć nieobsługiwane metody i ścieżki PRZED odczytem ciała żądania
+                if (!string.Equals(method, "POST", StringComparison.Ordinal) ||
+                    !string.Equals(path, "/api/upload_whiteboard", StringComparison.OrdinalIgnoreCase))
+                {
+                    var notFoundResp = "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(notFoundResp).AsMemory(), clientCt);
+                    return;
+                }
+
+                // Odczytaj nagłówki X-Auth-Token, Content-Length oraz Content-Type przed alokacją bufora ciała
+                int contentLength = 0;
+                string? receivedHeaderToken = null;
+                string headerContentType = "image/jpeg";
+                foreach (var line in lines.Skip(1))
+                {
+                    var colonIdx = line.IndexOf(':');
+                    if (colonIdx <= 0) continue;
+                    var headerName = line.Substring(0, colonIdx).Trim();
+                    var headerVal = line.Substring(colonIdx + 1).Trim();
+
+                    if (headerName.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int.TryParse(headerVal, out contentLength);
+                    }
+                    else if (headerName.Equals("X-Auth-Token", StringComparison.OrdinalIgnoreCase))
+                    {
+                        receivedHeaderToken = headerVal;
+                    }
+                    else if (headerName.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var semiIdx = headerVal.IndexOf(';');
+                        headerContentType = (semiIdx >= 0 ? headerVal.Substring(0, semiIdx) : headerVal).Trim();
+                    }
+                }
+
+                // Bezwzględna weryfikacja X-Auth-Token PRZED alokacją pamięci i odczytem ciała żądania (ochrona przed OOM DoS)
+                if (!AreTokensEqual(receivedHeaderToken, AuthToken))
+                {
+                    Console.WriteLine("[LocalNetworkCameraServer] Odrzucono nieautoryzowane żądanie Wi-Fi (brak lub niepoprawny X-Auth-Token).");
+                    var unauthResp = "HTTP/1.1 401 Unauthorized\r\n" +
+                                     "Content-Type: application/json\r\n" +
+                                     "Connection: close\r\n\r\n" +
+                                     "{\"error\":\"Invalid or missing session token\"}";
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(unauthResp).AsMemory(), clientCt);
+                    return;
+                }
+
+                // Sprawdź czy PC aktywnie nasłuchuje (czy modal «Z telefonu» jest otwarty)
                 if (!IsAcceptingPhotos)
                 {
                     var notListeningResp = "HTTP/1.1 409 Conflict\r\n" +
-                                           "Access-Control-Allow-Origin: *\r\n" +
                                            "Content-Type: application/json\r\n" +
                                            "Connection: close\r\n\r\n" +
                                            "{\"error\":\"PC_NOT_LISTENING\",\"message\":\"Komputer nie oczekuje obecnie na zdjęcie (kliknij «Z telefonu» na PC).\"}";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(notListeningResp).AsMemory(), ct);
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(notListeningResp).AsMemory(), clientCt);
                     return;
-                }
-
-                // Odczytaj Content-Length i nagłówek X-Auth-Token
-                int contentLength = 0;
-                string? receivedHeaderToken = null;
-                foreach (var line in lines)
-                {
-                    if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var parts = line.Split(':');
-                        if (parts.Length > 1) int.TryParse(parts[1].Trim(), out contentLength);
-                    }
-                    else if (line.StartsWith("X-Auth-Token:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var parts = line.Split(':');
-                        if (parts.Length > 1) receivedHeaderToken = parts[1].Trim();
-                    }
                 }
 
                 if (contentLength <= 0 || contentLength > 25 * 1024 * 1024) // Maksymalnie 25 MB
                 {
                     var badReq = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(badReq).AsMemory(), ct);
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(badReq).AsMemory(), clientCt);
                     return;
                 }
 
@@ -299,14 +401,14 @@ namespace Portal_Studenta.Services
                 var initialBodyBytes = totalHeaderBytes - initialBodyOffset;
                 if (initialBodyBytes > 0)
                 {
-                    bodyMs.Write(allHeaderBytes, initialBodyOffset, initialBodyBytes);
+                    bodyMs.Write(allHeaderBytes, initialBodyOffset, Math.Min(initialBodyBytes, contentLength));
                 }
 
-                var remaining = contentLength - initialBodyBytes;
+                var remaining = contentLength - (int)bodyMs.Length;
                 var chunk = new byte[8192];
                 while (remaining > 0)
                 {
-                    var read = await stream.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, remaining)), ct);
+                    var read = await stream.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, remaining)), clientCt);
                     if (read == 0) break;
                     bodyMs.Write(chunk, 0, read);
                     remaining -= read;
@@ -314,45 +416,48 @@ namespace Portal_Studenta.Services
 
                 var bodyBytes = bodyMs.ToArray();
                 byte[]? finalPhotoBytes = null;
-                string contentType = "image/jpeg";
-                string? clientToken = receivedHeaderToken;
+                string contentType = headerContentType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
+                    ? "image/jpeg"
+                    : headerContentType;
 
                 // Sprawdź czy body to JSON z base64
-                try
+                if (headerContentType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
                 {
-                    using var doc = JsonDocument.Parse(bodyBytes);
-                    if (doc.RootElement.TryGetProperty("token", out var tokProp))
+                    try
                     {
-                        clientToken = tokProp.GetString();
-                    }
-                    if (doc.RootElement.TryGetProperty("base64", out var b64Prop))
-                    {
-                        var b64 = b64Prop.GetString();
-                        if (!string.IsNullOrEmpty(b64))
+                        using var doc = JsonDocument.Parse(bodyBytes);
+                        if (doc.RootElement.TryGetProperty("base64", out var b64Prop))
                         {
-                            finalPhotoBytes = Convert.FromBase64String(b64);
+                            var b64 = b64Prop.GetString();
+                            if (!string.IsNullOrEmpty(b64))
+                            {
+                                finalPhotoBytes = Convert.FromBase64String(b64);
+                            }
+                        }
+                        if (doc.RootElement.TryGetProperty("contentType", out var ctProp))
+                        {
+                            contentType = ctProp.GetString() ?? "image/jpeg";
                         }
                     }
-                    if (doc.RootElement.TryGetProperty("contentType", out var ctProp))
+                    catch
                     {
-                        contentType = ctProp.GetString() ?? "image/jpeg";
+                        var badJsonResp = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
+                        await stream.WriteAsync(Encoding.UTF8.GetBytes(badJsonResp).AsMemory(), clientCt);
+                        return;
                     }
                 }
-                catch
+                else
                 {
-                    // Body to surowe bajty obrazka JPEG/PNG
                     finalPhotoBytes = bodyBytes;
                 }
 
-                // Bezpieczeństwo w sieci lokalnej: bezwzględna weryfikacja tokena parowania urządzeń (jeśli skonfigurowano AuthToken)
-                if (!string.IsNullOrEmpty(AuthToken) && !string.Equals(AuthToken, clientToken, StringComparison.Ordinal))
+                if (!IsAllowedImageContentType(contentType))
                 {
-                    Console.WriteLine("[LocalNetworkCameraServer] Odrzucono nieautoryzowane żądanie Wi-Fi (brak lub niepoprawny token).");
-                    var unauthResp = "HTTP/1.1 401 Unauthorized\r\n" +
-                                     "Content-Type: application/json\r\n" +
-                                     "Connection: close\r\n\r\n" +
-                                     "{\"error\":\"Invalid or missing session token\"}";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(unauthResp).AsMemory(), ct);
+                    var unsupportedResp = "HTTP/1.1 415 Unsupported Media Type\r\n" +
+                                          "Content-Type: application/json\r\n" +
+                                          "Connection: close\r\n\r\n" +
+                                          "{\"error\":\"Unsupported contentType\"}";
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(unsupportedResp).AsMemory(), clientCt);
                     return;
                 }
 
@@ -361,16 +466,15 @@ namespace Portal_Studenta.Services
                     await OnPhotoReceived.Invoke(finalPhotoBytes, contentType);
 
                     var okResp = "HTTP/1.1 200 OK\r\n" +
-                                 "Access-Control-Allow-Origin: *\r\n" +
                                  "Content-Type: application/json\r\n" +
                                  "Connection: close\r\n\r\n" +
                                  "{\"success\":true,\"message\":\"Photo received over Wi-Fi\"}";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(okResp).AsMemory(), ct);
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(okResp).AsMemory(), clientCt);
                 }
                 else
                 {
-                    var errResp = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n";
-                    await stream.WriteAsync(Encoding.UTF8.GetBytes(errResp).AsMemory(), ct);
+                    var errResp = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n";
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(errResp).AsMemory(), clientCt);
                 }
             }
         }
@@ -401,6 +505,11 @@ namespace Portal_Studenta.Services
                 return false;
             }
 
+            if (!IsValidPrivateEndpointUrl(endpointUrl) || !IsAllowedImageContentType(contentType))
+            {
+                return false;
+            }
+
             try
             {
                 var payload = JsonSerializer.Serialize(new
@@ -410,7 +519,7 @@ namespace Portal_Studenta.Services
                     token = authToken
                 });
 
-                var url = endpointUrl.TrimEnd('/') + "/api/upload_whiteboard";
+                var url = endpointUrl.Trim().TrimEnd('/') + "/api/upload_whiteboard";
                 using var request = new HttpRequestMessage(HttpMethod.Post, url)
                 {
                     Content = new StringContent(payload, Encoding.UTF8, "application/json")
@@ -435,10 +544,10 @@ namespace Portal_Studenta.Services
         /// </summary>
         public static async Task<(bool alive, bool isListening)> PingWithStatusAsync(string endpointUrl)
         {
-            if (string.IsNullOrWhiteSpace(endpointUrl)) return (false, false);
+            if (!IsValidPrivateEndpointUrl(endpointUrl)) return (false, false);
             try
             {
-                var url = endpointUrl.TrimEnd('/') + "/api/ping";
+                var url = endpointUrl.Trim().TrimEnd('/') + "/api/ping";
                 using var response = await SharedPingClient.GetAsync(url);
                 if (!response.IsSuccessStatusCode) return (false, false);
 
@@ -482,6 +591,7 @@ namespace Portal_Studenta.Services
         {
             Stop();
             _lock.Dispose();
+            _connectionLimit.Dispose();
             _cts?.Dispose();
         }
     }

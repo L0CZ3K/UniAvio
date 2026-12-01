@@ -169,31 +169,55 @@ window.notesEditor = {
         });
         editorEl.addEventListener('touchend', function () { self.saveSelection(); });
 
-        // Wklejanie ze schowka (obsługa wklejania obrazów przez Cmd+V / Ctrl+V)
+        // Wklejanie ze schowka (sanitizacja HTML/tekstu oraz obsługa obrazów z limitem rozmiaru 15 MB)
         editorEl.addEventListener('paste', function (e) {
             var clipboardData = e.clipboardData || window.clipboardData;
             if (!clipboardData) return;
+
+            var MAX_PASTED_IMAGE_BYTES = 15 * 1024 * 1024;
+            var ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
             var items = clipboardData.items;
             if (items) {
                 for (var i = 0; i < items.length; i++) {
                     if (items[i].type && items[i].type.indexOf('image/') === 0) {
+                        e.preventDefault();
+                        var mime = items[i].type.toLowerCase();
+                        if (ALLOWED_IMAGE_TYPES.indexOf(mime) === -1) {
+                            return;
+                        }
                         var file = items[i].getAsFile();
-                        if (file) {
-                            e.preventDefault();
+                        if (file && file.size > 0 && file.size <= MAX_PASTED_IMAGE_BYTES) {
                             self.saveSelection();
                             var reader = new FileReader();
                             reader.onload = function (evt) {
                                 var base64 = evt.target.result;
                                 if (self.currentDotNetHelper) {
-                                    self.currentDotNetHelper.invokeMethodAsync('OnClipboardImagePasted', base64, file.type, file.name || 'wklejony_obraz.png');
+                                    self.currentDotNetHelper.invokeMethodAsync('OnClipboardImagePasted', base64, mime, file.name || 'wklejony_obraz.png');
                                 }
                             };
                             reader.readAsDataURL(file);
-                            return;
                         }
+                        return;
                     }
                 }
+            }
+
+            e.preventDefault();
+            var pastedHtml = clipboardData.getData('text/html');
+            if (pastedHtml && pastedHtml.trim().length > 0) {
+                var safeHtml = self.sanitizeHtml(pastedHtml);
+                if (safeHtml) {
+                    document.execCommand('insertHTML', false, safeHtml);
+                    self.notifyContentChanged();
+                    return;
+                }
+            }
+
+            var plainText = clipboardData.getData('text/plain') || '';
+            if (plainText) {
+                document.execCommand('insertText', false, plainText);
+                self.notifyContentChanged();
             }
         });
 
@@ -338,7 +362,7 @@ window.notesEditor = {
                         // Utwórz nowy punkt checklisty poniżej
                         var newItem = document.createElement('div');
                         newItem.className = 'notes-checklist-item';
-                        newItem.innerHTML = '<input type="checkbox" onchange="window.notesEditor.onChecklistToggle(this)"><span>&nbsp;</span>';
+                        newItem.innerHTML = '<input type="checkbox"><span>&nbsp;</span>';
 
                         if (checkItem.nextSibling) {
                             checkItem.parentNode.insertBefore(newItem, checkItem.nextSibling);
@@ -540,26 +564,121 @@ window.notesEditor = {
     },
 
     /**
-     * Sanitizes untrusted HTML by removing executable tags, event handlers, and javascript: URIs.
+     * Sanitizes untrusted HTML using a strict whitelist of tags and attributes.
      */
     sanitizeHtml: function (dirtyHtml) {
         if (!dirtyHtml) return '';
         try {
-            const parser = new DOMParser();
-            const doc = parser.parseFromString(dirtyHtml, 'text/html');
-            doc.querySelectorAll('script, iframe, object, embed, form, meta, base, link').forEach(function (el) {
-                el.remove();
-            });
-            doc.querySelectorAll('*').forEach(function (el) {
-                const attrs = Array.from(el.attributes || []);
-                for (let i = 0; i < attrs.length; i++) {
-                    const name = attrs[i].name.toLowerCase();
-                    const val = (attrs[i].value || '').trim().toLowerCase();
-                    if (name.startsWith('on') || ((name === 'src' || name === 'href' || name === 'xlink:href') && val.startsWith('javascript:'))) {
-                        el.removeAttribute(attrs[i].name);
+            var ALLOWED_TAGS = {
+                P: true, BR: true, H1: true, H2: true, B: true, STRONG: true,
+                I: true, EM: true, U: true, S: true, STRIKE: true, UL: true,
+                OL: true, LI: true, BLOCKQUOTE: true, DIV: true, SPAN: true,
+                MARK: true, PRE: true, CODE: true, INPUT: true, SELECT: true,
+                OPTION: true, BUTTON: true, IMG: true
+            };
+            var DROP_ENTIRELY_TAGS = {
+                STYLE: true, SVG: true, MATH: true, TEMPLATE: true, SCRIPT: true,
+                IFRAME: true, OBJECT: true, EMBED: true, FORM: true, META: true,
+                BASE: true, LINK: true, NOSCRIPT: true, TITLE: true, TEXTAREA: true,
+                AUDIO: true, VIDEO: true, SOURCE: true, CANVAS: true, APPLET: true
+            };
+            var ALLOWED_ATTRS = {
+                'class': true,
+                'data-attachment-id': true,
+                'data-lang': true,
+                'contenteditable': true,
+                'spellcheck': true,
+                'type': true,
+                'checked': true,
+                'value': true,
+                'selected': true,
+                'title': true,
+                'alt': true,
+                'src': true
+            };
+            var SAFE_DATA_IMAGE_REGEX = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+            var SAFE_ATT_ID_REGEX = /^[a-zA-Z0-9_-]{1,80}$/;
+
+            function sanitizeNode(node) {
+                var children = Array.from(node.childNodes || []);
+                for (var i = 0; i < children.length; i++) {
+                    var child = children[i];
+                    if (child.nodeType === 8) { // Comment node
+                        node.removeChild(child);
+                        continue;
+                    }
+                    if (child.nodeType !== 1) {
+                        continue;
+                    }
+
+                    var tag = (child.tagName || '').toUpperCase();
+                    if (DROP_ENTIRELY_TAGS[tag]) {
+                        node.removeChild(child);
+                        continue;
+                    }
+
+                    sanitizeNode(child);
+
+                    if (!ALLOWED_TAGS[tag]) {
+                        // Unwrap unlisted safe container tags while preserving sanitized inner nodes
+                        while (child.firstChild) {
+                            node.insertBefore(child.firstChild, child);
+                        }
+                        node.removeChild(child);
+                        continue;
+                    }
+
+                    if (tag === 'INPUT') {
+                        var inputType = (child.getAttribute('type') || '').trim().toLowerCase();
+                        if (inputType !== 'checkbox') {
+                            node.removeChild(child);
+                            continue;
+                        }
+                    }
+
+                    var attrs = Array.from(child.attributes || []);
+                    for (var a = 0; a < attrs.length; a++) {
+                        var attrName = attrs[a].name.toLowerCase();
+                        var attrVal = attrs[a].value || '';
+
+                        if (!ALLOWED_ATTRS[attrName]) {
+                            child.removeAttribute(attrs[a].name);
+                            continue;
+                        }
+
+                        if (attrName === 'src') {
+                            var cleanSrc = attrVal.replace(/[\x00-\x1F\x7F]/g, '').trim();
+                            if (tag !== 'IMG' || !SAFE_DATA_IMAGE_REGEX.test(cleanSrc)) {
+                                child.removeAttribute(attrs[a].name);
+                            } else {
+                                child.setAttribute('src', cleanSrc);
+                            }
+                            continue;
+                        }
+
+                        if (attrName === 'data-attachment-id') {
+                            if (!SAFE_ATT_ID_REGEX.test(attrVal.trim())) {
+                                child.removeAttribute(attrs[a].name);
+                            }
+                            continue;
+                        }
+
+                        if (attrName === 'type') {
+                            if (tag === 'INPUT') {
+                                child.setAttribute('type', 'checkbox');
+                            } else if (tag === 'BUTTON') {
+                                child.setAttribute('type', 'button');
+                            } else {
+                                child.removeAttribute(attrs[a].name);
+                            }
+                        }
                     }
                 }
-            });
+            }
+
+            var parser = new DOMParser();
+            var doc = parser.parseFromString(dirtyHtml, 'text/html');
+            sanitizeNode(doc.body);
             return doc.body.innerHTML;
         } catch (e) {
             return '';
@@ -642,8 +761,14 @@ window.notesEditor = {
      * to avoid focus loss or silent failures of deprecated document.execCommand.
      */
     insertInlineImage: function (attachmentId, dataUri, altText) {
-        if (!this.editorEl) return;
-        this.editorEl.focus();
+        if (!this.editorEl || !this.editorEl.isConnected) {
+            this.editorEl = document.querySelector('.notes-rich-editor');
+        }
+        if (!this.editorEl) return false;
+
+        try {
+            this.editorEl.focus();
+        } catch (e) {}
 
         var alt = altText || 'Zdjęcie tablicy';
         var p = document.createElement('p');
@@ -660,18 +785,35 @@ window.notesEditor = {
         var sel = window.getSelection();
         var rangeToUse = null;
 
-        if (this.savedRange && this.editorEl.contains(this.savedRange.commonAncestorContainer)) {
+        if (this.savedRange &&
+            this.savedRange.commonAncestorContainer &&
+            this.editorEl.contains(this.savedRange.commonAncestorContainer)) {
             rangeToUse = this.savedRange;
-        } else if (sel && sel.rangeCount > 0 && this.editorEl.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        } else if (sel &&
+                   sel.rangeCount > 0 &&
+                   sel.getRangeAt(0).commonAncestorContainer &&
+                   this.editorEl.contains(sel.getRangeAt(0).commonAncestorContainer)) {
             rangeToUse = sel.getRangeAt(0);
         }
 
+        var insertedViaRange = false;
         if (rangeToUse) {
-            rangeToUse.deleteContents();
-            rangeToUse.insertNode(pSpacing);
-            rangeToUse.insertNode(p);
+            try {
+                rangeToUse.deleteContents();
+                rangeToUse.insertNode(pSpacing);
+                rangeToUse.insertNode(p);
+                insertedViaRange = true;
+            } catch (e) {
+                insertedViaRange = false;
+            }
+        }
 
-            // Ustaw kursor w nowo utworzonym akapicie poniżej zdjęcia
+        if (!insertedViaRange) {
+            this.editorEl.appendChild(p);
+            this.editorEl.appendChild(pSpacing);
+        }
+
+        try {
             var newRange = document.createRange();
             newRange.selectNodeContents(pSpacing);
             newRange.collapse(false);
@@ -680,32 +822,21 @@ window.notesEditor = {
                 sel.addRange(newRange);
             }
             this.savedRange = newRange.cloneRange();
-        } else {
-            this.editorEl.appendChild(p);
-            this.editorEl.appendChild(pSpacing);
-
-            var endRange = document.createRange();
-            endRange.selectNodeContents(pSpacing);
-            endRange.collapse(false);
-            if (sel) {
-                sel.removeAllRanges();
-                sel.addRange(endRange);
-            }
-            this.savedRange = endRange.cloneRange();
-        }
+        } catch (e) {}
 
         try {
             img.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (e) {}
 
         this.notifyContentChanged();
+        return true;
     },
 
     /**
      * Inserts a new interactive checklist item.
      */
     insertChecklist: function () {
-        var html = '<div class="notes-checklist-item"><input type="checkbox" onchange="window.notesEditor.onChecklistToggle(this)"><span>Nowe zadanie...</span></div><p><br></p>';
+        var html = '<div class="notes-checklist-item"><input type="checkbox"><span>Nowe zadanie...</span></div><p><br></p>';
         document.execCommand('insertHTML', false, html);
         this.notifyContentChanged();
     },

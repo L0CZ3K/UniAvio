@@ -18,7 +18,7 @@ namespace Portal_Studenta.Services
         private static readonly HttpClient _restClient = new() { Timeout = TimeSpan.FromSeconds(20) };
 
         private sealed record MembershipSubscription(string AlbumNumber, Action<UserMembership?> OnUpdated);
-        private sealed record DeletionSubscription(string Key, string AlbumNumber, string? SecondaryId, DateTime? SessionStartedAt, Action OnDeleted);
+        private sealed record DeletionSubscription(string Key, string AlbumNumber, DateTime? SessionStartedAt, Action OnDeleted);
 
         private readonly FirebaseClient _firebase;
         private readonly FirebaseAuthService? _authService;
@@ -26,6 +26,8 @@ namespace Portal_Studenta.Services
         private readonly Dictionary<string, DeletionSubscription> _deletionSubscriptions = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<Func<CancellationToken, Task>> _reactivePollCallbacks = new();
         private readonly SemaphoreSlim _subscriptionsPollLock = new(1, 1);
+
+        public string? AuthenticatedUid => _authService?.CurrentUid;
 
         public FirebaseService(FirebaseAuthService? authService = null)
         {
@@ -138,26 +140,26 @@ namespace Portal_Studenta.Services
                 ? SanitizeKey(universityCode).ToLowerInvariant()
                 : "polsl";
 
-            // 1. Sprawdź lokalną pamięć podręczną Preferences na wypadek braku sieci (bez nadpisywania lokalnych ustawień proxy / WebApiKey)
+            // 1. Sprawdź lokalną pamięć podręczną Preferences na wypadek braku sieci (bez przechowywania ConsumerSecret)
             try
             {
+                Preferences.Default.Remove($"cached_usos_secret_{code}");
                 var cachedKey = Preferences.Default.Get($"cached_usos_key_{code}", string.Empty);
-                var cachedSecret = Preferences.Default.Get($"cached_usos_secret_{code}", string.Empty);
                 var cachedProxy = Preferences.Default.Get($"cached_usos_proxy_{code}", string.Empty);
                 var cachedFirebaseApiKey = Preferences.Default.Get("cached_firebase_web_api_key", string.Empty);
 
                 if (!string.IsNullOrWhiteSpace(cachedKey) && (UsosSecrets.ConsumerKey == "DUMMY_CONSUMER_KEY" || string.IsNullOrWhiteSpace(UsosSecrets.ConsumerKey)))
                 {
                     UsosSecrets.ConsumerKey = cachedKey;
-                    if (!string.IsNullOrWhiteSpace(cachedSecret))
-                    {
-                        UsosSecrets.ConsumerSecret = cachedSecret;
-                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(UsosSecrets.OAuthProxyBaseUrl) && !string.IsNullOrWhiteSpace(cachedProxy))
                 {
                     UsosSecrets.OAuthProxyBaseUrl = cachedProxy;
+                    if (string.IsNullOrWhiteSpace(UsosSecrets.OAuthProxyBaseUrl))
+                    {
+                        Preferences.Default.Remove($"cached_usos_proxy_{code}");
+                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(UsosSecrets.FirebaseWebApiKey) && !string.IsNullOrWhiteSpace(cachedFirebaseApiKey))
@@ -167,7 +169,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[FirebaseService] Błąd odczytu lokalnej pamięci podręcznej USOS ({code}): {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"[FirebaseService] Błąd odczytu lokalnej pamięci podręcznej USOS ({code}): {FormatFirebaseError(ex)}");
             }
 
             // 2. Pobierz najnowszą konfigurację online z Firebase
@@ -199,12 +201,19 @@ namespace Portal_Studenta.Services
                     if (!string.IsNullOrWhiteSpace(config.ConsumerSecret))
                     {
                         UsosSecrets.ConsumerSecret = config.ConsumerSecret;
-                        Preferences.Default.Set($"cached_usos_secret_{code}", config.ConsumerSecret);
                     }
+                    Preferences.Default.Remove($"cached_usos_secret_{code}");
                     if (!string.IsNullOrWhiteSpace(config.OAuthProxyBaseUrl))
                     {
                         UsosSecrets.OAuthProxyBaseUrl = config.OAuthProxyBaseUrl;
-                        Preferences.Default.Set($"cached_usos_proxy_{code}", UsosSecrets.OAuthProxyBaseUrl);
+                        if (!string.IsNullOrWhiteSpace(UsosSecrets.OAuthProxyBaseUrl))
+                        {
+                            Preferences.Default.Set($"cached_usos_proxy_{code}", UsosSecrets.OAuthProxyBaseUrl);
+                        }
+                        else
+                        {
+                            Preferences.Default.Remove($"cached_usos_proxy_{code}");
+                        }
                     }
                     if (!string.IsNullOrWhiteSpace(config.FirebaseWebApiKey))
                     {
@@ -217,7 +226,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[FirebaseService] Nie udało się pobrać konfiguracji USOS ({code}) z Firebase: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"[FirebaseService] Nie udało się pobrać konfiguracji USOS ({code}) z Firebase: {FormatFirebaseError(ex)}");
             }
 
             return false;
@@ -228,19 +237,83 @@ namespace Portal_Studenta.Services
         public static string SanitizeKey(string key) => FirebaseSecurityHelper.SanitizeKey(key);
 
         /// <summary>
+        /// Formatuje wyjątek z Firebase RTDB w sposób bezpieczny dla logów (maskuje parametry <c>?auth=...</c> i <c>?key=...</c>).
+        /// </summary>
+        /// <param name="ex">Wyjątek zwrócony przez klienta Firebase lub sieć.</param>
+        /// <returns>Czytelny opis błędu pozbawiony tokenów.</returns>
+        public static string FormatFirebaseError(Exception ex) => FirebaseSecurityHelper.FormatSafeError(ex);
+
+        /// <summary>
+        /// Rozwiązuje identyfikator użytkownika zgodny z <c>auth.uid</c> w regułach RTDB (priorytet: <see cref="AuthenticatedUid"/>, następnie numer albumu, nigdy <c>usosId</c>).
+        /// </summary>
+        /// <param name="fallbackAlbumNumber">Opcjonalny numer albumu przekazany przez warstwę wywołującą.</param>
+        /// <returns>Oczyszczony identyfikator UID użytkownika lub pusty ciąg znaków.</returns>
+        public string ResolveCurrentUserUid(string? fallbackAlbumNumber = null)
+        {
+            string? storedStudentNumber = null;
+            string? storedUsosId = null;
+
+            try
+            {
+                storedStudentNumber = Preferences.Default.Get("user_student_number", string.Empty);
+                storedUsosId = Preferences.Default.Get("user_usos_id", string.Empty);
+            }
+            catch
+            {
+                // Ignoruj w kontekście testów bez zainicjalizowanego MAUI Preferences
+            }
+
+            return FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                AuthenticatedUid,
+                fallbackAlbumNumber,
+                storedStudentNumber,
+                storedUsosId);
+        }
+
+        private async Task<string> ResolveCurrentUserUidAsync(string? fallbackAlbumNumber = null)
+        {
+            if (!string.IsNullOrWhiteSpace(AuthenticatedUid))
+            {
+                var direct = FirebaseSecurityHelper.ResolveAuthorizedUserId(AuthenticatedUid, null, null, null);
+                if (!string.IsNullOrEmpty(direct)) return direct;
+            }
+
+            if (_authService != null)
+            {
+                try
+                {
+                    await _authService.GetValidIdTokenAsync();
+                    if (!string.IsNullOrWhiteSpace(AuthenticatedUid))
+                    {
+                        var refreshed = FirebaseSecurityHelper.ResolveAuthorizedUserId(AuthenticatedUid, null, null, null);
+                        if (!string.IsNullOrEmpty(refreshed)) return refreshed;
+                    }
+                }
+                catch
+                {
+                    // W trybie offline przejdź bezpiecznie do lokalnego numeru albumu
+                }
+            }
+
+            return ResolveCurrentUserUid(fallbackAlbumNumber);
+        }
+
+        private bool IsCurrentUserUid(string? targetId)
+        {
+            if (string.IsNullOrWhiteSpace(targetId)) return false;
+            var currentUid = ResolveCurrentUserUid();
+            if (string.IsNullOrEmpty(currentUid)) return false;
+
+            var sanitizedTarget = SanitizeKey(targetId);
+            return sanitizedTarget.Equals(currentUid, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
         /// Kod grupy: 5–12 znaków, wyłącznie A–Z i 0–9 (bez znaków niedozwolonych w kluczach Firebase).
         /// </summary>
         public static bool IsValidGroupCode(string? code) => FirebaseSecurityHelper.IsValidGroupCode(code);
 
         public static string GenerateRandomGroupCode(int length = 6) => FirebaseSecurityHelper.GenerateRandomGroupCode(length);
-
-        private static HashSet<string> CollectSanitizedIds(string? albumNumber, string? secondaryId)
-        {
-            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(albumNumber)) ids.Add(SanitizeKey(albumNumber));
-            if (!string.IsNullOrWhiteSpace(secondaryId)) ids.Add(SanitizeKey(secondaryId));
-            return ids;
-        }
 
         /// <summary>
         /// Atomowo tworzy węzeł tylko wtedy, gdy jeszcze nie istnieje (REST: X-Firebase-ETag + if-match).
@@ -305,7 +378,7 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[FirebaseService] Błąd synchronizacji członkostwa ({entry.AlbumNumber}): {ex.Message}");
+                        Console.WriteLine($"[FirebaseService] Błąd synchronizacji członkostwa: {FormatFirebaseError(ex)}");
                     }
                 }
 
@@ -320,7 +393,7 @@ namespace Portal_Studenta.Services
                     cancellationToken.ThrowIfCancellationRequested();
                     try
                     {
-                        bool isDeleted = await IsUserAccountDeletedAsync(entry.AlbumNumber, entry.SecondaryId, entry.SessionStartedAt);
+                        bool isDeleted = await IsUserAccountDeletedAsync(entry.AlbumNumber, null, entry.SessionStartedAt);
                         if (isDeleted)
                         {
                             lock (_deletionSubscriptions)
@@ -336,7 +409,7 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[FirebaseService] Błąd sprawdzania usunięcia konta w tle: {ex.Message}");
+                        Console.WriteLine($"[FirebaseService] Błąd sprawdzania usunięcia konta w tle: {FormatFirebaseError(ex)}");
                     }
                 }
 
@@ -359,7 +432,7 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[FirebaseService] Błąd reaktywnego odpytywania subskrypcji: {ex.Message}");
+                        Console.WriteLine($"[FirebaseService] Błąd reaktywnego odpytywania subskrypcji: {FormatFirebaseError(ex)}");
                     }
                 }
             }

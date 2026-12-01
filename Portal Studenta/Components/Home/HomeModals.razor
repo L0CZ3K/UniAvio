@@ -4,6 +4,7 @@
 <!-- Modale -->
 @if (IsLessonModalOpen && SelectedLesson != null)
 {
+    var lecturers = ScheduleLogic.GetLessonLecturers(SelectedLesson);
     <div class="modal-overlay active" @onclick="OnClose">
         <div class="modal-content" @onclick:stopPropagation="true">
             <div class="modal-sheet-handle"></div>
@@ -22,19 +23,31 @@
             <div class="modal-info-box">
                 <div class="modal-info-row">
                     <span class="modal-info-label">🕒 @(CurrentLang == "en-US" ? "Time:" : "Godzina:")</span>
-                    <span>@SelectedLesson.Start.ToString("dd.MM.yyyy") | @SelectedLesson.Start.ToString("HH:mm") – @SelectedLesson.End.ToString("HH:mm")</span>
+                    <span class="modal-info-value">@SelectedLesson.Start.ToString("dd.MM.yyyy") | @SelectedLesson.Start.ToString("HH:mm") – @SelectedLesson.End.ToString("HH:mm")</span>
                 </div>
                 <div class="modal-info-row">
                     <span class="modal-info-label">📍 @(CurrentLang == "en-US" ? "Room:" : "Sala:")</span>
-                    <span>@SelectedLesson.Place</span>
+                    <span class="modal-info-value">@SelectedLesson.Place</span>
                 </div>
                 <div class="modal-info-row">
                     <span class="modal-info-label">👤 @(CurrentLang == "en-US" ? "Lecturer:" : "Wykładowca:")</span>
-                    <span>@SelectedLesson.Person</span>
+                    <div class="modal-info-value modal-lecturers-list">
+                        @if (lecturers.Count > 0)
+                        {
+                            @foreach (var lecturer in lecturers)
+                            {
+                                <span class="modal-lecturer-item">@lecturer</span>
+                            }
+                        }
+                        else
+                        {
+                            <span class="modal-lecturer-item">@(CurrentLang == "en-US" ? "No data" : "Brak danych")</span>
+                        }
+                    </div>
                 </div>
                 <div class="modal-info-row">
                     <span class="modal-info-label">👥 @(CurrentLang == "en-US" ? "Group:" : "Grupa:")</span>
-                    <span>Gr. @SelectedLesson.Group</span>
+                    <span class="modal-info-value">Gr. @SelectedLesson.Group</span>
                 </div>
             </div>
 
@@ -124,7 +137,7 @@
 
 @if (IsNewsModalOpen && SelectedAnnouncement != null)
 {
-    var isSys = SelectedAnnouncement.IsSystem || SelectedAnnouncement.Author?.ToLower() == "dev" || SelectedAnnouncement.Author?.ToLower() == "system";
+    var isSys = SelectedAnnouncement.IsSystem;
     <div class="modal-overlay active" @onclick="OnClose">
         <div class="modal-content" @onclick:stopPropagation="true">
             <div class="modal-sheet-handle"></div>

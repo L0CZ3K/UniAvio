@@ -16,7 +16,7 @@
     <div class="@(IsGridView ? "schedule-flow-grid" : "schedule-flow-list")">
         @foreach (var announcement in Announcements)
         {
-            var isSys = announcement.IsSystem || announcement.Author?.ToLower() == "dev" || announcement.Author?.ToLower() == "system";
+            var isSys = announcement.IsSystem;
             <div class="news-widget" @onclick="() => OnSelectAnnouncement.InvokeAsync(announcement)">
                 <div style="display: flex; gap: 8px; align-items: center; justify-content: space-between;">
                     <div style="display: flex; gap: 8px; align-items: center;">

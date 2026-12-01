@@ -78,26 +78,25 @@ public partial class Notes
         foreach (Match match in matches)
         {
             var attId = match.Groups[1].Value;
-            if (string.IsNullOrWhiteSpace(attId)) continue;
+            if (!IsSafeAttachmentId(attId)) continue;
 
             // Szukaj załącznika na liście notatki
             var att = noteAttachments.FirstOrDefault(a => string.Equals(a.Id, attId, StringComparison.OrdinalIgnoreCase));
 
-            // Self-healing: Jeśli załącznika brakuje w liście notatki, przeszukaj dysk w poszukiwaniu pliku
+            // Self-healing: jedynie dokładny prefiks {note.Id}_{attId}.* dla własnych notatek
             if (att == null)
             {
-                var candidateFiles = Directory.Exists(attachmentsDir) ? Directory.GetFiles(attachmentsDir, $"*{attId}*") : Array.Empty<string>();
-                var candidate = candidateFiles.FirstOrDefault(f => !f.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase)) ?? candidateFiles.FirstOrDefault();
-
+                var candidate = FindExactLocalAttachmentFile(note, attId);
                 if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
                 {
+                    var thumbPath = Path.Combine(attachmentsDir, $"{note.Id}_{attId}_thumb.jpg");
                     att = new NoteAttachment
                     {
                         Id = attId,
                         FileName = Path.GetFileName(candidate),
                         ContentType = candidate.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg",
                         LocalPath = candidate,
-                        ThumbnailPath = candidateFiles.FirstOrDefault(f => f.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase)) ?? candidate,
+                        ThumbnailPath = NoteService.IsPathInsideAttachmentsDirectory(thumbPath) && File.Exists(thumbPath) ? thumbPath : candidate,
                         SizeBytes = new FileInfo(candidate).Length,
                         UploadedAt = File.GetCreationTimeUtc(candidate)
                     };
@@ -117,18 +116,23 @@ public partial class Notes
                 }
                 else
                 {
-                    var path = !string.IsNullOrEmpty(att.ThumbnailPath) && File.Exists(att.ThumbnailPath)
-                        ? att.ThumbnailPath
-                        : att.LocalPath;
-
-                    // Fallback jeśli path na dysku ma inną ścieżkę bazową (np. po przeniesieniu sandboxa)
-                    if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                    string? path = null;
+                    if (NoteService.IsPathInsideAttachmentsDirectory(att.ThumbnailPath) && File.Exists(att.ThumbnailPath))
                     {
-                        var candidateFiles = Directory.Exists(attachmentsDir) ? Directory.GetFiles(attachmentsDir, $"*{attId}*") : Array.Empty<string>();
-                        path = candidateFiles.FirstOrDefault(f => !f.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase)) ?? candidateFiles.FirstOrDefault();
+                        path = att.ThumbnailPath;
+                    }
+                    else if (NoteService.IsPathInsideAttachmentsDirectory(att.LocalPath) && File.Exists(att.LocalPath))
+                    {
+                        path = att.LocalPath;
                     }
 
-                    if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    // Fallback wyłącznie przez dokładne dopasowanie nazwy pliku (bez wildcardu) dla własnych notatek
+                    if (string.IsNullOrEmpty(path))
+                    {
+                        path = FindExactLocalAttachmentFile(note, attId);
+                    }
+
+                    if (!string.IsNullOrEmpty(path) && NoteService.IsPathInsideAttachmentsDirectory(path) && File.Exists(path))
                     {
                         uri = await NoteService.GetAttachmentDataUriAsync(path, att.ContentType);
                         if (!string.IsNullOrEmpty(uri))
@@ -141,7 +145,8 @@ public partial class Notes
 
             if (!string.IsNullOrEmpty(uri))
             {
-                var pattern = $@"<img([^>]*\bdata-attachment-id=[""']{attId}[""'][^>]*)>";
+                var escapedId = Regex.Escape(attId);
+                var pattern = $@"<img([^>]*\bdata-attachment-id=[""']{escapedId}[""'][^>]*)>";
                 html = Regex.Replace(html, pattern, m =>
                 {
                     var tag = m.Value;
@@ -296,7 +301,60 @@ public partial class Notes
 
     private static bool IsSafeAttachmentId(string? id)
     {
-        return !string.IsNullOrWhiteSpace(id) && id.Length <= 80 && id.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_');
+        return !string.IsNullOrWhiteSpace(id) &&
+               id.Length >= 16 &&
+               id.Length <= 80 &&
+               id.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_');
+    }
+
+    private static bool IsAllowedInlineImageDataUri(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return false;
+        return Regex.IsMatch(
+            uri.Trim(),
+            @"^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+        );
+    }
+
+    private bool IsSharedNoteByOtherAuthor(Note? note)
+    {
+        if (note == null || note.SharingMode != NoteSharingMode.SharedWithAll) return false;
+
+        var currentAlbum = GetCurrentStudentAlbum();
+        if (!string.IsNullOrWhiteSpace(note.AuthorAlbum) && !string.IsNullOrWhiteSpace(currentAlbum))
+        {
+            return !string.Equals(note.AuthorAlbum.Trim(), currentAlbum.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (!string.IsNullOrWhiteSpace(note.Author))
+        {
+            if (string.Equals(note.Author.Trim(), "Ja", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrWhiteSpace(AppState.UserName) &&
+                string.Equals(note.Author.Trim(), AppState.UserName.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private string? FindExactLocalAttachmentFile(Note? note, string? attId)
+    {
+        if (note == null || IsSharedNoteByOtherAuthor(note) || !IsSafeAttachmentId(attId))
+        {
+            return null;
+        }
+
+        var attachmentsDir = NoteService.GetAttachmentsDirectory();
+        if (!Directory.Exists(attachmentsDir)) return null;
+
+        var candidateFiles = Directory.GetFiles(attachmentsDir, $"{note.Id}_{attId}.*");
+        return candidateFiles.FirstOrDefault(f =>
+            !f.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase) &&
+            NoteService.IsPathInsideAttachmentsDirectory(f) &&
+            NoteService.IsAllowedAttachmentExtension(f));
     }
 
     [JSInvokable]
@@ -318,31 +376,27 @@ public partial class Notes
                 );
             }
 
-            // Self-healing: przeszukaj dysk w poszukiwaniu pliku powiązanego z attachmentId (tylko po walidacji ID)
-            if (matchedAtt == null && IsSafeAttachmentId(attachmentId))
+            // Self-healing: przeszukaj dysk wyłącznie dla własnej notatki po pełnym wzorcu {note.Id}_{attId}.*
+            if (matchedAtt == null)
             {
-                var attachmentsDir = NoteService.GetAttachmentsDirectory();
-                var candidateFiles = Directory.Exists(attachmentsDir) ? Directory.GetFiles(attachmentsDir, $"*{attachmentId}*") : Array.Empty<string>();
-                var candidate = candidateFiles.FirstOrDefault(f => !f.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase)) ?? candidateFiles.FirstOrDefault();
+                var candidate = FindExactLocalAttachmentFile(activeNote, attachmentId);
                 if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
                 {
+                    var thumbPath = Path.Combine(NoteService.GetAttachmentsDirectory(), $"{activeNote!.Id}_{attachmentId}_thumb.jpg");
                     matchedAtt = new NoteAttachment
                     {
                         Id = attachmentId!,
                         FileName = Path.GetFileName(candidate),
                         ContentType = candidate.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg",
                         LocalPath = candidate,
-                        ThumbnailPath = candidateFiles.FirstOrDefault(f => f.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase)) ?? candidate,
+                        ThumbnailPath = NoteService.IsPathInsideAttachmentsDirectory(thumbPath) && File.Exists(thumbPath) ? thumbPath : candidate,
                         SizeBytes = new FileInfo(candidate).Length,
                         UploadedAt = File.GetCreationTimeUtc(candidate)
                     };
-                    if (activeNote != null)
-                    {
-                        var list = activeNote.Attachments;
-                        list.Add(matchedAtt);
-                        activeNote.Attachments = list;
-                        _ = NoteService.SaveNoteAsync(activeNote);
-                    }
+                    var list = activeNote.Attachments;
+                    list.Add(matchedAtt);
+                    activeNote.Attachments = list;
+                    _ = NoteService.SaveNoteAsync(activeNote);
                 }
             }
 
@@ -352,20 +406,16 @@ public partial class Notes
                 return;
             }
 
-            // Jeśli to inline data URI lub URL zewnętrzny (bez pliku na dysku)
+            // Dopuszczaj wyłącznie bezpieczne inline Data URI obrazów (blokuj http:// i https://)
             var finalSrc = imageSrc;
-            if (string.IsNullOrEmpty(finalSrc) || !(finalSrc.StartsWith("data:image", StringComparison.OrdinalIgnoreCase) || finalSrc.StartsWith("http", StringComparison.OrdinalIgnoreCase)))
+            if (!IsAllowedInlineImageDataUri(finalSrc))
             {
                 return;
             }
 
-            lightboxImageUri = finalSrc;
+            lightboxImageUri = finalSrc!;
 
-            string tempFilePath = "";
-            if (finalSrc.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
-            {
-                tempFilePath = await SaveDataUriToTempFileAsync(finalSrc, "zdjecie_notatki.jpg");
-            }
+            var tempFilePath = await SaveDataUriToTempFileAsync(finalSrc!, "zdjecie_notatki.jpg");
 
             activeLightboxAttachment = new NoteAttachment
             {

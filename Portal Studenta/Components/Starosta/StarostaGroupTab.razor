@@ -105,9 +105,7 @@
 
     private void GenerateRandomCode()
     {
-        var random = new Random();
-        const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        newGroupCodeInput = new string(Enumerable.Repeat(chars, 6).Select(s => s[random.Next(s.Length)]).ToArray());
+        newGroupCodeInput = FirebaseSecurityHelper.GenerateRandomGroupCode(6);
     }
 
     private async Task ChangeGroupCode()

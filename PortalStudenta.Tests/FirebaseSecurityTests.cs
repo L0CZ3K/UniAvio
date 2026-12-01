@@ -1,3 +1,5 @@
+using System.Net;
+using Firebase.Database;
 using Portal_Studenta.Services;
 using Xunit;
 
@@ -237,15 +239,31 @@ namespace PortalStudenta.Tests
             Assert.True(userNode.TryGetProperty("notes_meta", out _));
             Assert.True(userNode.TryGetProperty("camera_sessions", out _));
 
-            // 2. Grupy: indeksowanie OwnerId, brak publicznego zapisu, uprawnienia po mapach ról
+            // 2. Grupy: brak odczytu root /groups, indeksowanie OwnerId, brak publicznego zapisu, uprawnienia po mapach ról
             var groupsNode = rules.GetProperty("groups");
-            Assert.Equal("auth != null", groupsNode.GetProperty(".read").GetString());
+            Assert.False(groupsNode.TryGetProperty(".read", out _));
             Assert.Equal("OwnerId", groupsNode.GetProperty(".indexOn")[0].GetString());
 
             var groupCodeNode = groupsNode.GetProperty("$groupCode");
             Assert.Equal("auth != null", groupCodeNode.GetProperty(".read").GetString());
-            Assert.NotEqual(System.Text.Json.JsonValueKind.True, groupCodeNode.GetProperty(".write").ValueKind);
-            Assert.NotEqual(System.Text.Json.JsonValueKind.True, groupCodeNode.GetProperty("RedirectTo").GetProperty(".write").ValueKind);
+            var groupWriteExpr = groupCodeNode.GetProperty(".write").GetString();
+            Assert.NotNull(groupWriteExpr);
+            Assert.DoesNotContain("AdminMap", groupWriteExpr);
+            Assert.Contains("StarostaMap", groupWriteExpr);
+
+            foreach (var mgmtField in new[] { "OwnerId", "CreatedAt", "Starostas", "Admins", "StarostaMap", "AdminMap", "RedirectTo" })
+            {
+                var fieldWrite = groupCodeNode.GetProperty(mgmtField).GetProperty(".write").GetString();
+                Assert.NotNull(fieldWrite);
+                Assert.Contains("OwnerId", fieldWrite);
+                Assert.Contains("StarostaMap", fieldWrite);
+                Assert.DoesNotContain("AdminMap", fieldWrite);
+            }
+
+            var announcementValidate = groupCodeNode.GetProperty("announcements").GetProperty("$announcementId").GetProperty(".validate").GetString();
+            Assert.NotNull(announcementValidate);
+            Assert.Contains("IsSystem", announcementValidate);
+            Assert.Contains("== false", announcementValidate);
 
             foreach (var subNodeName in new[] { "events/$eventId", "announcements/$announcementId", "modifications/$lessonKey", "shared_notes/$noteId", "deleted_notes/$noteId" })
             {
@@ -259,12 +277,14 @@ namespace PortalStudenta.Tests
                 Assert.Contains("AdminMap", writeExpr);
             }
 
-            // 3. Ankiety: brak ogólnego .write na Votes, głosowanie tylko dla własnego auth.uid przy otwartej ankiecie
+            // 3. Ankiety: brak ogólnego .write na Votes, głosowanie tylko dla własnego auth.uid i członka grupy przy otwartej ankiecie
             var votesNode = groupCodeNode.GetProperty("polls").GetProperty("$pollId").GetProperty("Votes");
             Assert.False(votesNode.TryGetProperty(".write", out _));
             var voterWrite = votesNode.GetProperty("$albumNumber").GetProperty(".write").GetString();
             Assert.NotNull(voterWrite);
             Assert.Contains("auth.uid == $albumNumber", voterWrite);
+            Assert.Contains("membership", voterWrite);
+            Assert.Contains("GroupCode", voterWrite);
             Assert.Contains("IsClosed", voterWrite);
 
             // 4. deleted_accounts chronione per użytkownik
@@ -277,6 +297,168 @@ namespace PortalStudenta.Tests
             Assert.False(rules.GetProperty("system_announcements").GetProperty(".write").GetBoolean());
             Assert.True(rules.GetProperty("app_config").GetProperty(".read").GetBoolean());
             Assert.False(rules.GetProperty("app_config").GetProperty(".write").GetBoolean());
+        }
+
+        [Fact]
+        public void ResolveAuthorizedUserId_AlwaysPrefersAuthenticatedUidAndRejectsRawUsosId()
+        {
+            // Arrange & Act & Assert: AuthenticatedUid ma absolutny priorytet nawet jeśli przekazano usosId
+            Assert.Equal("320606", FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: "320606",
+                requestedId: "1179243",
+                storedStudentNumber: "320606",
+                storedUsosId: "1179243"));
+
+            // AuthenticatedUid z prefiksem usos_ dla studentów bez numeru albumu pozostaje nienaruszony
+            Assert.Equal("usos_1179243", FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: "usos_1179243",
+                requestedId: "1179243",
+                storedStudentNumber: "",
+                storedUsosId: "1179243"));
+
+            // Brak AuthenticatedUid -> używa numeru albumu, nigdy usosId
+            Assert.Equal("320606", FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: null,
+                requestedId: "1179243",
+                storedStudentNumber: "320606",
+                storedUsosId: "1179243"));
+
+            // Brak AuthenticatedUid i numeru albumu, przekazano wyłącznie usosId -> pusty ciąg (brak kolizji z auth.uid)
+            Assert.Equal(string.Empty, FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: null,
+                requestedId: "1179243",
+                storedStudentNumber: null,
+                storedUsosId: "1179243"));
+
+            // Wartości puste/kontrolne nie mogą mapować się na "EMPTY"
+            Assert.Equal(string.Empty, FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: "\x00\x0a",
+                requestedId: "   ",
+                storedStudentNumber: null,
+                storedUsosId: null));
+        }
+
+        [Fact]
+        public void RedactAuthQueryParameters_MasksAuthAndKeyTokensInUrlsAndLogs()
+        {
+            // Arrange
+            const string rawError = "Response status code does not indicate success: 401 (Unauthorized) at https://uniavio-default-rtdb.europe-west1.firebasedatabase.app/deleted_accounts/1179243.json?auth=eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig&print=silent";
+            const string rawKeyUrl = "Request failed for https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=AIzaSyDummyApiKey123";
+
+            // Act
+            var safeError = FirebaseSecurityHelper.RedactAuthQueryParameters(rawError);
+            var safeKeyUrl = FirebaseSecurityHelper.RedactAuthQueryParameters(rawKeyUrl);
+
+            // Assert
+            Assert.DoesNotContain("eyJhbGci", safeError);
+            Assert.Contains("?auth=[REDACTED]&print=silent", safeError);
+            Assert.DoesNotContain("AIzaSyDummyApiKey123", safeKeyUrl);
+            Assert.Contains("?key=[REDACTED]", safeKeyUrl);
+            Assert.Equal(string.Empty, FirebaseSecurityHelper.RedactAuthQueryParameters(null));
+        }
+
+        [Fact]
+        public void FormatSafeError_RedactsFirebaseExceptionAndGenericExceptionTokens()
+        {
+            // Arrange
+            var fbEx = new FirebaseException(
+                "https://uniavio-default-rtdb.europe-west1.firebasedatabase.app/users/320606/notes.json?auth=eyJhbGciOiJSUzI1NiJ9.secret.sig",
+                string.Empty,
+                "{\"error\":\"Permission denied\"}",
+                HttpStatusCode.Unauthorized);
+            var genericEx = new InvalidOperationException(
+                "Request failed at https://uniavio-default-rtdb.europe-west1.firebasedatabase.app/test.json?auth=secretJwt&key=AIzaSecret");
+
+            // Act
+            var safeFb = FirebaseSecurityHelper.FormatSafeError(fbEx);
+            var safeGeneric = FirebaseSecurityHelper.FormatSafeError(genericEx);
+            var safeNull = FirebaseSecurityHelper.FormatSafeError(null);
+
+            // Assert
+            Assert.Contains("HTTP 401 (Unauthorized)", safeFb);
+            Assert.Contains("Permission denied", safeFb);
+            Assert.DoesNotContain("eyJhbGciOiJSUzI1NiJ9", safeFb);
+            Assert.DoesNotContain(".secret.sig", safeFb);
+
+            Assert.Contains("?auth=[REDACTED]&key=[REDACTED]", safeGeneric);
+            Assert.DoesNotContain("secretJwt", safeGeneric);
+            Assert.DoesNotContain("AIzaSecret", safeGeneric);
+
+            Assert.Equal(string.Empty, safeNull);
+        }
+
+        [Fact]
+        public void ResolveAuthorizedUserId_UsesStudentNumberFallbackAndRejectsEmptyOrUsosId()
+        {
+            // Gdy AuthenticatedUid jest puste, przekazany numer studenta z ProfileService.StudentNumber jest używany
+            Assert.Equal("320606", FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: null,
+                requestedId: "320606",
+                storedStudentNumber: "",
+                storedUsosId: "1179243"));
+
+            // Gdy warstwa wywołująca przekazała pusty string (wcześniejszy martwy klucz "user_album"), działa fallback z storedStudentNumber
+            Assert.Equal("320606", FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: "",
+                requestedId: "",
+                storedStudentNumber: "320606",
+                storedUsosId: "1179243"));
+
+            // Gdy dostępne jest wyłącznie usosId, zwracany jest pusty string
+            Assert.Equal(string.Empty, FirebaseSecurityHelper.ResolveAuthorizedUserId(
+                authenticatedUid: null,
+                requestedId: "1179243",
+                storedStudentNumber: null,
+                storedUsosId: "1179243"));
+        }
+
+        [Fact]
+        public void Stage1Hardening_SourceGuardrails_NoDeadUserAlbumKeyNoRawPiiOrFullExceptionLogs()
+        {
+            string? repoRoot = FindRepositoryRoot();
+            Assert.NotNull(repoRoot);
+
+            var notesCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Components/Pages/Notes.razor.cs"));
+            Assert.DoesNotContain("\"user_album\"", notesCs);
+            Assert.Contains("ProfileService.StudentNumber", notesCs);
+
+            var fbCore = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.Core.cs"));
+            Assert.DoesNotContain("{entry.AlbumNumber}", fbCore);
+
+            var fbAccount = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.CameraAndAccount.cs"));
+            Assert.DoesNotContain("({uid})", fbAccount);
+
+            var usosSync = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Schedule/ScheduleService.UsosSync.cs"));
+            Assert.DoesNotContain("+ ex)", usosSync);
+            Assert.DoesNotContain("+ authEx)", usosSync);
+
+            var scheduleCs = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Components/Pages/Schedule.razor.cs"));
+            Assert.DoesNotContain("+ ex)", scheduleCs);
+            Assert.DoesNotContain("+ authEx)", scheduleCs);
+        }
+
+        private static string? FindRepositoryRoot()
+        {
+            var candidates = new[]
+            {
+                System.IO.Directory.GetCurrentDirectory(),
+                System.AppDomain.CurrentDomain.BaseDirectory
+            };
+
+            foreach (var start in candidates)
+            {
+                var dir = new System.IO.DirectoryInfo(start);
+                while (dir != null)
+                {
+                    if (System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "database.rules.json")))
+                    {
+                        return dir.FullName;
+                    }
+                    dir = dir.Parent;
+                }
+            }
+
+            return null;
         }
     }
 }

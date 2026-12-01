@@ -9,6 +9,7 @@ namespace Portal_Studenta.Models
         public DateTime End { get; set; }
         public string Place { get; set; } = string.Empty;
         public string Person { get; set; } = string.Empty;
+        public List<string> Lecturers { get; set; } = new();
         public string Desc { get; set; } = string.Empty;
         public string Group { get; set; } = "ALL";
         public bool IsCanceled { get; set; }

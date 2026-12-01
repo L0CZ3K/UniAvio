@@ -9,6 +9,7 @@ namespace Portal_Studenta.Services
         Task<List<Note>> GetUserNotesFromCloudAsync(string albumNumber);
         Task SyncNoteToCloudAsync(string albumNumber, Note note);
         Task DeleteNoteFromCloudAsync(string albumNumber, Guid noteId);
+        Task UnsyncNoteFromCloudAsync(string albumNumber, Guid noteId);
         Task<HashSet<Guid>> GetDeletedNoteIdsFromCloudAsync(string albumNumber);
         Task<long> GetUserNotesLastModifiedTicksAsync(string albumNumber);
         Task UploadUserNoteAttachmentAsync(string albumNumber, Guid noteId, CloudNoteAttachmentPayload payload);
@@ -31,6 +32,14 @@ namespace Portal_Studenta.Services
         public DateTime DeletedAt { get; set; } = DateTime.UtcNow;
     }
 
+    [Table("PendingCloudNoteUploads")]
+    public class PendingCloudNoteUpload
+    {
+        [PrimaryKey]
+        public Guid NoteId { get; set; }
+        public DateTime QueuedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
     /// <summary>
     /// Service managing student academic notes, folder hierarchies, SQLite persistence,
     /// and tokenized inline attachments (whiteboard scans, photos, documents).
@@ -41,6 +50,7 @@ namespace Portal_Studenta.Services
         private readonly SemaphoreSlim _dbLock = new(1, 1);
         private readonly SemaphoreSlim _syncLock = new(1, 1);
         private readonly ConcurrentDictionary<Guid, DateTime> _locallyDeletedNoteIds = new();
+        private readonly ConcurrentDictionary<Guid, DateTime> _pendingCloudUploads = new();
         private readonly ConcurrentDictionary<string, bool> _uploadedCloudAttachmentKeys = new();
         private readonly List<Note> _notes = new();
         private SQLiteAsyncConnection? _db;
@@ -108,6 +118,7 @@ namespace Portal_Studenta.Services
                 _db = new SQLiteAsyncConnection(dbPath, SQLiteOpenFlags.Create | SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.FullMutex);
                 await _db.CreateTableAsync<Note>();
                 await _db.CreateTableAsync<DeletedNoteTombstone>();
+                await _db.CreateTableAsync<PendingCloudNoteUpload>();
 
                 var cutoff = DateTime.UtcNow.AddDays(-30);
                 var tombstones = await _db.Table<DeletedNoteTombstone>().ToListAsync();
@@ -116,6 +127,15 @@ namespace Portal_Studenta.Services
                     if (t.DeletedAt >= cutoff)
                     {
                         _locallyDeletedNoteIds[t.NoteId] = t.DeletedAt;
+                    }
+                }
+
+                var pendingUploads = await _db.Table<PendingCloudNoteUpload>().ToListAsync();
+                foreach (var p in pendingUploads)
+                {
+                    if (!_locallyDeletedNoteIds.ContainsKey(p.NoteId))
+                    {
+                        _pendingCloudUploads[p.NoteId] = p.QueuedAtUtc;
                     }
                 }
 
@@ -204,6 +224,92 @@ namespace Portal_Studenta.Services
             }
         }
 
+        internal async Task RecordPendingCloudUploadAsync(Guid id)
+        {
+            var queuedAt = DateTime.UtcNow;
+            _pendingCloudUploads[id] = queuedAt;
+            await EnsureInitializedAsync();
+            if (_db != null)
+            {
+                await _dbLock.WaitAsync();
+                try
+                {
+                    await _db.InsertOrReplaceAsync(new PendingCloudNoteUpload { NoteId = id, QueuedAtUtc = queuedAt });
+                }
+                catch { }
+                finally
+                {
+                    _dbLock.Release();
+                }
+            }
+        }
+
+        internal async Task RemovePendingCloudUploadAsync(Guid id)
+        {
+            _pendingCloudUploads.TryRemove(id, out _);
+            if (_db != null)
+            {
+                await _dbLock.WaitAsync();
+                try
+                {
+                    await _db.DeleteAsync<PendingCloudNoteUpload>(id);
+                }
+                catch { }
+                finally
+                {
+                    _dbLock.Release();
+                }
+            }
+        }
+
+        internal void ClearUploadedAttachmentKeysForNote(Guid noteId)
+        {
+            var token = $":{noteId}:";
+            foreach (var key in _uploadedCloudAttachmentKeys.Keys)
+            {
+                if (key.Contains(token, StringComparison.OrdinalIgnoreCase))
+                {
+                    _uploadedCloudAttachmentKeys.TryRemove(key, out _);
+                }
+            }
+        }
+
+        internal async Task PurgeNoteFromLocalCacheAsync(Guid id)
+        {
+            Note? existing;
+            lock (_notes)
+            {
+                existing = _notes.FirstOrDefault(x => x.Id == id);
+                if (existing != null)
+                {
+                    _notes.Remove(existing);
+                }
+            }
+
+            _pendingCloudUploads.TryRemove(id, out _);
+            ClearUploadedAttachmentKeysForNote(id);
+            DeleteAttachmentFiles(existing);
+
+            await EnsureInitializedAsync();
+            if (_db != null)
+            {
+                await _dbLock.WaitAsync();
+                try
+                {
+                    await _db.DeleteAsync<Note>(id);
+                    await _db.DeleteAsync<PendingCloudNoteUpload>(id);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[NoteService] PurgeNoteFromLocalCacheAsync DB error: {ex.Message}");
+                }
+                finally
+                {
+                    _dbLock.Release();
+                }
+            }
+        }
+
         private async Task PersistNoteToDbAsync(Note note)
         {
             try
@@ -227,6 +333,89 @@ namespace Portal_Studenta.Services
             {
                 Console.WriteLine($"[NoteService] PersistNoteToDb error: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Czyści wszystkie lokalne dane sesji notatek z pamięci RAM, bazy SQLite oraz plików załączników na dysku
+        /// podczas wylogowania lub usunięcia konta (izolacja danych między użytkownikami).
+        /// </summary>
+        public async Task ClearLocalSessionDataAsync()
+        {
+            await _syncLock.WaitAsync();
+            try
+            {
+                await _dbLock.WaitAsync();
+                try
+                {
+                    lock (_notes)
+                    {
+                        _notes.Clear();
+                    }
+
+                    _locallyDeletedNoteIds.Clear();
+                    _pendingCloudUploads.Clear();
+                    _uploadedCloudAttachmentKeys.Clear();
+                    _lastSyncedUserCloudTicks = 0;
+                    _lastSyncedGroupCloudTicks = 0;
+                    _hasPendingLocalSyncChanges = true;
+                    Interlocked.Increment(ref _localChangeVersion);
+
+                    try
+                    {
+                        if (_db == null)
+                        {
+                            var dbPath = GetDatabasePath();
+                            if (File.Exists(dbPath))
+                            {
+                                _db = new SQLiteAsyncConnection(dbPath, SQLiteOpenFlags.Create | SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.FullMutex);
+                            }
+                        }
+
+                        if (_db != null)
+                        {
+                            await _db.CreateTableAsync<Note>();
+                            await _db.CreateTableAsync<DeletedNoteTombstone>();
+                            await _db.CreateTableAsync<PendingCloudNoteUpload>();
+                            await _db.DeleteAllAsync<Note>();
+                            await _db.DeleteAllAsync<DeletedNoteTombstone>();
+                            await _db.DeleteAllAsync<PendingCloudNoteUpload>();
+                        }
+                    }
+                    catch (Exception dbEx)
+                    {
+                        Console.WriteLine($"[NoteService] ClearLocalSessionDataAsync DB error: {dbEx.Message}");
+                    }
+
+                    try
+                    {
+                        var attachmentsDir = GetAttachmentsDirectory();
+                        if (Directory.Exists(attachmentsDir))
+                        {
+                            foreach (var file in Directory.GetFiles(attachmentsDir))
+                            {
+                                if (IsPathInsideAttachmentsDirectory(file))
+                                {
+                                    File.Delete(file);
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ioEx)
+                    {
+                        Console.WriteLine($"[NoteService] ClearLocalSessionDataAsync attachment cleanup error: {ioEx.Message}");
+                    }
+                }
+                finally
+                {
+                    _dbLock.Release();
+                }
+            }
+            finally
+            {
+                _syncLock.Release();
+            }
+
+            OnNotesChanged?.Invoke();
         }
 
         public void Dispose()

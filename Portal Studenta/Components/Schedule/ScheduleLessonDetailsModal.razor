@@ -1,14 +1,16 @@
 @namespace Portal_Studenta.Components.Schedule
 @using Portal_Studenta.Models
+@using Portal_Studenta.Services
 
 @if (Lesson != null)
 {
     var actStart = ShowModified ? Lesson.Start : (Lesson.OriginalStart != default ? Lesson.OriginalStart : Lesson.Start);
     var actEnd = ShowModified ? Lesson.End : (Lesson.OriginalEnd != default ? Lesson.OriginalEnd : Lesson.End);
     var actPlace = ShowModified ? Lesson.Place : (!string.IsNullOrEmpty(Lesson.OriginalPlace) ? Lesson.OriginalPlace : Lesson.Place);
+    var lecturers = ScheduleLogic.GetLessonLecturers(Lesson);
 
     <div class="modal-overlay active" @onclick="OnClose">
-        <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-content lesson-details-sheet" @onclick:stopPropagation="true">
             <div class="modal-sheet-handle"></div>
             <button class="close-modal" @onclick="OnClose">&times;</button>
 
@@ -41,7 +43,19 @@
                 </div>
                 <div class="modal-info-row">
                     <span class="modal-info-label">👤 @(CurrentLang == "en-US" ? "Lecturer:" : "Wykładowca:")</span>
-                    <span class="modal-info-value">@Lesson.Person</span>
+                    <div class="modal-info-value modal-lecturers-list">
+                        @if (lecturers.Count > 0)
+                        {
+                            @foreach (var lecturer in lecturers)
+                            {
+                                <span class="modal-lecturer-item">@lecturer</span>
+                            }
+                        }
+                        else
+                        {
+                            <span class="modal-lecturer-item">@(CurrentLang == "en-US" ? "No data" : "Brak danych")</span>
+                        }
+                    </div>
                 </div>
                 <div class="modal-info-row">
                     <span class="modal-info-label">👥 @(CurrentLang == "en-US" ? "Group:" : "Grupa:")</span>
@@ -88,15 +102,18 @@
             <div style="padding-top: 8px;">
                 @if ((!Lesson.IsCanceled || !ShowModified) && !Lesson.IsPersonal)
                 {
-                    <div class="modal-actions-row" style="margin-bottom: 12px; gap: 8px;">
-                        <button class="btn btn-warning" style="flex: 1; font-weight: 600;" @onclick="OnOpenTask">
-                            📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")
+                    <div class="lesson-quick-actions">
+                        <button type="button" class="btn btn-warning" @onclick="OnOpenTask">
+                            <span class="lesson-action-icon" aria-hidden="true">📝</span>
+                            <span>@(CurrentLang == "en-US" ? "Task" : "Zadanie")</span>
                         </button>
-                        <button class="btn btn-danger" style="flex: 1; font-weight: 600;" @onclick="OnOpenExam">
-                            🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolokwium")
+                        <button type="button" class="btn btn-danger" @onclick="OnOpenExam">
+                            <span class="lesson-action-icon" aria-hidden="true">🚨</span>
+                            <span>@(CurrentLang == "en-US" ? "Exam" : "Kolokwium")</span>
                         </button>
-                        <button class="btn btn-primary" style="flex: 1; font-weight: 600;" @onclick="OnOpenNotes">
-                            📖 @(CurrentLang == "en-US" ? "Notes" : "Notatki")
+                        <button type="button" class="btn btn-primary" @onclick="OnOpenNotes">
+                            <span class="lesson-action-icon" aria-hidden="true">📖</span>
+                            <span>@(CurrentLang == "en-US" ? "Notes" : "Notatki")</span>
                         </button>
                     </div>
                 }

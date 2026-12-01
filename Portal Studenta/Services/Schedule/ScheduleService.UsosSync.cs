@@ -1,5 +1,6 @@
 using Portal_Studenta.Models;
 using System.Text.Json;
+using Microsoft.Maui.Storage;
 
 namespace Portal_Studenta.Services
 {
@@ -266,19 +267,19 @@ namespace Portal_Studenta.Services
                     {
                         foreach (var lecId in lecArray.EnumerateArray())
                         {
-                            if (lecId.ValueKind == JsonValueKind.Number)
+                            string idStr = lecId.ValueKind == JsonValueKind.Number
+                                ? lecId.GetRawText().Trim()
+                                : (lecId.ValueKind == JsonValueKind.String ? (lecId.GetString() ?? string.Empty).Trim() : string.Empty);
+
+                            if (!string.IsNullOrEmpty(idStr))
                             {
-                                lecturerIdsToFetch.Add(lecId.GetInt32().ToString());
-                            }
-                            else if (lecId.ValueKind == JsonValueKind.String)
-                            {
-                                lecturerIdsToFetch.Add(lecId.GetString() ?? "");
+                                lecturerIdsToFetch.Add(idStr);
                             }
                         }
                     }
                 }
 
-                // 2. Pobieramy dane wykładowców (z wykorzystaniem trwałego cache)
+                // 2. Pobieramy dane wykładowców (z wykorzystaniem trwałego cache oraz tytułów naukowych)
                 var lecturersDict = new Dictionary<string, string>();
                 var unknownLecIds = lecturerIdsToFetch.Where(id => !string.IsNullOrEmpty(id) && !_lecturersCache.ContainsKey(id)).ToList();
                 if (unknownLecIds.Any())
@@ -288,35 +289,22 @@ namespace Portal_Studenta.Services
                     {
                         try
                         {
-                            var lecUrl = $"services/users/users?user_ids={joinedIds}&fields=id|first_name|last_name";
-                            var lecObj = await apiService.GetAsync<JsonElement>(lecUrl);
-
-                            if (lecObj.ValueKind == JsonValueKind.Object)
+                            var lecUrl = $"services/users/users?user_ids={joinedIds}&fields=id|first_name|last_name|titles";
+                            JsonElement lecObj;
+                            try
                             {
-                                foreach (var prop in lecObj.EnumerateObject())
-                                {
-                                    var lec = prop.Value;
-                                    var id = lec.GetProperty("id").ToString();
-                                    var fname = lec.TryGetProperty("first_name", out var fn) ? fn.GetString() : "";
-                                    var lname = lec.TryGetProperty("last_name", out var ln) ? ln.GetString() : "";
-                                    if (!string.IsNullOrEmpty(id))
-                                    {
-                                        _lecturersCache[id] = $"{fname} {lname}".Trim();
-                                    }
-                                }
+                                lecObj = await apiService.GetAsync<JsonElement>(lecUrl);
                             }
-                            else if (lecObj.ValueKind == JsonValueKind.Array)
+                            catch (Exception ex) when (!ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
                             {
-                                foreach (var lec in lecObj.EnumerateArray())
-                                {
-                                    var id = lec.GetProperty("id").ToString();
-                                    var fname = lec.TryGetProperty("first_name", out var fn) ? fn.GetString() : "";
-                                    var lname = lec.TryGetProperty("last_name", out var ln) ? ln.GetString() : "";
-                                    if (!string.IsNullOrEmpty(id))
-                                    {
-                                        _lecturersCache[id] = $"{fname} {lname}".Trim();
-                                    }
-                                }
+                                var fallbackLecUrl = $"services/users/users?user_ids={joinedIds}&fields=id|first_name|last_name";
+                                lecObj = await apiService.GetAsync<JsonElement>(fallbackLecUrl);
+                            }
+
+                            var parsedLecturers = ScheduleLogic.ParseUsosLecturersResponse(lecObj);
+                            foreach (var kvp in parsedLecturers)
+                            {
+                                _lecturersCache[kvp.Key] = kvp.Value;
                             }
                         }
                         catch (Exception ex)
@@ -383,18 +371,27 @@ namespace Portal_Studenta.Services
                         }
                     }
 
-                    List<string> names = new();
+                    var lecturers = new List<string>();
+                    var seenLecturers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     if (ev.TryGetProperty("lecturer_ids", out var lecArray) && lecArray.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var lecId in lecArray.EnumerateArray())
                         {
-                            var id = lecId.ToString();
-                            if (lecturersDict.TryGetValue(id, out var name)) names.Add(name);
+                            var id = lecId.ValueKind == JsonValueKind.String
+                                ? (lecId.GetString() ?? string.Empty).Trim()
+                                : (lecId.ValueKind == JsonValueKind.Number ? lecId.GetRawText().Trim() : lecId.ToString().Trim());
+                            if (!string.IsNullOrEmpty(id) && lecturersDict.TryGetValue(id, out var name) && !string.IsNullOrWhiteSpace(name))
+                            {
+                                var trimmedName = name.Trim();
+                                if (seenLecturers.Add(trimmedName))
+                                {
+                                    lecturers.Add(trimmedName);
+                                }
+                            }
                         }
                     }
 
-                    string person = "Brak danych";
-                    if (names.Any()) person = string.Join(", ", names);
+                    string person = ScheduleLogic.FormatLecturersSummary(lecturers, "Brak danych");
 
                     string group = "ALL";
                     if (ev.TryGetProperty("group_number", out var grp))
@@ -419,6 +416,7 @@ namespace Portal_Studenta.Services
                         End = dtEnd,
                         Place = room,
                         Person = person,
+                        Lecturers = lecturers,
                         Group = group,
                         OriginalStart = dtStart,
                         OriginalEnd = dtEnd,
@@ -450,9 +448,12 @@ namespace Portal_Studenta.Services
                     // Zastępujemy lekcje w pobranym przedziale dat, zachowujemy resztę tygodni
                     var windowEnd = start.AddDays(days);
                     List<Lesson> reminderSnapshot;
+                    bool replaceWholeCacheForTitles = _requiresTitleCacheRefresh;
                     lock (_collectionsLock)
                     {
-                        var existingOutsideWindow = _lessons.Where(l => l.Start < start || l.Start >= windowEnd).ToList();
+                        var existingOutsideWindow = replaceWholeCacheForTitles
+                            ? new List<Lesson>()
+                            : _lessons.Where(l => l.Start < start || l.Start >= windowEnd).ToList();
                         var merged = existingOutsideWindow.Concat(newLessons).OrderBy(l => l.Start).ToList();
 
                         int assignedId = 1;
@@ -463,8 +464,10 @@ namespace Portal_Studenta.Services
                         _lessons = merged;
                         IsLoaded = true;
                         LastUsosFetchTime = DateTime.UtcNow;
+                        _requiresTitleCacheRefresh = false;
                         reminderSnapshot = _lessons.ToList();
                     }
+                    Preferences.Default.Set("schedule_cache_version", CurrentScheduleCacheVersion);
                     SaveCacheToDisk();
                     _ = _notificationService?.ScheduleUpcomingClassRemindersAsync(reminderSnapshot);
                     OnScheduleLoaded?.Invoke();
@@ -474,7 +477,7 @@ namespace Portal_Studenta.Services
             {
                 HasUsosAuthError = true;
                 LastUsosErrorMessage = authEx.Message;
-                Console.WriteLine("[ScheduleService] Błąd autoryzacji USOS: " + authEx.Message);
+                Console.WriteLine($"[ScheduleService] Błąd autoryzacji USOS: {FirebaseSecurityHelper.FormatSafeError(authEx)}");
                 if (!_lessons.Any())
                 {
                     LoadCacheFromDisk();
@@ -486,7 +489,7 @@ namespace Portal_Studenta.Services
             catch (Exception ex)
             {
                 LastUsosErrorMessage = ScheduleLogic.FormatUsosErrorMessage(ex.Message, "pl");
-                Console.WriteLine("[ScheduleService] Błąd pobierania harmonogramu: " + ex);
+                Console.WriteLine($"[ScheduleService] Błąd pobierania harmonogramu: {FirebaseSecurityHelper.FormatSafeError(ex)}");
                 // Nie czyścimy cache! Jeśli cokolwiek mamy, trzymamy to offline
                 if (!_lessons.Any())
                 {
@@ -546,6 +549,11 @@ namespace Portal_Studenta.Services
                         });
                         return;
                     }
+                }
+
+                if (force)
+                {
+                    _lecturersCache.Clear();
                 }
 
                 await LoadDataFromUsosAsync(apiService, start, days, godMode);

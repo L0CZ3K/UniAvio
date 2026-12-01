@@ -91,20 +91,26 @@ namespace PortalStudenta.Tests
             Assert.True(authService.HasValidCachedToken);
             Assert.Equal(1, handler.CallCount);
 
-            // Kolejne odczyty przed upływem bufora 60s zwracają token z pamięci bez zapytań sieciowych
+            // Kolejne odczyty przed upływem bufora 60s zwracają token z pamięci RAM bez zapytań sieciowych
             now = now.AddMinutes(58);
             var cachedToken = await authService.GetValidIdTokenAsync();
             Assert.Equal("fb_id_token_abc", cachedToken);
             Assert.Equal(1, handler.CallCount);
 
-            // Restart serwisu wczytuje aktywny token z magazynu bez sieci
+            // IdToken ani RefreshToken nie mogą być zapisane otwartym tekstem w Preferences
+            Assert.False(storage.ContainsKey("fb_auth_id_token"));
+            Assert.False(storage.ContainsKey("fb_auth_refresh_token"));
+            Assert.False(storage.ContainsKey("fb_auth_expires_at_utc"));
+
+            // Nowa instancja serwisu przywraca jedynie uid i nie ładuje tokena z Preferences
             using var restoredService = new FirebaseAuthService(
                 httpClient,
                 storageGet: key => storage.TryGetValue(key, out var val) ? val : null,
                 storageSet: (key, val) => storage[key] = val,
                 storageRemove: key => storage.Remove(key),
                 utcNowProvider: () => now);
-            Assert.Equal("fb_id_token_abc", await restoredService.GetValidIdTokenAsync());
+            Assert.False(restoredService.HasValidCachedToken);
+            Assert.Null(await restoredService.GetValidIdTokenAsync());
             Assert.Equal("312345", restoredService.CurrentUid);
             Assert.Equal(1, handler.CallCount);
 

@@ -16,34 +16,40 @@ namespace Portal_Studenta.Services
 
         public async Task PublishAnnouncementAsync(string groupCode, AnnouncementItem item)
         {
+            if (string.IsNullOrWhiteSpace(groupCode) || item == null) return;
             try
             {
                 groupCode = await ResolveGroupCodeAsync(groupCode);
-                var key = string.IsNullOrEmpty(item.Uid) ? Guid.NewGuid().ToString() : item.Uid;
+                var key = SanitizeKey(string.IsNullOrEmpty(item.Uid) ? Guid.NewGuid().ToString() : item.Uid);
                 item.Uid = key;
+                // Ogłoszenia grupowe nigdy nie mogą podszywać się pod systemowe
+                item.IsSystem = false;
                 await _firebase.Child("groups").Child(groupCode).Child("announcements").Child(key).PutAsync(item);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd publikacji ogłoszenia: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd publikacji ogłoszenia: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task DeleteAnnouncementAsync(string groupCode, string key)
         {
+            if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(key)) return;
             try
             {
                 groupCode = await ResolveGroupCodeAsync(groupCode);
-                await _firebase.Child("groups").Child(groupCode).Child("announcements").Child(key).DeleteAsync();
+                var sKey = SanitizeKey(key);
+                await _firebase.Child("groups").Child(groupCode).Child("announcements").Child(sKey).DeleteAsync();
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania ogłoszenia: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania ogłoszenia: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<List<AnnouncementItem>> GetAnnouncementsAsync(string groupCode)
         {
+            if (string.IsNullOrWhiteSpace(groupCode)) return new List<AnnouncementItem>();
             try
             {
                 groupCode = await ResolveGroupCodeAsync(groupCode);
@@ -51,9 +57,14 @@ namespace Portal_Studenta.Services
                 return events.Select(x =>
                 {
                     var obj = x.Object;
-                    if (string.IsNullOrEmpty(obj.Uid)) obj.Uid = x.Key;
+                    if (obj != null)
+                    {
+                        if (string.IsNullOrEmpty(obj.Uid)) obj.Uid = x.Key;
+                        // Zapobiegaj podszywaniu się ogłoszeń grupowych pod komunikaty systemowe
+                        obj.IsSystem = false;
+                    }
                     return obj;
-                }).ToList();
+                }).Where(x => x != null).Cast<AnnouncementItem>().ToList();
             }
             catch
             {
@@ -91,7 +102,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd pobierania ogłoszeń systemowych: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd pobierania ogłoszeń systemowych: {FormatFirebaseError(ex)}");
             }
 
             // Fallback: pobierz z pamięci podręcznej (offline-first)
@@ -126,19 +137,20 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd tworzenia ankiety: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd tworzenia ankiety: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
 
         public async Task<bool> VoteGroupPollAsync(string groupCode, string pollId, string albumNumber, int optionIndex)
         {
-            if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(pollId) || string.IsNullOrWhiteSpace(albumNumber) || optionIndex < 0) return false;
+            if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(pollId) || optionIndex < 0) return false;
             try
             {
                 var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
                 var sPollId = SanitizeKey(pollId);
-                var sAlbum = SanitizeKey(albumNumber.Trim().ToUpperInvariant());
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return false;
 
                 var poll = await _firebase.Child("groups").Child(sGroup).Child("polls").Child(sPollId).OnceSingleAsync<GroupPoll>();
                 if (poll == null || poll.IsClosed) return false;
@@ -149,7 +161,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd oddawania głosu w ankiecie: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd oddawania głosu w ankiecie: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
@@ -167,7 +179,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd zamykania ankiety: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd zamykania ankiety: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
@@ -185,7 +197,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania ankiety: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania ankiety: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
@@ -212,7 +224,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd pobierania ankiet: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd pobierania ankiet: {FormatFirebaseError(ex)}");
                 return new List<GroupPoll>();
             }
         }
@@ -247,7 +259,7 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[FirebaseService] Błąd odpytywania ankiet grupy ({sGroup}): {ex.Message}");
+                        Console.WriteLine($"[FirebaseService] Błąd odpytywania ankiet grupy ({sGroup}): {FormatFirebaseError(ex)}");
                     }
                     finally
                     {

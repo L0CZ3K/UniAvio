@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
+using Portal_Studenta.Components.Layout;
 using Portal_Studenta.Models;
 using Portal_Studenta.Services;
 
@@ -9,12 +10,16 @@ namespace Portal_Studenta.Components.Pages;
 
 public partial class Notes : ComponentBase, IAsyncDisposable
 {
+    [CascadingParameter] public MainLayout? Layout { get; set; }
     [Inject] public NoteService NoteService { get; set; } = default!;
     [Inject] public ScheduleService ScheduleService { get; set; } = default!;
     [Inject] public FirebaseService FirebaseService { get; set; } = default!;
     [Inject] public AppState AppState { get; set; } = default!;
     [Inject] public BackgroundSyncService BackgroundSyncService { get; set; } = default!;
+    [Inject] public ProfileService ProfileService { get; set; } = default!;
     [Inject] public IJSRuntime JS { get; set; } = default!;
+
+    private bool HasActiveGroup => !string.IsNullOrWhiteSpace(AppState.GroupCode);
 
     private string CurrentLang = "pl-PL";
     private List<NoteFolderNode> folderHierarchy = new();
@@ -40,6 +45,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     private System.Timers.Timer? cameraPollTimer;
     private int _isCheckingPcHeartbeat = 0;
     private int _isCheckingRemoteCamera = 0;
+    private int _isCheckingPhonePcStatus = 0;
 
     private bool showDesktopCameraModal = false;
     private bool isWebcamInitializing = false;
@@ -167,7 +173,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Notes] Background cloud sync error: {ex.Message}");
+            Console.WriteLine($"[Notes] Background cloud sync error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
         }
     }
 
@@ -197,7 +203,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[Notes] Initial cloud sync error: {ex.Message}");
+                    Console.WriteLine($"[Notes] Initial cloud sync error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
                 }
             });
         }
@@ -310,6 +316,23 @@ public partial class Notes : ComponentBase, IAsyncDisposable
                 _ = BroadcastCameraStateAsync();
             }
         }
+
+        if (BackgroundSyncService.IsOnline())
+        {
+            var alb = GetCurrentStudentAlbum();
+            var grp = AppState.GroupCode;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await NoteService.SyncWithCloudAsync(FirebaseService, alb, grp, forceFullSync: true);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Notes] SelectFolder cloud sync error: {ex.Message}");
+                }
+            });
+        }
     }
 
     private void ToggleFolderExpanded(NoteFolderNode node)
@@ -375,7 +398,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             AuthorAlbum = GetCurrentStudentAlbum(),
             SharingMode = selectedFolder?.FolderType == NoteFolderType.LocalOnly
                 ? NoteSharingMode.LocalOnly
-                : (selectedFolder?.FolderType == NoteFolderType.Shared ? NoteSharingMode.SharedWithAll : NoteSharingMode.BetweenDevices)
+                : (selectedFolder?.FolderType == NoteFolderType.Shared && HasActiveGroup ? NoteSharingMode.SharedWithAll : NoteSharingMode.BetweenDevices)
         };
 
         NoteService.AddNote(newNote);
@@ -399,7 +422,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             AuthorAlbum = GetCurrentStudentAlbum(),
             SharingMode = selectedFolder?.FolderType == NoteFolderType.LocalOnly
                 ? NoteSharingMode.LocalOnly
-                : (selectedFolder?.FolderType == NoteFolderType.Shared ? NoteSharingMode.SharedWithAll : NoteSharingMode.BetweenDevices)
+                : (selectedFolder?.FolderType == NoteFolderType.Shared && HasActiveGroup ? NoteSharingMode.SharedWithAll : NoteSharingMode.BetweenDevices)
         };
 
         if (selectedFolder != null)
@@ -471,6 +494,11 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     private async Task ToggleGroupReadOnlyAsync()
     {
         if (activeNote == null || !CanModifyNote(activeNote)) return;
+        if (!HasActiveGroup)
+        {
+            ShowNoGroupForSharedModeToast();
+            return;
+        }
         activeNote.IsReadOnlyForGroup = !activeNote.IsReadOnlyForGroup;
         if (string.IsNullOrWhiteSpace(activeNote.AuthorAlbum))
         {
@@ -481,60 +509,52 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         StateHasChanged();
     }
 
+    private void ShowNoGroupForSharedModeToast()
+    {
+        Layout?.ShowToast(
+            CurrentLang == "en-US"
+                ? "Join a group to share notes with everyone."
+                : "Dołącz do grupy, aby udostępniać notatki wszystkim.",
+            MainLayout.ToastType.Warning);
+    }
+
+    private void HandleDisabledSharedPillClick()
+    {
+        if (!HasActiveGroup)
+        {
+            ShowNoGroupForSharedModeToast();
+        }
+    }
+
     private async Task SetSharingModeAsync(NoteSharingMode mode)
     {
-        if (activeNote == null || !CanModifyNote(activeNote)) return;
-        var previousMode = activeNote.SharingMode;
-        activeNote.SharingMode = mode;
-        activeNote.UpdatedAt = DateTime.Now;
-        if (string.IsNullOrWhiteSpace(activeNote.AuthorAlbum))
+        if (mode == NoteSharingMode.SharedWithAll && !HasActiveGroup)
         {
-            activeNote.AuthorAlbum = GetCurrentStudentAlbum();
-        }
-        if (mode == NoteSharingMode.SharedWithAll)
-        {
-            activeNote.SharedGroupCode = AppState.GroupCode;
+            ShowNoGroupForSharedModeToast();
+            return;
         }
 
-        await NoteService.SaveNoteAsync(activeNote);
+        await FlushPendingChangesAsync();
+        if (activeNote == null || !CanModifyNote(activeNote) || activeNote.IsDeleted) return;
 
-        var album = GetCurrentStudentAlbum();
-        var group = AppState.GroupCode;
-        var noteSnap = activeNote;
-
-        _ = Task.Run(async () =>
+        var targetNote = activeNote;
+        if (string.IsNullOrWhiteSpace(targetNote.AuthorAlbum))
         {
-            try
-            {
-                if (mode == NoteSharingMode.LocalOnly)
-                {
-                    if (!string.IsNullOrWhiteSpace(album))
-                        await FirebaseService.UnsyncNoteFromCloudAsync(album, noteSnap.Id);
-                    if (!string.IsNullOrWhiteSpace(group))
-                        await FirebaseService.UnshareNoteFromGroupLobbyAsync(group, noteSnap.Id);
-                }
-                else if (mode == NoteSharingMode.BetweenDevices)
-                {
-                    if (!string.IsNullOrWhiteSpace(album))
-                        await FirebaseService.SyncNoteToCloudAsync(album, noteSnap);
-                    await NoteService.UploadNoteAttachmentsToCloudAsync(FirebaseService, album, group, noteSnap);
-                    if (!string.IsNullOrWhiteSpace(group) && previousMode == NoteSharingMode.SharedWithAll)
-                        await FirebaseService.UnshareNoteFromGroupLobbyAsync(group, noteSnap.Id);
-                }
-                else if (mode == NoteSharingMode.SharedWithAll)
-                {
-                    if (!string.IsNullOrWhiteSpace(album))
-                        await FirebaseService.SyncNoteToCloudAsync(album, noteSnap);
-                    if (!string.IsNullOrWhiteSpace(group))
-                        await FirebaseService.ShareNoteToGroupLobbyAsync(group, noteSnap);
-                    await NoteService.UploadNoteAttachmentsToCloudAsync(FirebaseService, album, group, noteSnap);
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[Notes] SetSharingModeAsync cloud error: {ex.Message}");
-            }
-        });
+            targetNote.AuthorAlbum = GetCurrentStudentAlbum();
+        }
+
+        bool changed = await NoteService.ChangeNoteSharingModeAsync(
+            targetNote,
+            mode,
+            FirebaseService,
+            GetCurrentStudentAlbum(),
+            AppState.GroupCode);
+
+        if (!changed)
+        {
+            ShowNoGroupForSharedModeToast();
+            return;
+        }
 
         RefreshHierarchy();
         StateHasChanged();
@@ -543,21 +563,22 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     private void SyncNoteIfCloudEnabled(Note note)
     {
         if (note.SharingMode == NoteSharingMode.LocalOnly) return;
+        if (note.SharingMode == NoteSharingMode.SharedWithAll && !HasActiveGroup)
+        {
+            Console.WriteLine("[Notes] SyncNoteIfCloudEnabled skipped: user is not a member of any group.");
+            return;
+        }
         var album = GetCurrentStudentAlbum();
         var group = AppState.GroupCode;
         _ = Task.Run(async () =>
         {
             try
             {
-                if (!string.IsNullOrWhiteSpace(album))
-                    await FirebaseService.SyncNoteToCloudAsync(album, note);
-                if (note.SharingMode == NoteSharingMode.SharedWithAll && !string.IsNullOrWhiteSpace(group))
-                    await FirebaseService.ShareNoteToGroupLobbyAsync(group, note);
-                await NoteService.UploadNoteAttachmentsToCloudAsync(FirebaseService, album, group, note);
+                await NoteService.SyncSingleNoteToCloudAsync(note, FirebaseService, album, group);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Notes] SyncNoteIfCloudEnabled error: {ex.Message}");
+                Console.WriteLine($"[Notes] SyncNoteIfCloudEnabled error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
             }
         });
     }
@@ -577,7 +598,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Notes] Manual sync error: {ex.Message}");
+            Console.WriteLine($"[Notes] Manual sync error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
         }
         finally
         {
@@ -606,14 +627,14 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         {
             try
             {
-                if (!string.IsNullOrWhiteSpace(alb) && noteToTrash.SharingMode != NoteSharingMode.LocalOnly)
+                if (!string.IsNullOrWhiteSpace(alb) && noteToTrash.SharingMode == NoteSharingMode.BetweenDevices)
                     await FirebaseService.SyncNoteToCloudAsync(alb, noteToTrash);
                 if (!string.IsNullOrWhiteSpace(grp) && noteToTrash.SharingMode == NoteSharingMode.SharedWithAll)
                     await FirebaseService.UnshareNoteFromGroupLobbyAsync(grp, noteToTrash.Id);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Notes] MoveToTrash cloud sync error: {ex.Message}");
+                Console.WriteLine($"[Notes] MoveToTrash cloud sync error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
             }
         });
 
@@ -673,7 +694,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Notes] PermanentDelete cloud sync error: {ex.Message}");
+                Console.WriteLine($"[Notes] PermanentDelete cloud sync error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
             }
         });
 
@@ -708,7 +729,10 @@ public partial class Notes : ComponentBase, IAsyncDisposable
                     if (!string.IsNullOrWhiteSpace(grp))
                         await FirebaseService.UnshareNoteFromGroupLobbyAsync(grp, n.Id);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Notes] EmptyTrash cloud sync error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
+                }
             }
         });
 
@@ -720,10 +744,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
 
     private string GetCurrentStudentAlbum()
     {
-        var album = Preferences.Default.Get("user_student_number", "");
-        if (string.IsNullOrWhiteSpace(album)) album = Preferences.Default.Get("user_album", "");
-        if (string.IsNullOrWhiteSpace(album)) album = "demo_student";
-        return album;
+        return FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
     }
 
     // ==============================================================================
@@ -829,28 +850,42 @@ public partial class Notes : ComponentBase, IAsyncDisposable
                         }
                     }
                     else if (!ReferenceEquals(serviceNote, activeNote) &&
-                             serviceNote.UpdatedAt.ToUniversalTime() > activeNote.UpdatedAt.ToUniversalTime() &&
-                             (!string.Equals(serviceNote.Content, activeNote.Content, StringComparison.Ordinal) ||
-                              !string.Equals(serviceNote.Title, activeNote.Title, StringComparison.Ordinal)))
+                             serviceNote.UpdatedAt.ToUniversalTime() > activeNote.UpdatedAt.ToUniversalTime())
                     {
-                        bool hasLocalEdits = Volatile.Read(ref _titleDebounceCts) != null;
-                        if (!hasLocalEdits && isJsInitialized)
+                        bool contentOrTitleChanged = !string.Equals(serviceNote.Content, activeNote.Content, StringComparison.Ordinal) ||
+                                                     !string.Equals(serviceNote.Title, activeNote.Title, StringComparison.Ordinal);
+
+                        if (contentOrTitleChanged)
                         {
-                            try
+                            bool hasLocalEdits = Volatile.Read(ref _titleDebounceCts) != null;
+                            if (!hasLocalEdits && isJsInitialized)
                             {
-                                hasLocalEdits = await JS.InvokeAsync<bool>("notesEditor.hasPendingChanges");
+                                try
+                                {
+                                    hasLocalEdits = await JS.InvokeAsync<bool>("notesEditor.hasPendingChanges");
+                                }
+                                catch (Exception jsEx)
+                                {
+                                    System.Diagnostics.Debug.WriteLine($"[Notes] hasPendingChanges check error: {jsEx.Message}");
+                                }
                             }
-                            catch (Exception jsEx)
+
+                            if (!_isDisposed && !hasLocalEdits && activeNote?.Id == currentId)
                             {
-                                System.Diagnostics.Debug.WriteLine($"[Notes] hasPendingChanges check error: {jsEx.Message}");
+                                activeNote = serviceNote;
+                                lastLoadedNoteId = null;
+                                _ = LoadThumbnailsForActiveNoteAsync();
                             }
                         }
-
-                        if (!_isDisposed && !hasLocalEdits && activeNote?.Id == currentId)
+                        else
                         {
-                            activeNote = serviceNote;
-                            lastLoadedNoteId = null;
-                            _ = LoadThumbnailsForActiveNoteAsync();
+                            activeNote.SharingMode = serviceNote.SharingMode;
+                            activeNote.SharedGroupCode = serviceNote.SharedGroupCode;
+                            activeNote.IsReadOnlyForGroup = serviceNote.IsReadOnlyForGroup;
+                            activeNote.IsPinned = serviceNote.IsPinned;
+                            activeNote.IsDeleted = serviceNote.IsDeleted;
+                            activeNote.DeletedAt = serviceNote.DeletedAt;
+                            activeNote.UpdatedAt = serviceNote.UpdatedAt;
                         }
                     }
                 }

@@ -66,22 +66,18 @@ public partial class Notes
             var endpoint = wifiServer?.EndpointUrl;
             var authToken = wifiServer?.AuthToken;
 
+            if (wifiServer != null)
+            {
+                wifiServer.IsAcceptingPhotos = showRemoteCameraModal;
+            }
+
             if (showRemoteCameraModal)
             {
-                if (wifiServer != null) wifiServer.IsAcceptingPhotos = true;
                 await FirebaseService.SetPermanentRemoteCameraReadyAsync(album, noteId, noteTitle, endpoint, authToken);
             }
             else
             {
-                if (wifiServer != null) wifiServer.IsAcceptingPhotos = (activeNote != null);
-                if (activeNote != null)
-                {
-                    await FirebaseService.SetPermanentRemoteCameraReadyAsync(album, noteId, noteTitle, endpoint, authToken);
-                }
-                else
-                {
-                    await FirebaseService.SetPermanentRemoteCameraStandbyAsync(album, noteId, noteTitle, endpoint, authToken);
-                }
+                await FirebaseService.SetPermanentRemoteCameraStandbyAsync(album, noteId, noteTitle, endpoint, authToken);
             }
         }
         catch (Exception ex)
@@ -94,12 +90,18 @@ public partial class Notes
     {
         try
         {
-            if (activeNote == null)
+            if (activeNote == null || !CanModifyNote(activeNote) || activeNote.IsDeleted)
             {
-                await InvokeAsync(CreateUncategorizedNote);
+                Console.WriteLine("[Notes] Odrzucono zdalne zdjęcie: brak modyfikowalnej aktywnej notatki.");
+                return;
             }
 
-            if (activeNote != null)
+            if (!LocalNetworkCameraServer.IsAllowedImageContentType(contentType))
+            {
+                Console.WriteLine($"[Notes] Odrzucono zdalne zdjęcie z niedozwolonym typem MIME: {contentType}");
+                return;
+            }
+
             {
                 var fileName = $"tablica_{DateTime.Now:yyyyMMdd_HHmmss}.jpg";
                 string? dataUri = null;
@@ -133,7 +135,7 @@ public partial class Notes
                     {
                         await JS.InvokeVoidAsync("notesEditor.insertInlineImage", attachmentId, dataUri, fileName);
                         isCameraWaiting = false;
-                        if (wifiServer != null) wifiServer.IsAcceptingPhotos = (activeNote != null);
+                        if (wifiServer != null) wifiServer.IsAcceptingPhotos = showRemoteCameraModal;
                         await BroadcastCameraStateAsync();
                         StateHasChanged();
                     });
@@ -182,6 +184,10 @@ public partial class Notes
             {
                 await CheckRemoteCameraUploadAsync(album, FirebaseService.PermanentCameraSessionId);
             }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Notes] Remote camera poll timer error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
+            }
             finally
             {
                 Interlocked.Exchange(ref _isCheckingRemoteCamera, 0);
@@ -208,7 +214,7 @@ public partial class Notes
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Notes] Remote camera check error: {ex.Message}");
+            Console.WriteLine($"[Notes] Remote camera check error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
         }
     }
 
@@ -219,7 +225,7 @@ public partial class Notes
         cameraPollTimer = null;
         showRemoteCameraModal = false;
         isCameraWaiting = false;
-        if (wifiServer != null) wifiServer.IsAcceptingPhotos = (activeNote != null);
+        if (wifiServer != null) wifiServer.IsAcceptingPhotos = false;
         _ = BroadcastCameraStateAsync();
         StateHasChanged();
     }
@@ -255,9 +261,23 @@ public partial class Notes
         phoneStatusPollTimer = new System.Timers.Timer(2500);
         phoneStatusPollTimer.Elapsed += async (s, e) =>
         {
-            if (showPhoneTransmitModal && !isTransmittingPhoto)
+            if (_isDisposed || !showPhoneTransmitModal || isTransmittingPhoto) return;
+            if (Interlocked.CompareExchange(ref _isCheckingPhonePcStatus, 1, 0) != 0) return;
+            try
             {
                 await InvokeAsync(CheckPcStatusAsync);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Komponent został zamknięty podczas oczekiwania na tick timera
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Notes] Phone status poll timer error: {FirebaseSecurityHelper.FormatSafeError(ex)}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _isCheckingPhonePcStatus, 0);
             }
         };
         phoneStatusPollTimer.AutoReset = true;

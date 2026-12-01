@@ -423,7 +423,7 @@ namespace Portal_Studenta.Services
         {
             if (!IsEnabled || !NotifyAnnouncements) return;
 
-            var isDev = announcement.IsSystem || string.Equals(announcement.Author, "dev", StringComparison.OrdinalIgnoreCase) || string.Equals(announcement.Author, "system", StringComparison.OrdinalIgnoreCase);
+            var isDev = announcement.IsSystem;
             if (isDev)
             {
                 if (!NotifyDevAnnouncements) return;

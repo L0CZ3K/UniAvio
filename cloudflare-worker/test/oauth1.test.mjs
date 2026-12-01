@@ -144,6 +144,7 @@ test('validateUsosEndpoint akceptuje białą listę USOS i odrzuca próby SSRF /
     'services/tt/../oauth/request_token',
     'services/tt/%2e%2e/oauth/request_token',
     'services/tt/%252e%252e/oauth/request_token',
+    'services/tt/student%20test',
     'services/oauth/request_token',
     'services/tt/student@evil.com',
     'services/tt\\student',
@@ -171,8 +172,10 @@ test('isValidCallbackUrl i resolveUniversity egzekwują schemat uniavio:// oraz 
   assert.equal(resolveUniversity(''), null);
 });
 
-test('sanitizeFirebaseKey usuwa znaki zabronione w Firebase RTDB', () => {
+test('sanitizeFirebaseKey usuwa znaki zabronione oraz znaki sterujące ASCII w Firebase RTDB', () => {
   assert.equal(sanitizeFirebaseKey('312.456/A#1$[x]|y '), '312_456_A_1__x__y');
+  assert.equal(sanitizeFirebaseKey('312\x00\n\t345\x7f'), '312345');
+  assert.equal(sanitizeFirebaseKey('\x01\x1f\x7f'), 'EMPTY');
   assert.equal(sanitizeFirebaseKey(''), 'EMPTY');
   assert.equal(sanitizeFirebaseKey(null), 'EMPTY');
 });
@@ -224,10 +227,10 @@ test('Router HTTP obsługuje /health, OPTIONS CORS, walidację /oauth/request-to
     FIREBASE_PRIVATE_KEY: multilinePem,
   };
 
-  // 1. GET /health
+  // 1. GET /health (brak wildcardowego CORS)
   const healthRes = await handleRequest(new Request('https://worker.test/health'), env);
   assert.equal(healthRes.status, 200);
-  assert.equal(healthRes.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.equal(healthRes.headers.get('Access-Control-Allow-Origin'), null);
   assert.deepEqual(await healthRes.json(), { status: 'ok' });
 
   // 2. OPTIONS preflight
@@ -236,9 +239,10 @@ test('Router HTTP obsługuje /health, OPTIONS CORS, walidację /oauth/request-to
     env,
   );
   assert.equal(optRes.status, 204);
+  assert.equal(optRes.headers.get('Access-Control-Allow-Origin'), null);
   assert.equal(optRes.headers.get('Access-Control-Allow-Methods'), 'GET, POST, OPTIONS');
 
-  // 3. POST /oauth/request-token z niedozwolonym callbackUrl
+  // 3. POST /oauth/request-token z niedozwolonym callbackUrl oraz spoza białej listy scopes
   const badCbRes = await handleRequest(
     new Request('https://worker.test/oauth/request-token', {
       method: 'POST',
@@ -249,7 +253,41 @@ test('Router HTTP obsługuje /health, OPTIONS CORS, walidację /oauth/request-to
   );
   assert.equal(badCbRes.status, 400);
 
-  // 4. POST /usos/proxy odrzuca SSRF zanim wykona fetch
+  const badScopeRes = await handleRequest(
+    new Request('https://worker.test/oauth/request-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uni: 'polsl',
+        callbackUrl: 'uniavio://callback',
+        scopes: 'offline_access|email',
+      }),
+    }),
+    env,
+  );
+  assert.equal(badScopeRes.status, 400);
+
+  // 3b. POST /oauth/request-token przekazuje redirect: 'manual' i AbortSignal
+  const okReqTokRes = await handleRequest(
+    new Request('https://worker.test/oauth/request-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uni: 'polsl',
+        callbackUrl: 'uniavio://callback',
+        scopes: 'offline_access|studies',
+      }),
+    }),
+    env,
+    async (targetUrl, init) => {
+      assert.equal(init.redirect, 'manual');
+      assert.ok(init.signal);
+      return new Response('oauth_token=rt1&oauth_token_secret=rs1', { status: 200 });
+    },
+  );
+  assert.equal(okReqTokRes.status, 200);
+
+  // 4. POST /usos/proxy odrzuca SSRF zanim wykona fetch oraz zwraca X-Content-Type-Options: nosniff
   let fetchCalled = false;
   const ssrfRes = await handleRequest(
     new Request('https://worker.test/usos/proxy', {
@@ -271,6 +309,30 @@ test('Router HTTP obsługuje /health, OPTIONS CORS, walidację /oauth/request-to
   assert.equal(ssrfRes.status, 403);
   assert.equal(fetchCalled, false);
 
+  const proxyOkRes = await handleRequest(
+    new Request('https://worker.test/usos/proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uni: 'polsl',
+        endpoint: 'services/users/user?fields=id',
+        token: 'tok',
+        tokenSecret: 'sec',
+      }),
+    }),
+    env,
+    async (_url, init) => {
+      assert.equal(init.redirect, 'manual');
+      assert.ok(init.signal);
+      return new Response('{"id":"1"}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  );
+  assert.equal(proxyOkRes.status, 200);
+  assert.equal(proxyOkRes.headers.get('X-Content-Type-Options'), 'nosniff');
+
   // 5. POST /firebase/token weryfikuje użytkownika w USOS i wystawia token z zsanityzowanym student_number
   const fbRes = await handleRequest(
     new Request('https://worker.test/firebase/token', {
@@ -281,6 +343,8 @@ test('Router HTTP obsługuje /health, OPTIONS CORS, walidację /oauth/request-to
     env,
     async (targetUrl, init) => {
       assert.equal(targetUrl, 'https://usosapi.polsl.pl/services/users/user?fields=id|student_number');
+      assert.equal(init.redirect, 'manual');
+      assert.ok(init.signal);
       assert.ok(init.headers.Authorization.startsWith('OAuth '));
       return new Response(JSON.stringify({ id: '88123', student_number: '312.456/A' }), {
         status: 200,
@@ -301,6 +365,24 @@ test('Router HTTP obsługuje /health, OPTIONS CORS, walidację /oauth/request-to
   );
   assert.equal(verified, true);
 
+  // 5b. POST /firebase/token bez numeru albumu dodaje prefiks usos_ (zapobieganie kolizji UID)
+  const fbNoAlbumRes = await handleRequest(
+    new Request('https://worker.test/firebase/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uni: 'polsl', token: 'tok_ok', tokenSecret: 'sec_ok' }),
+    }),
+    env,
+    async () =>
+      new Response(JSON.stringify({ id: '123456', student_number: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  );
+  assert.equal(fbNoAlbumRes.status, 200);
+  const fbNoAlbumJson = await fbNoAlbumRes.json();
+  assert.equal(fbNoAlbumJson.uid, 'usos_123456');
+
   // 6. POST /firebase/token z 401 z USOS zwraca 401
   const fbUnauthRes = await handleRequest(
     new Request('https://worker.test/firebase/token', {
@@ -312,4 +394,19 @@ test('Router HTTP obsługuje /health, OPTIONS CORS, walidację /oauth/request-to
     async () => new Response('Unauthorized', { status: 401 }),
   );
   assert.equal(fbUnauthRes.status, 401);
+
+  // 7. Nieobsłużony wyjątek nie wycieka szczegółów błędu w JSON 500
+  const crashRes = await handleRequest(
+    new Request('https://worker.test/firebase/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uni: 'polsl', token: 'tok', tokenSecret: 'sec' }),
+    }),
+    env,
+    async () => {
+      throw new Error('SECRET_INTERNAL_STACK_DETAIL');
+    },
+  );
+  assert.equal(crashRes.status, 500);
+  assert.deepEqual(await crashRes.json(), { error: 'Internal Server Error' });
 });

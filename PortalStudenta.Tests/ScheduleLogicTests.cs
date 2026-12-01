@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using Portal_Studenta.Models;
 using Portal_Studenta.Services;
 using Xunit;
@@ -489,6 +490,448 @@ namespace PortalStudenta.Tests
             Assert.DoesNotContain(".", lessonKey);
             Assert.DoesNotContain("/", lessonKey);
             Assert.DoesNotContain(" ", lessonKey);
+        }
+
+        // --- TESTY FORMATOWANIA TYTUŁÓW NAUKOWYCH WYKŁADOWCÓW ---
+
+        [Theory]
+        [InlineData("Jan", "Kowalski", null, null, "Jan Kowalski")]
+        [InlineData("Jan", "Kowalski", "", "", "Jan Kowalski")]
+        [InlineData("Jan", "Kowalski", "   ", "   ", "Jan Kowalski")]
+        public void FormatLecturerName_WithoutTitles_ReturnsCleanFullName(
+            string first,
+            string last,
+            string? before,
+            string? after,
+            string expected)
+        {
+            var formatted = ScheduleLogic.FormatLecturerName(first, last, before, after);
+            Assert.Equal(expected, formatted);
+        }
+
+        [Fact]
+        public void FormatLecturerName_WithTitleBeforeOnly_PrependsBeforeWithSpace()
+        {
+            var formatted = ScheduleLogic.FormatLecturerName("Jan", "Kowalski", "dr inż.", null);
+            Assert.Equal("dr inż. Jan Kowalski", formatted);
+        }
+
+        [Fact]
+        public void FormatLecturerName_WithTitleBeforeAndAfter_FormatsBeforeAndCommaAfter()
+        {
+            var formatted = ScheduleLogic.FormatLecturerName("Jan", "Kowalski", "dr hab. inż.", "prof. PŚ");
+            Assert.Equal("dr hab. inż. Jan Kowalski, prof. PŚ", formatted);
+        }
+
+        [Fact]
+        public void FormatLecturerName_WithTitleAfterOnlyAndWhitespace_FormatsCleanly()
+        {
+            var formatted = ScheduleLogic.FormatLecturerName("  Jan ", " Kowalski ", "  ", ", prof. PŚ ");
+            Assert.Equal("Jan Kowalski, prof. PŚ", formatted);
+            Assert.Equal(string.Empty, ScheduleLogic.FormatLecturerName(null, null, "dr", "prof. PŚ"));
+        }
+
+        [Fact]
+        public void FormatLecturers_MultipleLecturers_ReturnsSeparateFormattedEntries()
+        {
+            var dtos = new List<UsosLecturerDto>
+            {
+                new()
+                {
+                    FirstName = "Jan",
+                    LastName = "Kowalski",
+                    Titles = new UsosUserTitlesDto { Before = "dr hab. inż.", After = "prof. PŚ" }
+                },
+                new()
+                {
+                    FirstName = "Anna",
+                    LastName = "Nowak",
+                    Titles = new UsosUserTitlesDto { Before = "mgr inż.", After = null }
+                },
+                new()
+                {
+                    FirstName = "Piotr",
+                    LastName = "Zieliński",
+                    Titles = null
+                }
+            };
+
+            var list = ScheduleLogic.FormatLecturers(dtos);
+
+            Assert.Equal(3, list.Count);
+            Assert.Equal("dr hab. inż. Jan Kowalski, prof. PŚ", list[0]);
+            Assert.Equal("mgr inż. Anna Nowak", list[1]);
+            Assert.Equal("Piotr Zieliński", list[2]);
+
+            var lesson = new Lesson
+            {
+                Lecturers = list,
+                Person = ScheduleLogic.FormatLecturersSummary(list)
+            };
+
+            var lessonLecturers = ScheduleLogic.GetLessonLecturers(lesson);
+            Assert.Equal(3, lessonLecturers.Count);
+            Assert.Equal("dr hab. inż. Jan Kowalski, prof. PŚ", lessonLecturers[0]);
+            Assert.Equal("mgr inż. Anna Nowak", lessonLecturers[1]);
+            Assert.Equal("Piotr Zieliński", lessonLecturers[2]);
+
+            // Sprawdzenie fallbacku z Person rozdzielanego średnikiem (bez rozcinania na przecinku przed prof. PŚ)
+            var fallbackLesson = new Lesson
+            {
+                Person = "dr hab. inż. Jan Kowalski, prof. PŚ; dr Anna Nowak"
+            };
+            var fallbackLecturers = ScheduleLogic.GetLessonLecturers(fallbackLesson);
+            Assert.Equal(new[] { "dr hab. inż. Jan Kowalski, prof. PŚ", "dr Anna Nowak" }, fallbackLecturers);
+        }
+
+        [Fact]
+        public void ParseUsosLecturersResponse_ParsesObjectAndNullEntriesWithTitles()
+        {
+            const string json = """
+            {
+              "101": {
+                "id": 101,
+                "first_name": "Jan",
+                "last_name": "Kowalski",
+                "titles": { "before": "dr hab. inż.", "after": "prof. PŚ" }
+              },
+              "102": {
+                "id": "102",
+                "first_name": "Anna",
+                "last_name": "Nowak",
+                "titles": { "before": "dr", "after": null }
+              },
+              "999": null
+            }
+            """;
+
+            using var doc = JsonDocument.Parse(json);
+            var parsed = ScheduleLogic.ParseUsosLecturersResponse(doc.RootElement);
+
+            Assert.Equal(2, parsed.Count);
+            Assert.Equal("dr hab. inż. Jan Kowalski, prof. PŚ", parsed["101"]);
+            Assert.Equal("dr Anna Nowak", parsed["102"]);
+        }
+
+        // --- TESTY OKNA CZASOWEGO I SORTOWANIA NA PANELU GŁÓWNYM (GetDashboardUpcomingLessons) ---
+
+        [Fact]
+        public void GetDashboardUpcomingLessons_IncludesTodayOngoingAndFutureAndEntireTomorrow()
+        {
+            var now = new DateTime(2026, 11, 27, 10, 0, 0);
+            var today = now.Date;
+            var tomorrow = today.AddDays(1);
+
+            var pastToday = new Lesson
+            {
+                Title = "Zakończone dziś",
+                Start = today.AddHours(8),
+                End = today.AddHours(9)
+            };
+            var ongoingToday = new Lesson
+            {
+                Title = "Trwające dziś",
+                Start = today.AddHours(9).AddMinutes(30),
+                End = today.AddHours(11)
+            };
+            var laterToday = new Lesson
+            {
+                Title = "Później dziś",
+                Start = today.AddHours(14),
+                End = today.AddHours(15).AddMinutes(30)
+            };
+            var tomorrowMorning = new Lesson
+            {
+                Title = "Jutro rano",
+                Start = tomorrow.AddHours(8),
+                End = tomorrow.AddHours(9).AddMinutes(30)
+            };
+            var tomorrowLateNight = new Lesson
+            {
+                Title = "Jutro wieczór",
+                Start = tomorrow.AddHours(23),
+                End = tomorrow.AddHours(23).AddMinutes(55)
+            };
+
+            var result = ScheduleLogic.GetDashboardUpcomingLessons(
+                new[] { pastToday, ongoingToday, laterToday, tomorrowMorning, tomorrowLateNight },
+                now);
+
+            Assert.Equal(
+                new[] { "Trwające dziś", "Później dziś", "Jutro rano", "Jutro wieczór" },
+                result.Select(l => l.Title).ToArray());
+        }
+
+        [Fact]
+        public void GetDashboardUpcomingLessons_DayAfterTomorrow_ShowsOnlyExamOrTaskLessonsEvenBeyond48h()
+        {
+            // now = 10:00 -> pojutrze o 18:00 jest 56h później (powyżej dawnego limitu 48h)
+            var now = new DateTime(2026, 11, 27, 10, 0, 0);
+            var dayAfterTomorrow = now.Date.AddDays(2);
+            var dayThree = now.Date.AddDays(3);
+
+            var regularDayAfter = new Lesson
+            {
+                Title = "Zwykły wykład pojutrze",
+                Start = dayAfterTomorrow.AddHours(10),
+                End = dayAfterTomorrow.AddHours(11).AddMinutes(30)
+            };
+            var examDayAfterLate = new Lesson
+            {
+                Title = "Kolokwium pojutrze wieczorem",
+                Start = dayAfterTomorrow.AddHours(18),
+                End = dayAfterTomorrow.AddHours(19).AddMinutes(30),
+                HasExam = true
+            };
+            var taskDayAfter = new Lesson
+            {
+                Title = "Zadanie pojutrze",
+                Start = dayAfterTomorrow.AddHours(12),
+                End = dayAfterTomorrow.AddHours(13).AddMinutes(30),
+                HasTask = true
+            };
+            var examDayThree = new Lesson
+            {
+                Title = "Kolokwium za 3 dni",
+                Start = dayThree.AddHours(10),
+                End = dayThree.AddHours(11).AddMinutes(30),
+                HasExam = true
+            };
+            var canceledExamDayAfter = new Lesson
+            {
+                Title = "Odwołane kolokwium pojutrze",
+                Start = dayAfterTomorrow.AddHours(8),
+                End = dayAfterTomorrow.AddHours(9).AddMinutes(30),
+                HasExam = true,
+                IsCanceled = true
+            };
+
+            var result = ScheduleLogic.GetDashboardUpcomingLessons(
+                new[] { regularDayAfter, examDayAfterLate, taskDayAfter, examDayThree, canceledExamDayAfter },
+                now);
+
+            Assert.Equal(2, result.Count);
+            Assert.Contains(result, l => l.Title == "Kolokwium pojutrze wieczorem");
+            Assert.Contains(result, l => l.Title == "Zadanie pojutrze");
+            Assert.DoesNotContain(result, l => l.Title == "Zwykły wykład pojutrze");
+            Assert.DoesNotContain(result, l => l.Title == "Kolokwium za 3 dni");
+            Assert.DoesNotContain(result, l => l.Title == "Odwołane kolokwium pojutrze");
+        }
+
+        [Fact]
+        public void GetDashboardUpcomingLessons_SortsExamsThenTasksBeforeRegularLessonsChronologically()
+        {
+            var now = new DateTime(2026, 11, 27, 10, 0, 0);
+            var today = now.Date;
+            var tomorrow = today.AddDays(1);
+            var dayAfterTomorrow = today.AddDays(2);
+
+            var regularToday = new Lesson
+            {
+                Title = "Zwykły wykład dziś",
+                Start = today.AddHours(12),
+                End = today.AddHours(13).AddMinutes(30)
+            };
+            var regularTomorrow = new Lesson
+            {
+                Title = "Zwykłe ćwiczenia jutro",
+                Start = tomorrow.AddHours(9),
+                End = tomorrow.AddHours(10).AddMinutes(30)
+            };
+            var taskTomorrow = new Lesson
+            {
+                Title = "Zadanie jutro",
+                Start = tomorrow.AddHours(14),
+                End = tomorrow.AddHours(15).AddMinutes(30),
+                HasTask = true
+            };
+            var examDayAfter = new Lesson
+            {
+                Title = "Kolokwium pojutrze",
+                Start = dayAfterTomorrow.AddHours(16),
+                End = dayAfterTomorrow.AddHours(17).AddMinutes(30),
+                HasExam = true
+            };
+            var examTomorrow = new Lesson
+            {
+                Title = "Kolokwium jutro",
+                Start = tomorrow.AddHours(10),
+                End = tomorrow.AddHours(11).AddMinutes(30),
+                HasExam = true
+            };
+
+            var result = ScheduleLogic.GetDashboardUpcomingLessons(
+                new[] { regularToday, examDayAfter, regularTomorrow, taskTomorrow, examTomorrow },
+                now);
+
+            Assert.Equal(
+                new[]
+                {
+                    "Kolokwium jutro",
+                    "Kolokwium pojutrze",
+                    "Zadanie jutro",
+                    "Zwykły wykład dziś",
+                    "Zwykłe ćwiczenia jutro"
+                },
+                result.Select(l => l.Title).ToArray());
+        }
+
+        // --- TESTY SKRÓCONEGO WYŚWIETLANIA PROWADZĄCYCH NA KARTACH (FormatPrimaryLecturerForCard) ---
+
+        [Fact]
+        public void FormatPrimaryLecturerForCard_NullOrEmptyLecturers_ReturnsEmptyString()
+        {
+            Assert.Equal(string.Empty, ScheduleLogic.FormatPrimaryLecturerForCard((IReadOnlyList<string>?)null));
+            Assert.Equal(string.Empty, ScheduleLogic.FormatPrimaryLecturerForCard(Array.Empty<string>()));
+            Assert.Equal(string.Empty, ScheduleLogic.FormatPrimaryLecturerForCard(new[] { "", "  ", "Brak danych" }));
+            Assert.Equal(string.Empty, ScheduleLogic.FormatPrimaryLecturerForCard((Lesson?)null));
+        }
+
+        [Fact]
+        public void FormatPrimaryLecturerForCard_SingleLecturer_ReturnsFullNameWithTitle()
+        {
+            var lecturers = new[] { "Dr inż. Jan Machniewski" };
+
+            var result = ScheduleLogic.FormatPrimaryLecturerForCard(lecturers);
+
+            Assert.Equal("Dr inż. Jan Machniewski", result);
+        }
+
+        [Fact]
+        public void FormatPrimaryLecturerForCard_MultipleLecturers_ReturnsFirstWithEllipsis()
+        {
+            var lecturers = new[]
+            {
+                "Dr hab. inż. Wojciech Sułek",
+                "Dr inż. Anna Nowak",
+                "Mgr Piotr Zieliński"
+            };
+
+            var result = ScheduleLogic.FormatPrimaryLecturerForCard(lecturers);
+
+            Assert.Equal("Dr hab. inż. Wojciech Sułek...", result);
+
+            var lesson = new Lesson
+            {
+                Lecturers = new List<string>(lecturers)
+            };
+            Assert.Equal("Dr hab. inż. Wojciech Sułek...", ScheduleLogic.FormatPrimaryLecturerForCard(lesson));
+        }
+
+        // --- TESTY WIDOCZNOŚCI PUSTYCH DNI WEEKENDOWYCH (Lista, Siatka, Kalendarz, pasek dni) ---
+
+        [Fact]
+        public void EmptyWeekend_RemainsHiddenAndCollapsedEvenWhenTodayIsSunday()
+        {
+            // Arrange: Poniedziałek 2026-11-23 .. Niedziela 2026-11-29; zajęcia wyłącznie w dni robocze
+            var monday = new DateTime(2026, 11, 23);
+            var lessons = new List<Lesson>
+            {
+                new()
+                {
+                    Title = "Matematyka",
+                    Type = "WYK",
+                    Start = monday.AddHours(10),
+                    End = monday.AddHours(11).AddMinutes(30)
+                },
+                new()
+                {
+                    Title = "Algorytmy",
+                    Type = "LAB",
+                    Start = monday.AddDays(4).AddHours(12), // Piątek
+                    End = monday.AddDays(4).AddHours(13).AddMinutes(30)
+                }
+            };
+            var saturday = monday.AddDays(5);
+            var sunday = monday.AddDays(6);
+
+            // Act
+            var visibleDays = ScheduleLogic.GetVisibleWeekDayIndices(lessons, monday);
+            var satActive = ScheduleLogic.IsWeekendDayActive(lessons, saturday);
+            var sunActive = ScheduleLogic.IsWeekendDayActive(lessons, sunday);
+            var satCollapsed = ScheduleLogic.ShouldCollapseCalendarDay(lessons, saturday);
+            var sunCollapsed = ScheduleLogic.ShouldCollapseCalendarDay(lessons, sunday);
+            var friCollapsed = ScheduleLogic.ShouldCollapseCalendarDay(lessons, monday.AddDays(4));
+            var resolvedSelectionWhenSundayWasTargeted = ScheduleLogic.ResolveSelectedDayIndex(6, visibleDays, lessons, monday);
+
+            // Assert: Pon–Pią widoczne, Sobota i Niedziela całkowicie ukryte / zwinięte niezależnie od DateTime.Today
+            Assert.Equal(new List<int> { 0, 1, 2, 3, 4 }, visibleDays);
+            Assert.False(satActive);
+            Assert.False(sunActive);
+            Assert.True(satCollapsed);
+            Assert.True(sunCollapsed);
+            Assert.False(friCollapsed);
+            Assert.Equal(4, resolvedSelectionWhenSundayWasTargeted);
+        }
+
+        [Fact]
+        public void WeekendEventAddAndDelete_ExpandsOnlyActiveDayAndCollapsesImmediatelyAfterDelete()
+        {
+            // Arrange
+            var monday = new DateTime(2026, 11, 23);
+            var saturday = monday.AddDays(5);
+            var sunday = monday.AddDays(6);
+
+            var fridayLesson = new Lesson
+            {
+                Title = "Bazy Danych",
+                Type = "WYK",
+                Start = monday.AddDays(4).AddHours(9),
+                End = monday.AddDays(4).AddHours(10).AddMinutes(30)
+            };
+            var sundayEvent = new Lesson
+            {
+                Title = "Konsultacje",
+                Type = "WŁASNE",
+                IsPersonal = true,
+                Start = sunday.AddHours(14),
+                End = sunday.AddHours(15)
+            };
+
+            var lessons = new List<Lesson> { fridayLesson, sundayEvent };
+
+            // Act 1: Niedziela ma wydarzenie, Sobota nadal pusta
+            var visibleWithSundayEvent = ScheduleLogic.GetVisibleWeekDayIndices(lessons, monday);
+            Assert.Equal(new List<int> { 0, 1, 2, 3, 4, 6 }, visibleWithSundayEvent);
+            Assert.True(ScheduleLogic.ShouldCollapseCalendarDay(lessons, saturday));
+            Assert.False(ScheduleLogic.ShouldCollapseCalendarDay(lessons, sunday));
+            Assert.Equal(6, ScheduleLogic.ResolveSelectedDayIndex(6, visibleWithSundayEvent, lessons, monday));
+
+            // Act 2: Usunięcie jedynego wydarzenia w niedzielę
+            lessons.Remove(sundayEvent);
+            var visibleAfterDelete = ScheduleLogic.GetVisibleWeekDayIndices(lessons, monday);
+            var nextSelectedAfterDelete = ScheduleLogic.ResolveSelectedDayIndex(6, visibleAfterDelete, lessons, monday);
+
+            // Assert 2: Niedziela natychmiast wraca do stanu ukrytego/zwiniętego, a wybór przeskakuje na Piątek (4)
+            Assert.Equal(new List<int> { 0, 1, 2, 3, 4 }, visibleAfterDelete);
+            Assert.True(ScheduleLogic.ShouldCollapseCalendarDay(lessons, sunday));
+            Assert.False(ScheduleLogic.IsWeekendDayActive(lessons, sunday));
+            Assert.Equal(4, nextSelectedAfterDelete);
+
+            // Gdy tydzień jest całkowicie pusty -> wybór wraca do "Wsz" (null)
+            Assert.Null(ScheduleLogic.ResolveSelectedDayIndex(6, new List<int> { 0, 1, 2, 3, 4 }, Array.Empty<Lesson>(), monday));
+        }
+
+        [Fact]
+        public void WeekendVisibility_RespectsShowModifiedFlagAndHandlesNullSafely()
+        {
+            var monday = new DateTime(2026, 11, 23);
+            var saturday = monday.AddDays(5);
+
+            // Zajęcia pierwotnie były w sobotę, ale starosta przełożył je na poniedziałek
+            var rescheduledFromSatToMon = new Lesson
+            {
+                Title = "Fizyka",
+                OriginalStart = saturday.AddHours(10),
+                OriginalEnd = saturday.AddHours(11).AddMinutes(30),
+                Start = monday.AddHours(10),
+                End = monday.AddHours(11).AddMinutes(30)
+            };
+
+            Assert.False(ScheduleLogic.IsWeekendDayActive(new[] { rescheduledFromSatToMon }, saturday, showModified: true));
+            Assert.True(ScheduleLogic.ShouldCollapseCalendarDay(new[] { rescheduledFromSatToMon }, saturday, showModified: true));
+            Assert.True(ScheduleLogic.IsWeekendDayActive(new[] { rescheduledFromSatToMon }, saturday, showModified: false));
+            Assert.Equal(new List<int> { 0, 1, 2, 3, 4 }, ScheduleLogic.GetVisibleWeekDayIndices(null, monday));
         }
     }
 }

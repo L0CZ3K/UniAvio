@@ -28,10 +28,9 @@ namespace Portal_Studenta
                     {
                         webView.Settings.JavaScriptEnabled = true;
                         webView.Settings.DomStorageEnabled = true;
-                        webView.Settings.DatabaseEnabled = true;
-                        webView.Settings.AllowFileAccess = true;
-                        webView.Settings.AllowContentAccess = true;
-                        webView.Settings.MixedContentMode = Android.Webkit.MixedContentHandling.AlwaysAllow;
+                        webView.Settings.AllowFileAccess = false;
+                        webView.Settings.AllowContentAccess = false;
+                        webView.Settings.MixedContentMode = Android.Webkit.MixedContentHandling.NeverAllow;
                     }
                 }
                 catch (Exception ex)
@@ -59,8 +58,8 @@ namespace Portal_Studenta
             builder.Services.AddSingleton<Portal_Studenta.Platforms.MacCatalyst.MacMenuBarService>();
 #endif
 
-            builder.Services.AddBlazorWebViewDeveloperTools();
 #if DEBUG
+            builder.Services.AddBlazorWebViewDeveloperTools();
             builder.Logging.AddDebug();
 #endif
 

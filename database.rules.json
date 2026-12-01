@@ -175,46 +175,45 @@
     },
     "groups": {
       ".indexOn": ["OwnerId"],
-      ".read": "auth != null",
       "$groupCode": {
         ".read": "auth != null",
-        ".write": "auth != null && ((!data.exists() && newData.child('OwnerId').val() == auth.uid) || (data.exists() && !newData.exists() && (data.child('OwnerId').val() == auth.uid || data.child('StarostaMap').child(auth.uid).val() == true || data.child('AdminMap').child(auth.uid).val() == true)))",
+        ".write": "auth != null && ((!data.exists() && newData.child('OwnerId').val() == auth.uid) || (data.exists() && !newData.exists() && (data.child('OwnerId').val() == auth.uid || data.child('StarostaMap').child(auth.uid).val() == true)))",
         ".validate": "$groupCode.length >= 3 && $groupCode.length <= 32",
         "OwnerId": {
-          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true)",
           ".validate": "newData.isString() && newData.val().length <= 50"
         },
         "CreatedAt": {
-          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true)",
           ".validate": "newData.isString() && newData.val().length <= 64"
         },
         "Starostas": {
-          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true)",
           "$index": {
             ".validate": "newData.isString() && newData.val().length <= 50"
           }
         },
         "Admins": {
-          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true)",
           "$index": {
             ".validate": "newData.isString() && newData.val().length <= 50"
           }
         },
         "StarostaMap": {
-          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true)",
           "$uid": {
             ".validate": "newData.isBoolean()"
           }
         },
         "AdminMap": {
-          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true)",
           "$uid": {
             ".validate": "newData.isBoolean()"
           }
         },
         "RedirectTo": {
           ".read": "auth != null",
-          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true)",
           ".validate": "newData.isString() && newData.val().length <= 32"
         },
         "shared_notes_meta": {
@@ -257,7 +256,7 @@
           "$announcementId": {
             ".read": "auth != null",
             ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
-            ".validate": "newData.hasChildren(['Uid', 'Title'])",
+            ".validate": "newData.hasChildren(['Uid', 'Title']) && (!newData.hasChild('IsSystem') || newData.child('IsSystem').val() == false)",
             "Uid": {
               ".validate": "newData.isString() && newData.val().length <= 100"
             },
@@ -417,7 +416,7 @@
             },
             "Votes": {
               "$albumNumber": {
-                ".write": "auth != null && auth.uid == $albumNumber && root.child('groups').child($groupCode).child('polls').child($pollId).child('IsClosed').val() !== true",
+                ".write": "auth != null && auth.uid == $albumNumber && root.child('users').child(auth.uid).child('membership').child('GroupCode').val() == $groupCode && root.child('groups').child($groupCode).child('polls').child($pollId).child('IsClosed').val() !== true",
                 ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 20"
               }
             }

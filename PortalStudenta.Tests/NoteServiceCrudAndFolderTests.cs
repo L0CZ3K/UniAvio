@@ -1,12 +1,16 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Threading.Tasks;
+using Firebase.Database;
 using Portal_Studenta.Models;
 using Portal_Studenta.Services;
 using Xunit;
 
 namespace PortalStudenta.Tests
 {
+    [Collection("NoteStorage")]
     public class NoteServiceCrudAndFolderTests
     {
         [Fact]
@@ -333,8 +337,8 @@ namespace PortalStudenta.Tests
             var note = new Note { Title = "Notatka z tablicą", Subject = "Matematyka", LessonType = "Wykład" };
             service.AddNote(note);
 
-            var fakeContent = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
-            using var stream = new MemoryStream(fakeContent);
+            var validJpegHeader = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46 };
+            using var stream = new MemoryStream(validJpegHeader);
 
             var attachment = await service.AddAttachmentAsync(note.Id, stream, "wzory_calkowe.jpg", "image/jpeg");
             Assert.NotNull(attachment);
@@ -703,35 +707,490 @@ namespace PortalStudenta.Tests
             }
         }
 
+        [Fact]
+        public async Task ChangeNoteSharingModeAsync_TransitionsAcrossAllScopes_UpdatesUtcAndCleansOldCloudPath()
+        {
+            using var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            try
+            {
+                var sync = new MockFirebaseNoteSync();
+                var note = new Note
+                {
+                    Title = "Notatka testowa",
+                    Content = "<p>Treść</p>",
+                    SharingMode = NoteSharingMode.LocalOnly,
+                    UpdatedAt = new DateTime(2026, 1, 1, 10, 0, 0, DateTimeKind.Local)
+                };
+                service.AddNote(note);
+
+                // 1. LocalOnly -> BetweenDevices
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.BetweenDevices, sync, "12345", "GR_1");
+                Assert.Equal(NoteSharingMode.BetweenDevices, note.SharingMode);
+                Assert.Equal(DateTimeKind.Utc, note.UpdatedAt.Kind);
+                Assert.Single(sync.UserNotes, n => n.Id == note.Id);
+                Assert.Empty(sync.GroupNotes);
+
+                // 2. BetweenDevices -> SharedWithAll
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.SharedWithAll, sync, "12345", "GR_1");
+                Assert.Equal(NoteSharingMode.SharedWithAll, note.SharingMode);
+                Assert.Equal("GR_1", note.SharedGroupCode);
+                Assert.DoesNotContain(sync.UserNotes, n => n.Id == note.Id);
+                Assert.Contains(sync.UnsyncedUserNotes, id => id == note.Id);
+                Assert.Single(sync.GroupNotes, n => n.Id == note.Id);
+
+                // 3. SharedWithAll -> BetweenDevices
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.BetweenDevices, sync, "12345", "GR_1");
+                Assert.Equal(NoteSharingMode.BetweenDevices, note.SharingMode);
+                Assert.Equal(string.Empty, note.SharedGroupCode);
+                Assert.DoesNotContain(sync.GroupNotes, n => n.Id == note.Id);
+                Assert.Contains(sync.UnsharedGroupNotes, id => id == note.Id);
+                Assert.Single(sync.UserNotes, n => n.Id == note.Id);
+
+                // 4. BetweenDevices -> LocalOnly
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.LocalOnly, sync, "12345", "GR_1");
+                Assert.Equal(NoteSharingMode.LocalOnly, note.SharingMode);
+                Assert.DoesNotContain(sync.UserNotes, n => n.Id == note.Id);
+                Assert.DoesNotContain(sync.GroupNotes, n => n.Id == note.Id);
+
+                // 5. LocalOnly -> SharedWithAll -> LocalOnly
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.SharedWithAll, sync, "12345", "GR_1");
+                Assert.Single(sync.GroupNotes, n => n.Id == note.Id);
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.LocalOnly, sync, "12345", "GR_1");
+                Assert.DoesNotContain(sync.GroupNotes, n => n.Id == note.Id);
+                Assert.DoesNotContain(sync.UserNotes, n => n.Id == note.Id);
+            }
+            finally
+            {
+                await service.ClearLocalSessionDataAsync();
+            }
+        }
+
+        [Fact]
+        public async Task ChangeNoteSharingModeAsync_WhenTargetUploadFails_DoesNotDeleteOldCloudPath()
+        {
+            using var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            try
+            {
+                var sync = new MockFirebaseNoteSync();
+                var note = new Note
+                {
+                    Title = "Bezpieczne przełączenie",
+                    SharingMode = NoteSharingMode.LocalOnly
+                };
+                service.AddNote(note);
+
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.BetweenDevices, sync, "12345", "GR_1");
+                Assert.Single(sync.UserNotes, n => n.Id == note.Id);
+
+                sync.ThrowOnShareGroup = true;
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.SharedWithAll, sync, "12345", "GR_1");
+
+                // Gdy zapis do grupy nie powiódł się, stara kopia prywatna nie może zostać skasowana
+                Assert.Single(sync.UserNotes, n => n.Id == note.Id);
+                Assert.DoesNotContain(sync.UnsyncedUserNotes, id => id == note.Id);
+            }
+            finally
+            {
+                await service.ClearLocalSessionDataAsync();
+            }
+        }
+
+        [Fact]
+        public async Task SyncWithCloudAsync_ReconcilesRemovedNotesAndScopeTransitionsAcrossDevices()
+        {
+            using var deviceB = new NoteService();
+            await deviceB.ClearLocalSessionDataAsync();
+            try
+            {
+                var sharedBackend = new MockFirebaseNoteSync();
+                var noteId = Guid.NewGuid();
+                var baseTime = new DateTime(2026, 7, 1, 10, 0, 0, DateTimeKind.Utc);
+
+                // Urządzenie A zapisało notatkę w chmurze użytkownika (BetweenDevices)
+                sharedBackend.UserNotes.Add(new Note
+                {
+                    Id = noteId,
+                    Title = "Współdzielona między moimi urządzeniami",
+                    Content = "<p>Treść</p>",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = baseTime
+                });
+                sharedBackend.UserTicks = 1;
+
+                // Urządzenie B synchronizuje i pobiera notatkę
+                await deviceB.SyncWithCloudAsync(sharedBackend, "12345", "GR_1", forceFullSync: true);
+                Assert.Contains(deviceB.GetAllNotes(), n => n.Id == noteId && n.SharingMode == NoteSharingMode.BetweenDevices);
+
+                // Urządzenie A przełącza notatkę na SharedWithAll -> przeniesienie do lobby grupy
+                sharedBackend.UserNotes.Clear();
+                sharedBackend.GroupNotes.Add(new Note
+                {
+                    Id = noteId,
+                    Title = "Współdzielona z grupą",
+                    Content = "<p>Treść</p>",
+                    SharingMode = NoteSharingMode.SharedWithAll,
+                    SharedGroupCode = "GR_1",
+                    UpdatedAt = baseTime.AddSeconds(5)
+                });
+                sharedBackend.UserTicks = 2;
+                sharedBackend.GroupTicks = 2;
+
+                await deviceB.SyncWithCloudAsync(sharedBackend, "12345", "GR_1", forceFullSync: true);
+                var movedToGroup = deviceB.GetAllNotes().FirstOrDefault(n => n.Id == noteId);
+                Assert.NotNull(movedToGroup);
+                Assert.Equal(NoteSharingMode.SharedWithAll, movedToGroup!.SharingMode);
+
+                // Urządzenie A przełącza z powrotem na BetweenDevices (usuwając z grupy + tombstone w grupie)
+                sharedBackend.GroupNotes.Clear();
+                sharedBackend.GroupDeletedNotes.Add(noteId);
+                sharedBackend.UserNotes.Add(new Note
+                {
+                    Id = noteId,
+                    Title = "Z powrotem prywatna w chmurze",
+                    Content = "<p>Treść</p>",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = baseTime.AddSeconds(10)
+                });
+                sharedBackend.UserTicks = 3;
+                sharedBackend.GroupTicks = 3;
+
+                await deviceB.SyncWithCloudAsync(sharedBackend, "12345", "GR_1", forceFullSync: true);
+                var movedBackPrivate = deviceB.GetAllNotes().FirstOrDefault(n => n.Id == noteId);
+                Assert.NotNull(movedBackPrivate);
+                Assert.Equal(NoteSharingMode.BetweenDevices, movedBackPrivate!.SharingMode);
+
+                // Urządzenie A wycofuje notatkę do LocalOnly (znika z chmury bez tombstona)
+                sharedBackend.UserNotes.Clear();
+                sharedBackend.UserTicks = 4;
+
+                await deviceB.SyncWithCloudAsync(sharedBackend, "12345", "GR_1", forceFullSync: true);
+                Assert.DoesNotContain(deviceB.GetAllNotes(), n => n.Id == noteId);
+
+                // Urządzenie A ponownie włącza BetweenDevices -> Urządzenie B musi móc ją odzyskać (brak blokującego tombstona)
+                sharedBackend.UserNotes.Add(new Note
+                {
+                    Id = noteId,
+                    Title = "Przywrócona do chmury",
+                    Content = "<p>Treść</p>",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = baseTime.AddSeconds(20)
+                });
+                sharedBackend.UserTicks = 5;
+
+                await deviceB.SyncWithCloudAsync(sharedBackend, "12345", "GR_1", forceFullSync: true);
+                var restored = deviceB.GetAllNotes().FirstOrDefault(n => n.Id == noteId);
+                Assert.NotNull(restored);
+                Assert.Equal("Przywrócona do chmury", restored!.Title);
+            }
+            finally
+            {
+                await deviceB.ClearLocalSessionDataAsync();
+            }
+        }
+
+        [Fact]
+        public async Task SyncWithCloudAsync_WhenCloudFetchThrows_DoesNotPruneCachedNotes_AndPreservesOfflineCreatedNote()
+        {
+            using var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            try
+            {
+                var sync = new MockFirebaseNoteSync();
+                var cachedId = Guid.NewGuid();
+                sync.UserNotes.Add(new Note
+                {
+                    Id = cachedId,
+                    Title = "Zsynchronizowana z chmury",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = DateTime.UtcNow
+                });
+                sync.UserTicks = 1;
+
+                await service.SyncWithCloudAsync(sync, "12345", "GR_1", forceFullSync: true);
+                Assert.Single(service.GetAllNotes(), n => n.Id == cachedId);
+
+                // Błąd sieci podczas pobierania z chmury nie może skasować lokalnego cache'u
+                sync.ThrowOnFetchUser = true;
+                sync.UserTicks = 2;
+                await service.SyncWithCloudAsync(sync, "12345", "GR_1", forceFullSync: true);
+                Assert.Single(service.GetAllNotes(), n => n.Id == cachedId);
+
+                // Notatka utworzona offline (oczekująca na wysłanie) musi zostać wysłana przy kolejnym sync zamiast usunięta
+                sync.ThrowOnFetchUser = false;
+                var offlineNote = new Note
+                {
+                    Id = Guid.NewGuid(),
+                    Title = "Nowa offline",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                service.AddNote(offlineNote);
+                await service.SaveNoteAsync(offlineNote);
+
+                await service.SyncWithCloudAsync(sync, "12345", "GR_1", forceFullSync: true);
+                Assert.Contains(service.GetAllNotes(), n => n.Id == offlineNote.Id);
+                Assert.Contains(sync.UserNotes, n => n.Id == offlineNote.Id);
+            }
+            finally
+            {
+                await service.ClearLocalSessionDataAsync();
+            }
+        }
+
+        [Fact]
+        public async Task ChangeNoteSharingModeAsync_SharedWithAllWithoutGroup_BlocksChangeAndDoesNotWriteToLobby()
+        {
+            using var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            try
+            {
+                var sync = new MockFirebaseNoteSync();
+                var initialUpdatedAt = new DateTime(2026, 8, 1, 9, 0, 0, DateTimeKind.Utc);
+                var note = new Note
+                {
+                    Title = "Prywatna notatka bez grupy",
+                    Content = "<p>Treść</p>",
+                    SharingMode = NoteSharingMode.BetweenDevices,
+                    SharedGroupCode = "STALE_GR",
+                    UpdatedAt = initialUpdatedAt
+                };
+                service.AddNote(note);
+                await sync.SyncNoteToCloudAsync("12345", note);
+
+                bool changedEmpty = await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.SharedWithAll, sync, "12345", "");
+                bool changedNull = await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.SharedWithAll, sync, "12345", null);
+
+                Assert.False(changedEmpty);
+                Assert.False(changedNull);
+                Assert.Equal(NoteSharingMode.BetweenDevices, note.SharingMode);
+                Assert.Equal(initialUpdatedAt, note.UpdatedAt);
+                Assert.Empty(sync.GroupNotes);
+                Assert.Empty(sync.SharedGroupNotes);
+                Assert.Empty(sync.UnsyncedUserNotes);
+                Assert.Single(sync.UserNotes, n => n.Id == note.Id);
+            }
+            finally
+            {
+                await service.ClearLocalSessionDataAsync();
+            }
+        }
+
+        [Fact]
+        public async Task SyncSingleNoteToCloudAsync_SharedWithAllWithoutActiveGroup_DoesNotWriteToStaleLobby()
+        {
+            using var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            try
+            {
+                var sync = new MockFirebaseNoteSync();
+                var note = new Note
+                {
+                    Title = "Stara notatka grupowa po wyjściu z grupy",
+                    Content = "<p>Edytowana lokalnie</p>",
+                    SharingMode = NoteSharingMode.SharedWithAll,
+                    SharedGroupCode = "OLD_GROUP"
+                };
+                service.AddNote(note);
+
+                await service.SyncSingleNoteToCloudAsync(note, sync, "12345", "");
+                await service.SyncSingleNoteToCloudAsync(note, sync, "12345", null);
+
+                Assert.Empty(sync.GroupNotes);
+                Assert.Empty(sync.SharedGroupNotes);
+                Assert.Empty(sync.UserNotes);
+            }
+            finally
+            {
+                await service.ClearLocalSessionDataAsync();
+            }
+        }
+
+        [Fact]
+        public async Task CloudSyncErrors_RedactFirebaseAuthTokensInDiagnosticLogs()
+        {
+            using var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            var capturedLogs = new List<string>();
+            service.DiagnosticLogger = capturedLogs.Add;
+
+            try
+            {
+                var sync = new MockFirebaseNoteSync
+                {
+                    ThrowOnSyncUser = true,
+                    ThrowOnShareGroup = true,
+                    ThrowOnFetchUser = true,
+                    ThrowOnFetchGroup = true,
+                    ExceptionToThrow = new FirebaseException(
+                        "https://uniavio-default-rtdb.europe-west1.firebasedatabase.app/users/320606/notes.json?auth=eyJhbGciOiJSUzI1NiJ9.payload.sig",
+                        string.Empty,
+                        "{\"error\":\"Permission denied\"}",
+                        HttpStatusCode.Unauthorized)
+                };
+
+                var note = new Note
+                {
+                    Title = "Notatka testowa logów",
+                    Content = "<p>Treść</p>",
+                    SharingMode = NoteSharingMode.LocalOnly
+                };
+                service.AddNote(note);
+
+                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.BetweenDevices, sync, "320606", "GRP01");
+                await service.SyncSingleNoteToCloudAsync(note, sync, "320606", "GRP01");
+                await service.SyncWithCloudAsync(sync, "320606", "GRP01", forceFullSync: true);
+
+                Assert.NotEmpty(capturedLogs);
+                Assert.True(capturedLogs.Count >= 4);
+                Assert.All(capturedLogs, entry =>
+                {
+                    Assert.Contains("HTTP 401 (Unauthorized)", entry);
+                    Assert.DoesNotContain("eyJhbGciOiJSUzI1NiJ9", entry);
+                    Assert.DoesNotContain("payload.sig", entry);
+                });
+
+                capturedLogs.Clear();
+                sync.ExceptionToThrow = new InvalidOperationException(
+                    "Failed GET https://example.firebaseio.com/notes.json?auth=RawSecretToken999");
+
+                await service.SyncSingleNoteToCloudAsync(note, sync, "320606", "GRP01");
+
+                Assert.Single(capturedLogs);
+                Assert.Contains("?auth=[REDACTED]", capturedLogs[0]);
+                Assert.DoesNotContain("RawSecretToken999", capturedLogs[0]);
+            }
+            finally
+            {
+                await service.ClearLocalSessionDataAsync();
+            }
+        }
+
         private class MockFirebaseNoteSync : IFirebaseNoteSync
         {
             public List<Note> UserNotes { get; } = new();
             public List<Note> GroupNotes { get; } = new();
             public List<Note> SyncedNotes { get; } = new();
             public List<Guid> DeletedNotes { get; } = new();
+            public List<Guid> UnsyncedUserNotes { get; } = new();
+            public List<Note> SharedGroupNotes { get; } = new();
+            public List<Guid> UnsharedGroupNotes { get; } = new();
             public HashSet<Guid> CloudDeletedNotes { get; } = new();
             public HashSet<Guid> GroupDeletedNotes { get; } = new();
+            public long UserTicks { get; set; }
+            public long GroupTicks { get; set; }
+            public bool ThrowOnShareGroup { get; set; }
+            public bool ThrowOnSyncUser { get; set; }
+            public bool ThrowOnFetchUser { get; set; }
+            public bool ThrowOnFetchGroup { get; set; }
+            public Exception? ExceptionToThrow { get; set; }
 
-            public Task<List<Note>> GetUserNotesFromCloudAsync(string albumNumber) => Task.FromResult(UserNotes.ToList());
+            public Task<List<Note>> GetUserNotesFromCloudAsync(string albumNumber)
+            {
+                if (ThrowOnFetchUser) throw ExceptionToThrow ?? new InvalidOperationException("Simulated user cloud fetch failure");
+                return Task.FromResult(UserNotes.ToList());
+            }
+
             public Task SyncNoteToCloudAsync(string albumNumber, Note note)
             {
+                if (ThrowOnSyncUser) throw ExceptionToThrow ?? new InvalidOperationException("Simulated user cloud write failure");
                 SyncedNotes.Add(note);
+                UserNotes.RemoveAll(n => n.Id == note.Id);
+                UserNotes.Add(new Note
+                {
+                    Id = note.Id,
+                    Subject = note.Subject,
+                    LessonType = note.LessonType,
+                    GroupName = note.GroupName,
+                    LessonDate = note.LessonDate,
+                    Title = note.Title,
+                    Content = note.Content,
+                    CreatedAt = note.CreatedAt,
+                    UpdatedAt = note.UpdatedAt,
+                    Author = note.Author,
+                    AuthorAlbum = note.AuthorAlbum,
+                    IsPinned = note.IsPinned,
+                    IsReadOnlyForGroup = note.IsReadOnlyForGroup,
+                    IsDeleted = note.IsDeleted,
+                    DeletedAt = note.DeletedAt,
+                    SharingMode = note.SharingMode,
+                    SharedGroupCode = note.SharedGroupCode,
+                    CourseId = note.CourseId,
+                    AttachmentsJson = note.AttachmentsJson
+                });
+                CloudDeletedNotes.Remove(note.Id);
                 return Task.CompletedTask;
             }
+
             public Task DeleteNoteFromCloudAsync(string albumNumber, Guid noteId)
             {
                 DeletedNotes.Add(noteId);
+                UserNotes.RemoveAll(n => n.Id == noteId);
+                CloudDeletedNotes.Add(noteId);
                 return Task.CompletedTask;
             }
+
+            public Task UnsyncNoteFromCloudAsync(string albumNumber, Guid noteId)
+            {
+                UnsyncedUserNotes.Add(noteId);
+                UserNotes.RemoveAll(n => n.Id == noteId);
+                CloudDeletedNotes.Remove(noteId);
+                return Task.CompletedTask;
+            }
+
             public Task<HashSet<Guid>> GetDeletedNoteIdsFromCloudAsync(string albumNumber) => Task.FromResult(new HashSet<Guid>(CloudDeletedNotes));
-            public Task<List<Note>> GetGroupSharedNotesAsync(string groupCode) => Task.FromResult(GroupNotes.ToList());
-            public Task ShareNoteToGroupLobbyAsync(string groupCode, Note note) => Task.CompletedTask;
-            public Task UnshareNoteFromGroupLobbyAsync(string groupCode, Guid noteId) => Task.CompletedTask;
+
+            public Task<List<Note>> GetGroupSharedNotesAsync(string groupCode)
+            {
+                if (ThrowOnFetchGroup) throw ExceptionToThrow ?? new InvalidOperationException("Simulated group cloud fetch failure");
+                return Task.FromResult(GroupNotes.ToList());
+            }
+
+            public Task ShareNoteToGroupLobbyAsync(string groupCode, Note note)
+            {
+                if (ThrowOnShareGroup) throw ExceptionToThrow ?? new InvalidOperationException("Simulated group cloud write failure");
+                SharedGroupNotes.Add(note);
+                GroupNotes.RemoveAll(n => n.Id == note.Id);
+                GroupNotes.Add(new Note
+                {
+                    Id = note.Id,
+                    Subject = note.Subject,
+                    LessonType = note.LessonType,
+                    GroupName = note.GroupName,
+                    LessonDate = note.LessonDate,
+                    Title = note.Title,
+                    Content = note.Content,
+                    CreatedAt = note.CreatedAt,
+                    UpdatedAt = note.UpdatedAt,
+                    Author = note.Author,
+                    AuthorAlbum = note.AuthorAlbum,
+                    IsPinned = note.IsPinned,
+                    IsReadOnlyForGroup = note.IsReadOnlyForGroup,
+                    IsDeleted = note.IsDeleted,
+                    DeletedAt = note.DeletedAt,
+                    SharingMode = note.SharingMode,
+                    SharedGroupCode = note.SharedGroupCode,
+                    CourseId = note.CourseId,
+                    AttachmentsJson = note.AttachmentsJson
+                });
+                GroupDeletedNotes.Remove(note.Id);
+                return Task.CompletedTask;
+            }
+
+            public Task UnshareNoteFromGroupLobbyAsync(string groupCode, Guid noteId)
+            {
+                UnsharedGroupNotes.Add(noteId);
+                GroupNotes.RemoveAll(n => n.Id == noteId);
+                GroupDeletedNotes.Add(noteId);
+                return Task.CompletedTask;
+            }
+
             public Task<HashSet<Guid>> GetGroupDeletedNoteIdsFromCloudAsync(string groupCode) => Task.FromResult(new HashSet<Guid>(GroupDeletedNotes));
-            public Task<long> GetUserNotesLastModifiedTicksAsync(string albumNumber) => Task.FromResult(0L);
+            public Task<long> GetUserNotesLastModifiedTicksAsync(string albumNumber) => Task.FromResult(UserTicks);
             public Task UploadUserNoteAttachmentAsync(string albumNumber, Guid noteId, CloudNoteAttachmentPayload payload) => Task.CompletedTask;
             public Task<CloudNoteAttachmentPayload?> DownloadUserNoteAttachmentAsync(string albumNumber, Guid noteId, string attachmentId) => Task.FromResult<CloudNoteAttachmentPayload?>(null);
-            public Task<long> GetGroupNotesLastModifiedTicksAsync(string groupCode) => Task.FromResult(0L);
+            public Task<long> GetGroupNotesLastModifiedTicksAsync(string groupCode) => Task.FromResult(GroupTicks);
             public Task UploadGroupNoteAttachmentAsync(string groupCode, Guid noteId, CloudNoteAttachmentPayload payload) => Task.CompletedTask;
             public Task<CloudNoteAttachmentPayload?> DownloadGroupNoteAttachmentAsync(string groupCode, Guid noteId, string attachmentId) => Task.FromResult<CloudNoteAttachmentPayload?>(null);
         }

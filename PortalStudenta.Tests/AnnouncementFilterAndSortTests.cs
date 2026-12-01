@@ -89,5 +89,52 @@ namespace PortalStudenta.Tests
             var today = new DateTime(2026, 10, 10);
             Assert.Equal(string.Empty, AnnouncementLogic.FormatDisplayTime(default, today));
         }
+
+        [Fact]
+        public void GetDashboardAnnouncements_OlderImportantAnnouncementRanksAboveNormalTodayAndExcludesSystem()
+        {
+            var now = new DateTime(2026, 11, 27, 14, 0, 0);
+            var systemNews = new AnnouncementItem
+            {
+                Title = "Alert systemowy",
+                IsSystem = true,
+                IsPriority = true,
+                CreatedAt = now
+            };
+            var normalToday = new AnnouncementItem
+            {
+                Title = "Zwykłe z dzisiaj",
+                IsPriority = false,
+                CreatedAt = now.AddMinutes(-10)
+            };
+            var normalYesterday = new AnnouncementItem
+            {
+                Title = "Zwykłe z wczoraj",
+                IsPriority = false,
+                CreatedAt = now.AddDays(-1)
+            };
+            var olderImportant = new AnnouncementItem
+            {
+                Title = "Ważne sprzed 5 dni",
+                IsPriority = true,
+                CreatedAt = now.AddDays(-5)
+            };
+            var newerImportant = new AnnouncementItem
+            {
+                Title = "Ważne z wczoraj",
+                IsPriority = true,
+                CreatedAt = now.AddDays(-1)
+            };
+
+            var result = AnnouncementLogic.GetDashboardAnnouncements(
+                new[] { normalToday, olderImportant, systemNews, normalYesterday, newerImportant },
+                now,
+                maxCount: 3);
+
+            Assert.Equal(
+                new[] { "Ważne z wczoraj", "Ważne sprzed 5 dni", "Zwykłe z dzisiaj" },
+                result.Select(a => a.Title).ToArray());
+            Assert.DoesNotContain(result, a => a.IsSystem);
+        }
     }
 }

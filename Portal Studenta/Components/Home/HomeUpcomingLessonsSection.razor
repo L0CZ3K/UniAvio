@@ -1,4 +1,5 @@
 @using Portal_Studenta.Models
+@using Portal_Studenta.Services
 
 <!-- Sekcja „Zaraz zaczynasz” -->
 <div class="section-header">
@@ -38,6 +39,18 @@
                                     ? (OngoingMinutes <= 15 ? $"Started {OngoingMinutes}m ago" : "Happening now")
                                     : (OngoingMinutes <= 15 ? $"Trwa od {OngoingMinutes} min" : "Trwają teraz"))
                             </span>
+                            @if (OngoingEvent.HasExam)
+                            {
+                                <span class="status-pill exam">🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolokwium")</span>
+                            }
+                            @if (OngoingEvent.HasTask)
+                            {
+                                <span class="status-pill task">📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")</span>
+                            }
+                            @if (OngoingEvent.IsHighPriority && !OngoingEvent.HasExam)
+                            {
+                                <span class="status-pill important">@(CurrentLang == "en-US" ? "Important" : "Ważne")</span>
+                            }
                         </div>
                         <span class="group-tag">Gr. @OngoingEvent.Group</span>
                     </div>
@@ -49,13 +62,19 @@
                 </div>
 
                 <div class="event-bottom-meta">
+                    @{
+                        var ongoingLecturers = ScheduleLogic.GetLessonLecturers(OngoingEvent);
+                        var ongoingCardLecturer = ScheduleLogic.FormatPrimaryLecturerForCard(ongoingLecturers);
+                    }
                     <span class="meta-item">
                         <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
                         @OngoingEvent.Place
                     </span>
-                    <span class="meta-item">
+                    <span class="meta-item meta-item-person" title="@(ongoingLecturers.Count > 0 ? string.Join(" / ", ongoingLecturers) : "")">
                         <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                        @OngoingEvent.Person
+                        <span class="meta-lecturer-single">
+                            @(!string.IsNullOrEmpty(ongoingCardLecturer) ? ongoingCardLecturer : (CurrentLang == "en-US" ? "No data" : "Brak danych"))
+                        </span>
                     </span>
                 </div>
             </div>
@@ -72,6 +91,18 @@
                                 <svg class="meta-svg" style="stroke: #5ac8fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                                 @CountdownText
                             </span>
+                            @if (UpcomingEvent.HasExam)
+                            {
+                                <span class="status-pill exam">🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolokwium")</span>
+                            }
+                            @if (UpcomingEvent.HasTask)
+                            {
+                                <span class="status-pill task">📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")</span>
+                            }
+                            @if (UpcomingEvent.IsHighPriority && !UpcomingEvent.HasExam)
+                            {
+                                <span class="status-pill important">@(CurrentLang == "en-US" ? "Important" : "Ważne")</span>
+                            }
                         </div>
                         <span class="group-tag">Gr. @UpcomingEvent.Group</span>
                     </div>
@@ -83,13 +114,19 @@
                 </div>
 
                 <div class="event-bottom-meta">
+                    @{
+                        var upcomingLecturers = ScheduleLogic.GetLessonLecturers(UpcomingEvent);
+                        var upcomingCardLecturer = ScheduleLogic.FormatPrimaryLecturerForCard(upcomingLecturers);
+                    }
                     <span class="meta-item">
                         <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
                         @UpcomingEvent.Place
                     </span>
-                    <span class="meta-item">
+                    <span class="meta-item meta-item-person" title="@(upcomingLecturers.Count > 0 ? string.Join(" / ", upcomingLecturers) : "")">
                         <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                        @UpcomingEvent.Person
+                        <span class="meta-lecturer-single">
+                            @(!string.IsNullOrEmpty(upcomingCardLecturer) ? upcomingCardLecturer : (CurrentLang == "en-US" ? "No data" : "Brak danych"))
+                        </span>
                     </span>
                 </div>
             </div>
@@ -97,26 +134,40 @@
     }
 </div>
 
-<!-- Sekcja „Wkrótce (48h)” -->
-@if (Upcoming48h.Any())
+<!-- Sekcja „Wkrótce” -->
+@if (UpcomingLessons.Any())
 {
     <div class="section-header">
         <div class="section-title-wrapper">
-            <h2 class="section-heading">@(CurrentLang == "en-US" ? "Upcoming (48h)" : "Wkrótce (48h)")</h2>
-            <span class="section-subtext">@(CurrentLang == "en-US" ? "Coming days this week" : "Kolejne dni tygodnia")</span>
+            <h2 class="section-heading">@(CurrentLang == "en-US" ? "Upcoming" : "Wkrótce")</h2>
+            <span class="section-subtext">@(CurrentLang == "en-US" ? "Today, tomorrow & upcoming exams/tasks" : "Dzisiaj, jutro oraz kolokwia i zadania z pojutrza")</span>
         </div>
     </div>
 
     <div class="@(IsGridView ? "schedule-flow-grid" : "schedule-flow-list")">
-        @foreach (var ev in Upcoming48h)
+        @foreach (var ev in UpcomingLessons)
         {
+            var evLecturers = ScheduleLogic.GetLessonLecturers(ev);
+            var evCardLecturer = ScheduleLogic.FormatPrimaryLecturerForCard(evLecturers);
             <div class="event-widget @GetAccentClass(ev)" @onclick="() => OnSelectLesson.InvokeAsync(ev)">
                 <div>
                     <div class="event-top-bar">
                         <div class="event-badges-group">
                             <span class="@GetTypePillClass(ev)">@ev.Type</span>
+                            @if (ev.HasExam)
+                            {
+                                <span class="status-pill exam">🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolokwium")</span>
+                            }
+                            @if (ev.HasTask)
+                            {
+                                <span class="status-pill task">📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")</span>
+                            }
+                            @if (ev.IsHighPriority && !ev.HasExam)
+                            {
+                                <span class="status-pill important">@(CurrentLang == "en-US" ? "Important" : "Ważne")</span>
+                            }
                         </div>
-                        <span style="font-weight: 600; color: var(--text-muted); font-size: 0.8rem;">@ev.Start.ToString("dd.MM (ddd)")</span>
+                        <span class="event-date-tag">@ev.Start.ToString("dd.MM (ddd)")</span>
                     </div>
                     <h3 class="event-main-title">@ev.Title</h3>
                     <p class="event-time-text">
@@ -129,9 +180,11 @@
                         <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
                         @ev.Place
                     </span>
-                    <span class="meta-item">
+                    <span class="meta-item meta-item-person" title="@(evLecturers.Count > 0 ? string.Join(" / ", evLecturers) : "")">
                         <svg class="meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                        @ev.Person
+                        <span class="meta-lecturer-single">
+                            @(!string.IsNullOrEmpty(evCardLecturer) ? evCardLecturer : (CurrentLang == "en-US" ? "No data" : "Brak danych"))
+                        </span>
                     </span>
                 </div>
             </div>
@@ -142,7 +195,7 @@
 @code {
     [Parameter] public Lesson? OngoingEvent { get; set; }
     [Parameter] public Lesson? UpcomingEvent { get; set; }
-    [Parameter] public IReadOnlyList<Lesson> Upcoming48h { get; set; } = Array.Empty<Lesson>();
+    [Parameter] public IReadOnlyList<Lesson> UpcomingLessons { get; set; } = Array.Empty<Lesson>();
     [Parameter] public bool IsGridView { get; set; }
     [Parameter] public string CurrentLang { get; set; } = "pl-PL";
     [Parameter] public int OngoingMinutes { get; set; }

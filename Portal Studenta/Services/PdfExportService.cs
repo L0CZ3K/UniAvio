@@ -196,22 +196,38 @@ namespace Portal_Studenta.Services
         }
 #endif
 
+#if IOS || MACCATALYST
+        private const string DocumentCspContent = "default-src 'none'; img-src data:; style-src 'unsafe-inline';";
+#else
+        private const string DocumentCspContent = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';";
+#endif
+
         /// <summary>
-        /// Strips dangerous tags (script, iframe, object, embed) and inline event attributes (on*) from note HTML.
+        /// Strips dangerous tags (script, style, svg, math, template, iframe, object, embed), inline event attributes (on*),
+        /// and dangerous pseudo-protocol URIs from note HTML.
         /// </summary>
         private static string SanitizeNoteHtml(string html)
         {
-            if (string.IsNullOrWhiteSpace(html)) return string.Empty;
+            return NoteHtmlSanitizer.Sanitize(html);
+        }
 
-            // Remove dangerous block tags with their inner content
-            var cleaned = Regex.Replace(html, @"<\s*(script|iframe|object|embed|form|style|meta|link)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>", string.Empty, RegexOptions.IgnoreCase);
-            // Remove self-closing or unclosed dangerous tags
-            cleaned = Regex.Replace(cleaned, @"<\s*/?\s*(script|iframe|object|embed|form|meta|link|base)\b[^>]*>", string.Empty, RegexOptions.IgnoreCase);
-            // Remove inline on* event handlers
-            cleaned = Regex.Replace(cleaned, @"\s+on[a-z]+\s*=\s*(""[^""]*""|'[^']*'|[^\s>]+)", string.Empty, RegexOptions.IgnoreCase);
-            // Neutralize javascript: pseudo-protocol in href/src
-            cleaned = Regex.Replace(cleaned, @"(src|href)\s*=\s*([""']?)\s*javascript:[^""'\s>]*\2", "$1=\"\"", RegexOptions.IgnoreCase);
-            return cleaned;
+        private static string? ResolveVerifiedAttachmentPath(NoteAttachment att)
+        {
+            if (NoteService.IsPathInsideAttachmentsDirectory(att.LocalPath) &&
+                NoteService.IsAllowedAttachmentExtension(att.LocalPath) &&
+                File.Exists(att.LocalPath))
+            {
+                return att.LocalPath;
+            }
+
+            if (NoteService.IsPathInsideAttachmentsDirectory(att.ThumbnailPath) &&
+                NoteService.IsAllowedAttachmentExtension(att.ThumbnailPath) &&
+                File.Exists(att.ThumbnailPath))
+            {
+                return att.ThumbnailPath;
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -227,11 +243,9 @@ namespace Portal_Studenta.Services
                 foreach (var att in note.Attachments)
                 {
                     if (string.IsNullOrEmpty(att.Id)) continue;
-                    var path = !string.IsNullOrEmpty(att.LocalPath) && File.Exists(att.LocalPath)
-                        ? att.LocalPath
-                        : att.ThumbnailPath;
+                    var path = ResolveVerifiedAttachmentPath(att);
 
-                    if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    if (!string.IsNullOrEmpty(path))
                     {
                         var dataUri = await NoteService.GetAttachmentDataUriAsync(path, att.ContentType);
                         if (!string.IsNullOrEmpty(dataUri))
@@ -272,6 +286,7 @@ namespace Portal_Studenta.Services
 <html lang=""pl"">
 <head>
     <meta charset=""utf-8"" />
+    <meta http-equiv=""Content-Security-Policy"" content=""{DocumentCspContent}"" />
     <meta name=""viewport"" content=""width=device-width, initial-scale=1.0"" />
     <title>{titleHtml}</title>
     <style>
@@ -581,11 +596,9 @@ namespace Portal_Studenta.Services
                     foreach (var att in note.Attachments)
                     {
                         if (string.IsNullOrEmpty(att.Id)) continue;
-                        var path = !string.IsNullOrEmpty(att.LocalPath) && File.Exists(att.LocalPath)
-                            ? att.LocalPath
-                            : att.ThumbnailPath;
+                        var path = ResolveVerifiedAttachmentPath(att);
 
-                        if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                        if (!string.IsNullOrEmpty(path))
                         {
                             var dataUri = await NoteService.GetAttachmentDataUriAsync(path, att.ContentType);
                             if (!string.IsNullOrEmpty(dataUri))
@@ -622,6 +635,7 @@ namespace Portal_Studenta.Services
 <html lang=""pl"">
 <head>
     <meta charset=""utf-8"" />
+    <meta http-equiv=""Content-Security-Policy"" content=""{DocumentCspContent}"" />
     <title>Skrypt — {safeTitle}</title>
     <style>
         @page {{ size: A4; margin: 18mm 16mm 18mm 16mm; }}

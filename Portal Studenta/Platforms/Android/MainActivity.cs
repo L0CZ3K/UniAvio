@@ -39,10 +39,12 @@ namespace Portal_Studenta
                 ViewCompat.RequestApplyInsets(contentView);
             }
 
+#if DEBUG
             if (Build.VERSION.SdkInt >= BuildVersionCodes.Kitkat)
             {
                 Android.Webkit.WebView.SetWebContentsDebuggingEnabled(true);
             }
+#endif
         }
 
         private sealed class EdgeToEdgeInsetsListener : Java.Lang.Object, IOnApplyWindowInsetsListener

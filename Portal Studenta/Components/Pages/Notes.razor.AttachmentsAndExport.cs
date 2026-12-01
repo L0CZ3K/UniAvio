@@ -96,11 +96,17 @@ public partial class Notes
 
     private async Task LoadThumbnailAsync(NoteAttachment att)
     {
-        var path = !string.IsNullOrEmpty(att.ThumbnailPath) && File.Exists(att.ThumbnailPath)
-            ? att.ThumbnailPath
-            : att.LocalPath;
+        string? path = null;
+        if (NoteService.IsPathInsideAttachmentsDirectory(att.ThumbnailPath) && File.Exists(att.ThumbnailPath))
+        {
+            path = att.ThumbnailPath;
+        }
+        else if (NoteService.IsPathInsideAttachmentsDirectory(att.LocalPath) && File.Exists(att.LocalPath))
+        {
+            path = att.LocalPath;
+        }
 
-        if (!string.IsNullOrEmpty(path) && File.Exists(path))
+        if (!string.IsNullOrEmpty(path))
         {
             var uri = await NoteService.GetAttachmentDataUriAsync(path, att.ContentType);
             if (!string.IsNullOrEmpty(uri))
@@ -300,13 +306,29 @@ public partial class Notes
     private async Task InsertPhotoBytesIntoActiveNoteAsync(byte[] photoBytes, string fileName, string contentType)
     {
         if (activeNote == null || photoBytes.Length == 0) return;
+
+        var safeFileName = string.IsNullOrWhiteSpace(fileName)
+            ? $"zdjecie_{DateTime.Now:yyyyMMdd_HHmmss}.jpg"
+            : fileName.Trim();
+        var rawExt = (Path.GetExtension(safeFileName) ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(rawExt) || rawExt == ".heic" || rawExt == ".heif")
+        {
+            safeFileName = Path.ChangeExtension(safeFileName, ".jpg");
+        }
+
+        var safeContentType = string.IsNullOrWhiteSpace(contentType) ||
+                              contentType.Contains("heic", StringComparison.OrdinalIgnoreCase) ||
+                              contentType.Contains("heif", StringComparison.OrdinalIgnoreCase)
+            ? "image/jpeg"
+            : contentType;
+
         string? dataUri = null;
         string? attachmentId = null;
 
         await Task.Run(async () =>
         {
             using var stream = new MemoryStream(photoBytes);
-            var savedAtt = await NoteService.AddAttachmentAsync(activeNote.Id, stream, fileName, contentType);
+            var savedAtt = await NoteService.AddAttachmentAsync(activeNote.Id, stream, safeFileName, safeContentType);
             if (savedAtt != null && !string.IsNullOrEmpty(savedAtt.LocalPath))
             {
                 attachmentId = savedAtt.Id;
@@ -323,13 +345,43 @@ public partial class Notes
             }
         });
 
-        if (!string.IsNullOrEmpty(dataUri) && !string.IsNullOrEmpty(attachmentId))
+        await InvokeAsync(async () =>
         {
-            await JS.InvokeVoidAsync("notesEditor.insertInlineImage", attachmentId, dataUri, fileName);
-        }
-        SyncNoteIfCloudEnabled(activeNote);
-        await LoadThumbnailsForActiveNoteAsync();
-        await InvokeAsync(StateHasChanged);
+            if (activeNote == null) return;
+
+            if (!string.IsNullOrEmpty(dataUri) && !string.IsNullOrEmpty(attachmentId))
+            {
+                bool inserted = false;
+                try
+                {
+                    if (!isJsInitialized && dotNetHelper != null)
+                    {
+                        await JS.InvokeVoidAsync("notesEditor.init", editorElementRef, dotNetHelper, activeNote.Id.ToString());
+                        isJsInitialized = true;
+                    }
+
+                    inserted = await JS.InvokeAsync<bool>("notesEditor.insertInlineImage", attachmentId, dataUri, safeFileName);
+                }
+                catch (Exception jsEx)
+                {
+                    Console.WriteLine($"[Notes] insertInlineImage JS fallback: {jsEx.Message}");
+                    inserted = false;
+                }
+
+                if (!inserted)
+                {
+                    var encodedAlt = System.Net.WebUtility.HtmlEncode(safeFileName);
+                    activeNote.Content = (activeNote.Content ?? string.Empty) +
+                                         $"<p><img data-attachment-id=\"{attachmentId}\" class=\"note-inline-image\" alt=\"{encodedAlt}\" /></p><p><br></p>";
+                    await NoteService.SaveNoteAsync(activeNote);
+                    lastLoadedNoteId = null;
+                }
+            }
+
+            SyncNoteIfCloudEnabled(activeNote);
+            await LoadThumbnailsForActiveNoteAsync();
+            StateHasChanged();
+        });
     }
 
     private async Task PickWhiteboardPhotoAsync()
@@ -425,16 +477,14 @@ public partial class Notes
                 await InvokeAsync(StateHasChanged);
 
                 string uri = "";
-                if (!string.IsNullOrEmpty(att.LocalPath) && File.Exists(att.LocalPath))
+                if (NoteService.IsPathInsideAttachmentsDirectory(att.LocalPath) && File.Exists(att.LocalPath))
                 {
                     uri = await NoteService.GetAttachmentDataUriAsync(att.LocalPath, att.ContentType);
                 }
 
                 if (string.IsNullOrEmpty(uri))
                 {
-                    var attachmentsDir = NoteService.GetAttachmentsDirectory();
-                    var candidateFiles = Directory.Exists(attachmentsDir) ? Directory.GetFiles(attachmentsDir, $"*{att.Id}*") : Array.Empty<string>();
-                    var candidate = candidateFiles.FirstOrDefault(f => !f.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase)) ?? candidateFiles.FirstOrDefault();
+                    var candidate = FindExactLocalAttachmentFile(activeNote, att.Id);
                     if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
                     {
                         att.LocalPath = candidate;
@@ -444,7 +494,7 @@ public partial class Notes
 
                 if (string.IsNullOrEmpty(uri))
                 {
-                    if (!string.IsNullOrEmpty(att.ThumbnailPath) && File.Exists(att.ThumbnailPath))
+                    if (NoteService.IsPathInsideAttachmentsDirectory(att.ThumbnailPath) && File.Exists(att.ThumbnailPath))
                     {
                         uri = await NoteService.GetAttachmentDataUriAsync(att.ThumbnailPath, "image/jpeg");
                     }
@@ -452,20 +502,20 @@ public partial class Notes
                     {
                         uri = cachedUri;
                     }
-                    else if (!string.IsNullOrEmpty(fallbackSrc))
+                    else if (IsAllowedInlineImageDataUri(fallbackSrc))
                     {
-                        uri = fallbackSrc;
+                        uri = fallbackSrc!;
                     }
                 }
 
-                // Jeśli plik lokalny z jakiegoś powodu nie istniał, a mamy dane obrazu, przywróć go na dysk
-                if ((string.IsNullOrEmpty(att.LocalPath) || !File.Exists(att.LocalPath)) &&
-                    !string.IsNullOrEmpty(uri) && uri.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+                // Jeśli plik lokalny z jakiegoś powodu nie istniał, a mamy bezpieczne dane obrazu, przywróć go na dysk
+                if ((!NoteService.IsPathInsideAttachmentsDirectory(att.LocalPath) || !File.Exists(att.LocalPath)) &&
+                    IsAllowedInlineImageDataUri(uri))
                 {
                     try
                     {
                         var restoredPath = await SaveDataUriToTempFileAsync(uri, att.FileName);
-                        if (!string.IsNullOrEmpty(restoredPath) && File.Exists(restoredPath))
+                        if (NoteService.IsPathInsideAttachmentsDirectory(restoredPath) && File.Exists(restoredPath))
                         {
                             att.LocalPath = restoredPath;
                         }
@@ -496,7 +546,7 @@ public partial class Notes
 
     private static async Task<string> SaveDataUriToTempFileAsync(string dataUri, string? suggestedFileName)
     {
-        if (string.IsNullOrWhiteSpace(dataUri) || !dataUri.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+        if (!IsAllowedInlineImageDataUri(dataUri))
         {
             return "";
         }
@@ -515,12 +565,21 @@ public partial class Notes
             else if (header.Contains("image/webp", StringComparison.OrdinalIgnoreCase)) ext = ".webp";
             else if (header.Contains("image/gif", StringComparison.OrdinalIgnoreCase)) ext = ".gif";
 
-            var fileName = !string.IsNullOrWhiteSpace(suggestedFileName)
+            var rawBaseName = !string.IsNullOrWhiteSpace(suggestedFileName)
                 ? Path.GetFileNameWithoutExtension(suggestedFileName)
-                : $"zdjecie_{DateTime.Now:yyyyMMdd_HHmmss}";
+                : "";
+            var safeBaseName = new string(rawBaseName.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').Take(60).ToArray());
+            if (string.IsNullOrWhiteSpace(safeBaseName))
+            {
+                safeBaseName = $"zdjecie_{DateTime.Now:yyyyMMdd_HHmmss}";
+            }
 
             var attachmentsDir = NoteService.GetAttachmentsDirectory();
-            var targetPath = Path.Combine(attachmentsDir, $"{fileName}_{Guid.NewGuid():N}{ext}");
+            var targetPath = Path.Combine(attachmentsDir, $"{safeBaseName}_{Guid.NewGuid():N}{ext}");
+            if (!NoteService.IsPathInsideAttachmentsDirectory(targetPath))
+            {
+                return "";
+            }
 
             await File.WriteAllBytesAsync(targetPath, bytes);
             return targetPath;
@@ -540,22 +599,25 @@ public partial class Notes
         {
             var filePath = att.LocalPath;
 
-            // Jeśli ścieżka lokalna jest pusta lub plik nie istnieje, sprawdź lightboxImageUri
-            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            // Jeśli ścieżka lokalna jest poza katalogiem załączników lub nie istnieje, spróbuj bezpiecznie odtworzyć z inline Data URI
+            if (!NoteService.IsPathInsideAttachmentsDirectory(filePath) || !File.Exists(filePath))
             {
-                if (!string.IsNullOrEmpty(lightboxImageUri) && lightboxImageUri.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+                filePath = "";
+                if (IsAllowedInlineImageDataUri(lightboxImageUri))
                 {
                     filePath = await SaveDataUriToTempFileAsync(lightboxImageUri, att.FileName);
-                    if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+                    if (NoteService.IsPathInsideAttachmentsDirectory(filePath) && File.Exists(filePath))
                     {
                         att.LocalPath = filePath;
                     }
                 }
             }
 
-            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            if (!NoteService.IsPathInsideAttachmentsDirectory(filePath) ||
+                !NoteService.IsAllowedAttachmentExtension(filePath) ||
+                !File.Exists(filePath))
             {
-                Console.WriteLine("[Notes] OpenAttachmentInSystem: Plik załącznika nie istnieje na dysku.");
+                Console.WriteLine("[Notes] OpenAttachmentInSystem: Plik załącznika nie istnieje lub ma niedozwoloną ścieżkę/rozszerzenie.");
                 return;
             }
 
@@ -592,19 +654,20 @@ public partial class Notes
             }
 
 #if MACCATALYST
-            // Krok 3: Natywne wywołanie /usr/bin/open na macOS (Podgląd / Preview)
+            // Krok 3: Natywne wywołanie /usr/bin/open na macOS (Podgląd / Preview) z ArgumentList (ochrona przed Argument Injection)
             if (!opened)
             {
                 try
                 {
-                    using var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    var psi = new System.Diagnostics.ProcessStartInfo
                     {
                         FileName = "/usr/bin/open",
-                        Arguments = $"\"{filePath}\"",
                         UseShellExecute = false,
                         CreateNoWindow = true
-                    });
-                    opened = true;
+                    };
+                    psi.ArgumentList.Add(filePath);
+                    using var proc = System.Diagnostics.Process.Start(psi);
+                    opened = proc != null;
                 }
                 catch (Exception pEx)
                 {

@@ -35,7 +35,6 @@ namespace Portal_Studenta.Services
         private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
         private string? _idToken;
-        private string? _refreshToken;
         private DateTime _expiresAtUtc = DateTime.MinValue;
         private string? _uid;
         private bool _disposed;
@@ -219,40 +218,18 @@ namespace Portal_Studenta.Services
         {
             try
             {
-                var cachedIdToken = _storageGet(IdTokenPrefKey);
-                var cachedExpiresRaw = _storageGet(ExpiresAtPrefKey);
-                if (string.IsNullOrWhiteSpace(cachedIdToken) || string.IsNullOrWhiteSpace(cachedExpiresRaw))
-                {
-                    return;
-                }
+                // Usuń ewentualne historyczne tokeny zapisane wcześniej jawnym tekstem w Preferences
+                SafeStorageRemove(IdTokenPrefKey);
+                SafeStorageRemove(RefreshTokenPrefKey);
+                SafeStorageRemove(ExpiresAtPrefKey);
 
-                if (!DateTime.TryParse(
-                        cachedExpiresRaw,
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.RoundtripKind,
-                        out var parsedExpires))
-                {
-                    return;
-                }
-
-                var expiresUtc = parsedExpires.Kind == DateTimeKind.Local
-                    ? parsedExpires.ToUniversalTime()
-                    : DateTime.SpecifyKind(parsedExpires, DateTimeKind.Utc);
-
-                if (expiresUtc <= _utcNowProvider())
-                {
-                    return;
-                }
-
-                var cachedRefresh = _storageGet(RefreshTokenPrefKey);
                 var cachedUid = _storageGet(UidPrefKey);
-
-                lock (_stateLock)
+                if (!string.IsNullOrWhiteSpace(cachedUid))
                 {
-                    _idToken = cachedIdToken.Trim();
-                    _refreshToken = string.IsNullOrWhiteSpace(cachedRefresh) ? null : cachedRefresh.Trim();
-                    _expiresAtUtc = expiresUtc;
-                    _uid = string.IsNullOrWhiteSpace(cachedUid) ? null : cachedUid.Trim();
+                    lock (_stateLock)
+                    {
+                        _uid = cachedUid.Trim();
+                    }
                 }
             }
             catch { }
@@ -315,10 +292,6 @@ namespace Portal_Studenta.Services
                     return null;
                 }
 
-                string? refreshToken = root.TryGetProperty("refreshToken", out var refreshEl) && refreshEl.ValueKind == JsonValueKind.String
-                    ? refreshEl.GetString()
-                    : null;
-
                 int expiresInSeconds = ParseExpiresInSeconds(root);
                 var expiresAtUtc = _utcNowProvider().AddSeconds(Math.Max(0, expiresInSeconds - ExpiryBufferSeconds));
 
@@ -327,20 +300,18 @@ namespace Portal_Studenta.Services
                     : (ExtractUidFromJwt(customToken) ?? ExtractUidFromJwt(idToken));
 
                 var trimmedIdToken = idToken.Trim();
-                var trimmedRefresh = string.IsNullOrWhiteSpace(refreshToken) ? null : refreshToken.Trim();
 
                 lock (_stateLock)
                 {
                     _idToken = trimmedIdToken;
-                    _refreshToken = trimmedRefresh;
                     _expiresAtUtc = expiresAtUtc;
                     _uid = resolvedUid;
                 }
 
-                SafeStorageSet(IdTokenPrefKey, trimmedIdToken);
-                SafeStorageSet(ExpiresAtPrefKey, expiresAtUtc.ToString("O", CultureInfo.InvariantCulture));
-                if (trimmedRefresh != null) SafeStorageSet(RefreshTokenPrefKey, trimmedRefresh);
-                else SafeStorageRemove(RefreshTokenPrefKey);
+                // Trzymaj fb_auth_id_token wyłącznie w pamięci RAM i wyczyść legacy wpisy w Preferences
+                SafeStorageRemove(IdTokenPrefKey);
+                SafeStorageRemove(RefreshTokenPrefKey);
+                SafeStorageRemove(ExpiresAtPrefKey);
 
                 if (resolvedUid != null) SafeStorageSet(UidPrefKey, resolvedUid);
                 else SafeStorageRemove(UidPrefKey);
@@ -493,7 +464,6 @@ namespace Portal_Studenta.Services
             lock (_stateLock)
             {
                 _idToken = null;
-                _refreshToken = null;
                 _expiresAtUtc = DateTime.MinValue;
                 _uid = null;
             }

@@ -13,10 +13,10 @@ namespace Portal_Studenta.Services
 
         public async Task SaveUserMembershipAsync(string albumNumber, string groupCode, string role)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return;
             try
             {
-                albumNumber = SanitizeKey(albumNumber);
+                var uid = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(uid)) return;
                 groupCode = !string.IsNullOrWhiteSpace(groupCode) ? SanitizeKey(groupCode).ToUpperInvariant() : "";
                 var membership = new UserMembership
                 {
@@ -24,62 +24,58 @@ namespace Portal_Studenta.Services
                     Role = role,
                     LastUpdated = DateTime.UtcNow
                 };
-                await _firebase.Child("users").Child(albumNumber).Child("membership").PutAsync(membership);
+                await _firebase.Child("users").Child(uid).Child("membership").PutAsync(membership);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd zapisu członkostwa użytkownika: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd zapisu członkostwa użytkownika: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<UserMembership?> GetUserMembershipAsync(string albumNumber)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return null;
             try
             {
-                albumNumber = SanitizeKey(albumNumber);
-                var mem = await _firebase.Child("users").Child(albumNumber).Child("membership").OnceSingleAsync<UserMembership>();
+                var uid = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(uid)) return null;
+                var mem = await _firebase.Child("users").Child(uid).Child("membership").OnceSingleAsync<UserMembership>();
                 return mem;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd pobierania członkostwa użytkownika: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd pobierania członkostwa użytkownika: {FormatFirebaseError(ex)}");
                 return null;
             }
         }
 
         public async Task DeleteUserMembershipAsync(string albumNumber)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return;
             try
             {
-                albumNumber = SanitizeKey(albumNumber);
-                await _firebase.Child("users").Child(albumNumber).Child("membership").DeleteAsync();
+                var uid = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(uid)) return;
+                await _firebase.Child("users").Child(uid).Child("membership").DeleteAsync();
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania członkostwa użytkownika: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania członkostwa użytkownika: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task LeaveGroupAsync(string? albumNumber, string? secondaryId = null, string? currentGroupCode = null)
         {
-            var ids = CollectSanitizedIds(albumNumber, secondaryId);
-            if (!ids.Any()) return;
+            var uid = await ResolveCurrentUserUidAsync(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return;
 
             try
             {
-                // 1. Jeśli nie podano groupCode, spróbuj pobrać z chmury dla któregoś z ID
+                // 1. Jeśli nie podano groupCode, spróbuj pobrać z chmury dla bieżącego auth.uid
                 if (string.IsNullOrWhiteSpace(currentGroupCode))
                 {
-                    foreach (var id in ids)
+                    var mem = await GetUserMembershipAsync(uid);
+                    if (mem != null && !string.IsNullOrWhiteSpace(mem.GroupCode))
                     {
-                        var mem = await GetUserMembershipAsync(id);
-                        if (mem != null && !string.IsNullOrWhiteSpace(mem.GroupCode))
-                        {
-                            currentGroupCode = mem.GroupCode;
-                            break;
-                        }
+                        currentGroupCode = mem.GroupCode;
                     }
                 }
 
@@ -91,9 +87,12 @@ namespace Portal_Studenta.Services
                     if (group != null)
                     {
                         group.NormalizeRolesFromCloud();
-                        bool modified = group.RemoveMemberFromAllRoles(ids);
+                        var roleIds = new List<string> { uid };
+                        if (!string.IsNullOrWhiteSpace(secondaryId)) roleIds.Add(SanitizeKey(secondaryId));
+                        bool modified = group.RemoveMemberFromAllRoles(roleIds);
 
-                        bool wasOwner = !string.IsNullOrEmpty(group.OwnerId) && ids.Contains(group.OwnerId.Trim());
+                        bool wasOwner = !string.IsNullOrEmpty(group.OwnerId) &&
+                                        roleIds.Any(r => group.OwnerId.Trim().Equals(r, StringComparison.OrdinalIgnoreCase));
                         if (wasOwner)
                         {
                             if (group.Starostas != null && group.Starostas.Any())
@@ -122,111 +121,67 @@ namespace Portal_Studenta.Services
                     }
                 }
 
-                // 3. Usuń członkostwo dla wszystkich identyfikatorów użytkownika
-                foreach (var id in ids)
-                {
-                    await _firebase.Child("users").Child(id).Child("membership").DeleteAsync();
-                }
+                // 3. Usuń członkostwo wyłącznie pod węzłem users/{auth.uid}/membership
+                await _firebase.Child("users").Child(uid).Child("membership").DeleteAsync();
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd opuszczania grupy: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd opuszczania grupy: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<UserMembership?> FindUserGroupAsync(string albumNumber)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return null;
             try
             {
-                albumNumber = albumNumber.Trim();
+                var uid = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(uid)) return null;
 
-                // Szybki odczyt O(1) z bezpośredniego indeksu członkostwa użytkownika
-                var directMembership = await GetUserMembershipAsync(albumNumber);
+                // Szybki odczyt O(1) wyłącznie z bezpośredniego indeksu członkostwa użytkownika (brak pełnego skanu /groups)
+                var directMembership = await GetUserMembershipAsync(uid);
                 if (directMembership != null && !string.IsNullOrWhiteSpace(directMembership.GroupCode))
                 {
                     return directMembership;
                 }
-
-                var groups = await _firebase.Child("groups").OnceAsync<FirebaseGroup>();
-                foreach (var g in groups)
-                {
-                    var grp = g.Object;
-                    if (grp == null) continue;
-
-                    grp.NormalizeRolesFromCloud();
-                    bool isOwner = !string.IsNullOrEmpty(grp.OwnerId) && grp.OwnerId.Trim().Equals(albumNumber, StringComparison.OrdinalIgnoreCase);
-                    bool isStarosta = isOwner || grp.HasStarosta(albumNumber);
-                    bool isAdmin = !isStarosta && grp.HasAdmin(albumNumber);
-
-                    if (isStarosta || isAdmin)
-                    {
-                        var roleStr = isStarosta ? "Starosta" : "Admin";
-                        var mem = new UserMembership
-                        {
-                            GroupCode = g.Key,
-                            Role = roleStr,
-                            LastUpdated = DateTime.UtcNow
-                        };
-                        await SaveUserMembershipAsync(albumNumber, g.Key, roleStr);
-                        return mem;
-                    }
-                }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd wyszukiwania grupy: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd wyszukiwania grupy: {FormatFirebaseError(ex)}");
             }
             return null;
         }
 
         public void SubscribeToUserMembership(string albumNumber, Action<UserMembership?> onUpdated)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return;
-            albumNumber = albumNumber.Trim();
+            var uid = ResolveCurrentUserUid(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return;
 
             lock (_membershipSubscriptions)
             {
-                if (_membershipSubscriptions.ContainsKey(albumNumber)) return;
-                _membershipSubscriptions[albumNumber] = new MembershipSubscription(albumNumber, onUpdated);
+                if (_membershipSubscriptions.ContainsKey(uid)) return;
+                _membershipSubscriptions[uid] = new MembershipSubscription(uid, onUpdated);
             }
         }
 
         public void UnsubscribeUserMembership(string albumNumber)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return;
-            albumNumber = albumNumber.Trim();
+            var uid = ResolveCurrentUserUid(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return;
+
             lock (_membershipSubscriptions)
             {
-                _membershipSubscriptions.Remove(albumNumber);
+                _membershipSubscriptions.Remove(uid);
             }
         }
 
         public async Task SyncUserSessionAsync(string albumNumber, AppState appState, ScheduleService? scheduleService = null)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber))
-            {
-                albumNumber = Preferences.Default.Get("user_student_number", "");
-                if (string.IsNullOrWhiteSpace(albumNumber))
-                    albumNumber = Preferences.Default.Get("user_usos_id", "");
-            }
-
-            var secondaryId = Preferences.Default.Get("user_usos_id", "");
-            if (string.Equals(albumNumber, secondaryId, StringComparison.OrdinalIgnoreCase))
-            {
-                var studentNum = Preferences.Default.Get("user_student_number", "");
-                if (!string.IsNullOrWhiteSpace(studentNum) && !string.Equals(albumNumber, studentNum, StringComparison.OrdinalIgnoreCase))
-                    secondaryId = studentNum;
-                else
-                    secondaryId = null;
-            }
-
-            if (string.IsNullOrWhiteSpace(albumNumber)) return;
-            albumNumber = albumNumber.Trim();
+            var uid = await ResolveCurrentUserUidAsync(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return;
 
             try
             {
-                // 0. Sprawdź, czy konto nie zostało usunięte na innym urządzeniu
+                // 0. Sprawdź, czy konto nie zostało usunięte na innym urządzeniu (wyłącznie po auth.uid)
                 DateTime? sessionStart = null;
                 var sessionLoginStr = Preferences.Default.Get("session_login_at", "");
                 if (!string.IsNullOrEmpty(sessionLoginStr) && DateTime.TryParse(sessionLoginStr, null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt))
@@ -234,7 +189,7 @@ namespace Portal_Studenta.Services
                     sessionStart = dt;
                 }
 
-                bool isDeleted = await IsUserAccountDeletedAsync(albumNumber, secondaryId, sessionStart);
+                bool isDeleted = await IsUserAccountDeletedAsync(uid, null, sessionStart);
                 if (isDeleted)
                 {
                     Console.WriteLine("[FirebaseService] Wykryto usunięcie konta – czyszczenie lokalnej sesji.");
@@ -243,12 +198,8 @@ namespace Portal_Studenta.Services
                     return;
                 }
 
-                // 1. Sprawdź, czy w chmurze istnieje już membership
-                var membership = await GetUserMembershipAsync(albumNumber);
-                if (membership == null && !string.IsNullOrWhiteSpace(secondaryId))
-                {
-                    membership = await GetUserMembershipAsync(secondaryId);
-                }
+                // 1. Sprawdź, czy w chmurze istnieje już membership pod users/{auth.uid}/membership
+                var membership = await GetUserMembershipAsync(uid);
 
                 // 2. Jeśli brak membership w chmurze:
                 // Chmura jest źródłem prawdy! Jeśli użytkownik opuścił grupę lub nie ma grupy,
@@ -267,20 +218,18 @@ namespace Portal_Studenta.Services
                     if (activeGroupCode != membership.GroupCode)
                     {
                         membership.GroupCode = activeGroupCode;
-                        await SaveUserMembershipAsync(albumNumber, activeGroupCode, membership.Role);
+                        await SaveUserMembershipAsync(uid, activeGroupCode, membership.Role);
                     }
 
                     var group = await GetGroupAsync(activeGroupCode);
                     UserRole targetRole = UserRole.Student;
                     if (group != null)
                     {
-                        bool isOwner = (!string.IsNullOrEmpty(group.OwnerId) &&
-                            (group.OwnerId.Trim().Equals(albumNumber, StringComparison.OrdinalIgnoreCase) ||
-                             (!string.IsNullOrEmpty(secondaryId) && group.OwnerId.Trim().Equals(secondaryId, StringComparison.OrdinalIgnoreCase))));
+                        bool isOwner = !string.IsNullOrEmpty(group.OwnerId) &&
+                            group.OwnerId.Trim().Equals(uid, StringComparison.OrdinalIgnoreCase);
 
-                        bool isStarosta = isOwner || group.HasStarosta(albumNumber) || (!string.IsNullOrEmpty(secondaryId) && group.HasStarosta(secondaryId));
-
-                        bool isAdmin = !isStarosta && (group.HasAdmin(albumNumber) || (!string.IsNullOrEmpty(secondaryId) && group.HasAdmin(secondaryId)));
+                        bool isStarosta = isOwner || group.HasStarosta(uid);
+                        bool isAdmin = !isStarosta && group.HasAdmin(uid);
 
                         if (isStarosta) targetRole = UserRole.Starosta;
                         else if (isAdmin) targetRole = UserRole.Admin;
@@ -289,7 +238,7 @@ namespace Portal_Studenta.Services
                         if (membership.Role != targetRole.ToString())
                         {
                             membership.Role = targetRole.ToString();
-                            await SaveUserMembershipAsync(albumNumber, activeGroupCode, membership.Role);
+                            await SaveUserMembershipAsync(uid, activeGroupCode, membership.Role);
                         }
                     }
                     else if (Enum.TryParse<UserRole>(membership.Role, out var parsedRole))
@@ -308,7 +257,7 @@ namespace Portal_Studenta.Services
                 }
 
                 // 5. Uruchom reaktywne nasłuchiwanie w czasie rzeczywistym
-                SubscribeToUserMembership(albumNumber, (updatedMem) =>
+                SubscribeToUserMembership(uid, (updatedMem) =>
                 {
                     try
                     {
@@ -330,7 +279,7 @@ namespace Portal_Studenta.Services
                                 _ = Task.Run(async () =>
                                 {
                                     try { await scheduleService.SyncCloudEventsAsync(); }
-                                    catch (Exception ex) { Console.WriteLine($"[FirebaseService] SyncCloudEvents error: {ex.Message}"); }
+                                    catch (Exception ex) { Console.WriteLine($"[FirebaseService] SyncCloudEvents error: {FormatFirebaseError(ex)}"); }
                                 });
                             }
                         }
@@ -346,7 +295,7 @@ namespace Portal_Studenta.Services
                                     _ = Task.Run(async () =>
                                     {
                                         try { await scheduleService.SyncCloudEventsAsync(); }
-                                        catch (Exception ex) { Console.WriteLine($"[FirebaseService] SyncCloudEvents error: {ex.Message}"); }
+                                        catch (Exception ex) { Console.WriteLine($"[FirebaseService] SyncCloudEvents error: {FormatFirebaseError(ex)}"); }
                                     });
                                 }
                             }
@@ -354,13 +303,13 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[FirebaseService] Błąd w obsłudze aktualizacji członkostwa: {ex.Message}");
+                        Console.WriteLine($"[FirebaseService] Błąd w obsłudze aktualizacji członkostwa: {FormatFirebaseError(ex)}");
                     }
                 });
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] SyncUserSessionAsync błąd: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] SyncUserSessionAsync błąd: {FormatFirebaseError(ex)}");
             }
         }
 
@@ -384,11 +333,15 @@ namespace Portal_Studenta.Services
         {
             try
             {
+                var ownerUid = await ResolveCurrentUserUidAsync(ownerAlbumNumber);
+                if (string.IsNullOrEmpty(ownerUid))
+                    throw new InvalidOperationException("Brak uwierzytelnionego identyfikatora użytkownika do utworzenia grupy.");
+
                 var group = new FirebaseGroup
                 {
-                    OwnerId = ownerAlbumNumber,
-                    Admins = new List<string> { ownerAlbumNumber },
-                    Starostas = new List<string> { ownerAlbumNumber },
+                    OwnerId = ownerUid,
+                    Admins = new List<string> { ownerUid },
+                    Starostas = new List<string> { ownerUid },
                     CreatedAt = DateTime.UtcNow
                 };
                 group.SyncRoleMapsFromLists();
@@ -407,12 +360,12 @@ namespace Portal_Studenta.Services
                 if (groupCode == null)
                     throw new InvalidOperationException("Nie udało się wygenerować unikalnego kodu grupy.");
 
-                await SaveUserMembershipAsync(ownerAlbumNumber, groupCode, "Starosta");
+                await SaveUserMembershipAsync(ownerUid, groupCode, "Starosta");
                 return groupCode;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd tworzenia grupy: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd tworzenia grupy: {FormatFirebaseError(ex)}");
                 throw;
             }
         }
@@ -425,29 +378,36 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania grupy {groupCode}: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania grupy {groupCode}: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<string> ResolveGroupCodeAsync(string groupCode)
         {
             if (string.IsNullOrWhiteSpace(groupCode)) return groupCode;
-            // Ochrona przed zapętlonymi aliasami (A -> B -> A) oraz zbyt długimi łańcuchami
+            // Ochrona przed zapętlonymi aliasami (A -> B -> A), wstrzykniętymi kodami i zbyt długimi łańcuchami
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string current = SanitizeKey(groupCode).ToUpperInvariant();
+            if (!IsValidGroupCode(current)) return current;
+
             try
             {
                 for (int depth = 0; depth < 10 && visited.Add(current); depth++)
                 {
                     var group = await _firebase.Child("groups").Child(current).OnceSingleAsync<FirebaseGroup>();
-                    if (group == null || string.IsNullOrEmpty(group.RedirectTo) || group.RedirectTo.Equals(current, StringComparison.OrdinalIgnoreCase))
+                    if (group == null ||
+                        string.IsNullOrEmpty(group.RedirectTo) ||
+                        group.RedirectTo.Equals(current, StringComparison.OrdinalIgnoreCase) ||
+                        !IsValidGroupCode(group.RedirectTo))
+                    {
                         return current;
-                    current = group.RedirectTo;
+                    }
+                    current = SanitizeKey(group.RedirectTo).ToUpperInvariant();
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd rozwiązywania aliasu grupy: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd rozwiązywania aliasu grupy: {FormatFirebaseError(ex)}");
             }
             return current;
         }
@@ -503,7 +463,7 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[FirebaseService] Błąd kopiowania '{child}' przy zmianie kodu: {ex.Message}");
+                        Console.WriteLine($"[FirebaseService] Błąd kopiowania '{child}' przy zmianie kodu: {FormatFirebaseError(ex)}");
                     }
                 }
 
@@ -514,29 +474,26 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd zmiany kodu grupy: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd zmiany kodu grupy: {FormatFirebaseError(ex)}");
                 return ChangeGroupResult.Error;
             }
         }
 
         public async Task<FirebaseGroup?> GetGroupAsync(string groupCode)
         {
+            if (string.IsNullOrWhiteSpace(groupCode)) return null;
             try
             {
-                var group = await _firebase.Child("groups").Child(groupCode).OnceSingleAsync<FirebaseGroup>();
-                if (group != null)
-                {
-                    if (!string.IsNullOrEmpty(group.RedirectTo) && !group.RedirectTo.Equals(groupCode, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return await GetGroupAsync(group.RedirectTo);
-                    }
-                    group.NormalizeRolesFromCloud();
-                }
+                var resolvedCode = await ResolveGroupCodeAsync(groupCode);
+                if (!IsValidGroupCode(resolvedCode)) return null;
+
+                var group = await _firebase.Child("groups").Child(resolvedCode).OnceSingleAsync<FirebaseGroup>();
+                group?.NormalizeRolesFromCloud();
                 return group;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd pobierania grupy {groupCode}: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd pobierania grupy {groupCode}: {FormatFirebaseError(ex)}");
                 return null;
             }
         }
@@ -554,16 +511,20 @@ namespace Portal_Studenta.Services
                     await _firebase.Child("groups").Child(groupCode).PatchAsync(group);
                 }
 
-                // Sprawdź czy to nie Starosta, by nie nadpisać wyższej roli
-                bool isStarosta = (group.OwnerId != null && group.OwnerId.Trim().Equals(albumNumber, StringComparison.OrdinalIgnoreCase)) ||
-                                  group.HasStarosta(albumNumber);
-                await SaveUserMembershipAsync(albumNumber, groupCode, isStarosta ? "Starosta" : "Admin");
+                // Zapis do users/{uid}/membership jest dozwolony wyłącznie dla własnego auth.uid;
+                // pozostali członkowie zsynchronizują rolę przy następnym SyncUserSessionAsync.
+                if (IsCurrentUserUid(albumNumber))
+                {
+                    bool isStarosta = (group.OwnerId != null && group.OwnerId.Trim().Equals(albumNumber, StringComparison.OrdinalIgnoreCase)) ||
+                                      group.HasStarosta(albumNumber);
+                    await SaveUserMembershipAsync(albumNumber, groupCode, isStarosta ? "Starosta" : "Admin");
+                }
 
                 return true;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd dodawania admina: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd dodawania admina: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
@@ -582,15 +543,18 @@ namespace Portal_Studenta.Services
                     await DeleteEmptyRoleMapNodesAsync(groupCode, group);
                 }
 
-                bool isStarosta = (group.OwnerId != null && group.OwnerId.Trim().Equals(albumNumber, StringComparison.OrdinalIgnoreCase)) ||
-                                  group.HasStarosta(albumNumber);
-                await SaveUserMembershipAsync(albumNumber, groupCode, isStarosta ? "Starosta" : "Student");
+                if (IsCurrentUserUid(albumNumber))
+                {
+                    bool isStarosta = (group.OwnerId != null && group.OwnerId.Trim().Equals(albumNumber, StringComparison.OrdinalIgnoreCase)) ||
+                                      group.HasStarosta(albumNumber);
+                    await SaveUserMembershipAsync(albumNumber, groupCode, isStarosta ? "Starosta" : "Student");
+                }
 
                 return true;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania admina: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania admina: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
@@ -606,12 +570,15 @@ namespace Portal_Studenta.Services
                 {
                     await _firebase.Child("groups").Child(groupCode).PatchAsync(group);
                 }
-                await SaveUserMembershipAsync(albumNumber, groupCode, "Starosta");
+                if (IsCurrentUserUid(albumNumber))
+                {
+                    await SaveUserMembershipAsync(albumNumber, groupCode, "Starosta");
+                }
                 return true;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd dodawania starosty: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd dodawania starosty: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
@@ -629,31 +596,54 @@ namespace Portal_Studenta.Services
                     await DeleteEmptyRoleMapNodesAsync(groupCode, group);
                 }
 
-                string newRole = group.HasAdmin(albumNumber) ? "Admin" : "Student";
-                await SaveUserMembershipAsync(albumNumber, groupCode, newRole);
+                if (IsCurrentUserUid(albumNumber))
+                {
+                    string newRole = group.HasAdmin(albumNumber) ? "Admin" : "Student";
+                    await SaveUserMembershipAsync(albumNumber, groupCode, newRole);
+                }
                 return true;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania starosty: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania starosty: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
 
         public async Task<bool> TransferGroupOwnershipAsync(string groupCode, string newOwnerAlbum)
         {
+            if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(newOwnerAlbum)) return false;
             try
             {
-                var group = await GetGroupAsync(groupCode) ?? new FirebaseGroup { CreatedAt = DateTime.UtcNow };
+                groupCode = await ResolveGroupCodeAsync(groupCode);
+                if (!IsValidGroupCode(groupCode)) return false;
+
+                var group = await GetGroupAsync(groupCode);
+                if (group == null) return false;
+
+                group.NormalizeRolesFromCloud();
+                newOwnerAlbum = newOwnerAlbum.Trim();
                 string oldOwner = group.OwnerId;
+
+                if (!string.IsNullOrWhiteSpace(oldOwner) && !oldOwner.Trim().Equals(newOwnerAlbum, StringComparison.OrdinalIgnoreCase))
+                {
+                    group.RemoveMemberFromAllRoles(new[] { oldOwner });
+                }
+
                 group.OwnerId = newOwnerAlbum;
                 group.AddAdmin(newOwnerAlbum);
                 group.AddStarosta(newOwnerAlbum);
 
                 await _firebase.Child("groups").Child(groupCode).PatchAsync(group);
+                await DeleteEmptyRoleMapNodesAsync(groupCode, group);
 
-                await SaveUserMembershipAsync(newOwnerAlbum, groupCode, "Starosta");
-                if (!string.IsNullOrEmpty(oldOwner) && !oldOwner.Equals(newOwnerAlbum, StringComparison.OrdinalIgnoreCase))
+                if (IsCurrentUserUid(newOwnerAlbum))
+                {
+                    await SaveUserMembershipAsync(newOwnerAlbum, groupCode, "Starosta");
+                }
+                if (!string.IsNullOrWhiteSpace(oldOwner)
+                    && !oldOwner.Trim().Equals(newOwnerAlbum, StringComparison.OrdinalIgnoreCase)
+                    && IsCurrentUserUid(oldOwner))
                 {
                     await SaveUserMembershipAsync(oldOwner, groupCode, "Student");
                 }
@@ -662,7 +652,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd przekazywania grupy {groupCode}: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd przekazywania grupy {groupCode}: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
@@ -676,7 +666,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd sprawdzania grupy {groupCode}: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd sprawdzania grupy {groupCode}: {FormatFirebaseError(ex)}");
                 return false;
             }
         }

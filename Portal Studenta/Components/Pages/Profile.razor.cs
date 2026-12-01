@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using Portal_Studenta.Components.Layout;
@@ -39,7 +40,7 @@ public partial class Profile : ComponentBase, IDisposable
             }
             catch
             {
-                return "1.0.0-preview.1 (Build 1)";
+                return "1.0.0-preview.5 (Build 5)";
             }
         }
     }
@@ -105,18 +106,23 @@ public partial class Profile : ComponentBase, IDisposable
 
     private void SwitchUniversity(UniversityInfo uni)
     {
+        if (uni == null || !uni.IsSupported)
+        {
+            Layout?.ShowToast(CurrentLang == "en-US" ? "This university is not yet supported." : "Ta uczelnia nie jest jeszcze obsługiwana.", MainLayout.ToastType.Warning);
+            return;
+        }
+
         UniversityService.SetSelectedUniversity(uni.Code);
         SelectedUni = uni;
         CloseUniModal();
         Layout?.ShowToast(CurrentLang == "en-US" ? $"Switched to {uni.ShortName}!" : $"Przełączono na {uni.ShortName}!", MainLayout.ToastType.Success);
     }
 
+    private string GetCurrentFirebaseUid() => FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
+
     private async Task CheckGroupOwnershipAsync()
     {
-        string myId = ProfileService.StudentNumber;
-        if (string.IsNullOrEmpty(myId)) myId = ProfileService.Id;
-        if (string.IsNullOrEmpty(myId)) myId = Preferences.Default.Get("user_student_number", "");
-        if (string.IsNullOrEmpty(myId)) myId = Preferences.Default.Get("user_usos_id", "");
+        string myId = GetCurrentFirebaseUid();
 
         if (!string.IsNullOrEmpty(myId))
         {
@@ -139,10 +145,7 @@ public partial class Profile : ComponentBase, IDisposable
         {
             AppState.SetGroupCode(code);
 
-            string myId = ProfileService.StudentNumber;
-            if (string.IsNullOrEmpty(myId)) myId = ProfileService.Id;
-            if (string.IsNullOrEmpty(myId)) myId = Preferences.Default.Get("user_student_number", "");
-            if (string.IsNullOrEmpty(myId)) myId = Preferences.Default.Get("user_usos_id", "");
+            string myId = GetCurrentFirebaseUid();
 
             bool isMeOwner = !string.IsNullOrEmpty(group.OwnerId) &&
                              !string.IsNullOrEmpty(myId) &&
@@ -196,59 +199,35 @@ public partial class Profile : ComponentBase, IDisposable
                 await ProfileService.LoadProfileAsync();
             }
 
-            string ownerId = ProfileService.StudentNumber;
+            string ownerId = GetCurrentFirebaseUid();
             if (string.IsNullOrEmpty(ownerId))
             {
-                ownerId = ProfileService.Id;
-            }
-            if (string.IsNullOrEmpty(ownerId))
-            {
-                ownerId = "STUDENT_" + new Random().Next(100000, 999999);
-            }
-
-            string newCode = "";
-            bool isCloudSynced = false;
-
-            try
-            {
-                newCode = await FirebaseService.CreateGroupAsync(ownerId);
-                isCloudSynced = true;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[Profile] Firebase RTDB sync failed ({ex.Message}), creating local Starosta group.");
-                var random = new Random();
-                const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-                newCode = new string(Enumerable.Repeat(chars, 6).Select(s => s[random.Next(s.Length)]).ToArray());
+                Layout?.ShowToast(CurrentLang == "en-US"
+                    ? "Active Firebase user session is required to create a group."
+                    : "Wymagana aktywna sesja użytkownika, aby utworzyć grupę.",
+                    MainLayout.ToastType.Warning);
+                return;
             }
 
-            // Always activate Starosta role for the creator!
+            string newCode = await FirebaseService.CreateGroupAsync(ownerId);
+
+            // Always activate Starosta role after confirmed cloud creation
             AppState.SetGroupCode(newCode);
             AppState.SetUserRole(UserRole.Starosta);
-            if (!string.IsNullOrEmpty(ownerId))
-            {
-                await FirebaseService.SaveUserMembershipAsync(ownerId, newCode, "Starosta");
-            }
+            await FirebaseService.SaveUserMembershipAsync(ownerId, newCode, "Starosta");
 
-            if (isCloudSynced)
-            {
-                Layout?.ShowToast(CurrentLang == "en-US"
-                    ? $"Group created! Your code: {newCode}"
-                    : $"Utworzono grupę! Twój kod: {newCode}",
-                    MainLayout.ToastType.Success);
-            }
-            else
-            {
-                Layout?.ShowToast(CurrentLang == "en-US"
-                    ? $"Starosta mode enabled ({newCode})! (Cloud sync: Firebase rules need .read/.write: true)"
-                    : $"Zostałeś Starostą grupy: {newCode}! (Uwaga: Baza Firebase wymaga reguł .read i .write: true w konsoli)",
-                    MainLayout.ToastType.Warning);
-            }
+            Layout?.ShowToast(CurrentLang == "en-US"
+                ? $"Group created! Your code: {newCode}"
+                : $"Utworzono grupę! Twój kod: {newCode}",
+                MainLayout.ToastType.Success);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Profile] Błąd tworzenia grupy: {ex.Message}");
-            Layout?.ShowToast(CurrentLang == "en-US" ? $"Error: {ex.Message}" : $"Błąd: {ex.Message}", MainLayout.ToastType.Error);
+            Console.WriteLine($"[Profile] Błąd tworzenia grupy: {FirebaseService.FormatFirebaseError(ex)}");
+            Layout?.ShowToast(CurrentLang == "en-US"
+                ? "Could not create group in cloud. Check your network connection and sign in again."
+                : "Nie udało się utworzyć grupy w chmurze. Sprawdź połączenie z internetem i zaloguj się ponownie.",
+                MainLayout.ToastType.Error);
         }
     }
 
@@ -258,6 +237,8 @@ public partial class Profile : ComponentBase, IDisposable
 
     private async Task ConfirmResignStarosta(string targetStarostaAlbum)
     {
+        if (!AppState.IsStarosta) return;
+
         if (string.IsNullOrWhiteSpace(targetStarostaAlbum))
         {
             Layout?.ShowToast(CurrentLang == "en-US" ? "Please provide the student album number!" : "Podaj numer albumu nowego Starosty!", MainLayout.ToastType.Warning);
@@ -265,8 +246,8 @@ public partial class Profile : ComponentBase, IDisposable
         }
 
         string newOwner = targetStarostaAlbum.Trim();
-        string myId = ProfileService.StudentNumber;
-        if (string.IsNullOrEmpty(myId)) myId = ProfileService.Id;
+        string myId = GetCurrentFirebaseUid();
+        string groupCode = AppState.GroupCode;
 
         if (!string.IsNullOrEmpty(myId) && newOwner.Equals(myId.Trim(), StringComparison.OrdinalIgnoreCase))
         {
@@ -274,50 +255,60 @@ public partial class Profile : ComponentBase, IDisposable
             return;
         }
 
-        bool success = await FirebaseService.TransferGroupOwnershipAsync(AppState.GroupCode, newOwner);
+        // Opublikuj ogłoszenie informujące o zmianie Starosty ZANIM zrzekniemy się uprawnień w chmurze
+        var transferAnnouncement = new AnnouncementItem
+        {
+            Uid = Guid.NewGuid().ToString("N"),
+            Title = CurrentLang == "en-US" ? "👑 Starosta Role Transfer" : "👑 Przekazanie roli Starosty",
+            Content = CurrentLang == "en-US"
+                ? $"Starosta role has been transferred to student with album number: {newOwner}."
+                : $"Rola Starosty została oficjalnie przekazana studentowi o numerze albumu: {newOwner}.",
+            ShortContent = CurrentLang == "en-US" ? $"New Starosta: {newOwner}" : $"Nowy Starosta: {newOwner}",
+            Author = CurrentLang == "en-US" ? "System / Starosta" : "System / Starosta",
+            CreatedAt = DateTime.Now,
+            ExpireDate = DateTime.Now.AddDays(14),
+            IsPriority = true,
+            IsSystem = false
+        };
 
-        // Opublikuj ogłoszenie informujące o zmianie Starosty
+        bool publishedAnnouncement = false;
         try
         {
-            await FirebaseService.PublishAnnouncementAsync(AppState.GroupCode, new AnnouncementItem
-            {
-                Title = CurrentLang == "en-US" ? "👑 Starosta Role Transfer" : "👑 Przekazanie roli Starosty",
-                Content = CurrentLang == "en-US"
-                    ? $"Starosta role has been transferred to student with album number: {newOwner}."
-                    : $"Rola Starosty została oficjalnie przekazana studentowi o numerze albumu: {newOwner}.",
-                ShortContent = CurrentLang == "en-US" ? $"New Starosta: {newOwner}" : $"Nowy Starosta: {newOwner}",
-                Author = CurrentLang == "en-US" ? "System / Starosta" : "System / Starosta",
-                CreatedAt = DateTime.Now,
-                ExpireDate = DateTime.Now.AddDays(14),
-                IsPriority = true
-            });
+            await FirebaseService.PublishAnnouncementAsync(groupCode, transferAnnouncement);
+            publishedAnnouncement = true;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[Profile] Announcement on Starosta transfer error: {ex.Message}");
         }
 
+        bool success = await FirebaseService.TransferGroupOwnershipAsync(groupCode, newOwner);
+        if (!success)
+        {
+            if (publishedAnnouncement)
+            {
+                try { await FirebaseService.DeleteAnnouncementAsync(groupCode, transferAnnouncement.Uid); }
+                catch { }
+            }
+
+            Layout?.ShowToast(CurrentLang == "en-US"
+                ? "Failed to transfer Starosta role in cloud. Your permissions were preserved."
+                : "Nie udało się przekazać roli Starosty w chmurze. Twoje uprawnienia zostały zachowane.",
+                MainLayout.ToastType.Error);
+            return;
+        }
+
         AppState.SetUserRole(UserRole.Student);
         if (!string.IsNullOrEmpty(myId))
         {
-            await FirebaseService.SaveUserMembershipAsync(myId, AppState.GroupCode, "Student");
+            await FirebaseService.SaveUserMembershipAsync(myId, groupCode, "Student");
         }
         IsResignStarostaModalOpen = false;
 
-        if (success)
-        {
-            Layout?.ShowToast(CurrentLang == "en-US"
-                ? $"Starosta role transferred to student {newOwner}!"
-                : $"Pomyślnie przekazano rolę Starosty studentowi {newOwner}!",
-                MainLayout.ToastType.Success);
-        }
-        else
-        {
-            Layout?.ShowToast(CurrentLang == "en-US"
-                ? $"Role transferred locally to student {newOwner}."
-                : $"Przekazano rolę studentowi {newOwner} (lokalnie).",
-                MainLayout.ToastType.Info);
-        }
+        Layout?.ShowToast(CurrentLang == "en-US"
+            ? $"Starosta role transferred to student {newOwner}!"
+            : $"Pomyślnie przekazano rolę Starosty studentowi {newOwner}!",
+            MainLayout.ToastType.Success);
     }
 
     // Opuszczenie grupy
@@ -326,10 +317,7 @@ public partial class Profile : ComponentBase, IDisposable
 
     private async Task ConfirmLeave()
     {
-        string myId = ProfileService.StudentNumber;
-        if (string.IsNullOrEmpty(myId)) myId = Preferences.Default.Get("user_student_number", "");
-        string secondaryId = ProfileService.Id;
-        if (string.IsNullOrEmpty(secondaryId)) secondaryId = Preferences.Default.Get("user_usos_id", "");
+        string myId = GetCurrentFirebaseUid();
         string currentGroup = AppState.GroupCode;
 
         // Natychmiastowa aktualizacja interfejsu (0ms opóźnienia)
@@ -342,7 +330,7 @@ public partial class Profile : ComponentBase, IDisposable
         StateHasChanged();
 
         // Asynchroniczne usunięcie z bazy Firebase w tle
-        await FirebaseService.LeaveGroupAsync(myId, secondaryId, currentGroup);
+        await FirebaseService.LeaveGroupAsync(myId, null, currentGroup);
     }
 
     private async Task ToggleThemeMode(ChangeEventArgs e)
@@ -491,6 +479,7 @@ public partial class Profile : ComponentBase, IDisposable
     private async Task Logout()
     {
         FirebaseService.UnsubscribeAllSubscriptions();
+        await NoteService.ClearLocalSessionDataAsync();
         await UsosAuthService.LogoutAsync();
         ProfileService.Clear();
         ScheduleService.Clear();
@@ -500,26 +489,35 @@ public partial class Profile : ComponentBase, IDisposable
 
     private async Task DeleteAccount()
     {
+        string title = CurrentLang == "en-US" ? "Delete Account" : "Usuń konto";
         string prompt = CurrentLang == "en-US"
             ? "Are you sure you want to delete your account? All data, announcements and group memberships will be lost."
             : "Czy na pewno chcesz usunąć swoje konto z bazy aplikacji? Utracisz wszystkie zapisane dane, ogłoszenia oraz przynależność do grup.";
-        bool confirmed = await JS.InvokeAsync<bool>("confirm", prompt);
+        string accept = CurrentLang == "en-US" ? "Delete" : "Usuń";
+        string cancel = CurrentLang == "en-US" ? "Cancel" : "Anuluj";
+
+        bool confirmed = false;
+        var page = Application.Current?.Windows.FirstOrDefault()?.Page;
+        if (page != null)
+        {
+            confirmed = await MainThread.InvokeOnMainThreadAsync(() =>
+                page.DisplayAlertAsync(title, prompt, accept, cancel));
+        }
+
         if (confirmed)
         {
-            string myId = ProfileService.StudentNumber;
-            if (string.IsNullOrEmpty(myId)) myId = Preferences.Default.Get("user_student_number", "");
-            string secondaryId = ProfileService.Id;
-            if (string.IsNullOrEmpty(secondaryId)) secondaryId = Preferences.Default.Get("user_usos_id", "");
+            string myId = GetCurrentFirebaseUid();
 
-            if (!string.IsNullOrEmpty(myId) || !string.IsNullOrEmpty(secondaryId))
+            if (!string.IsNullOrEmpty(myId))
             {
-                await FirebaseService.DeleteUserAccountAsync(myId, secondaryId);
+                await FirebaseService.DeleteUserAccountAsync(myId);
             }
             else if (AppState.IsStarostaMode && !string.IsNullOrEmpty(AppState.GroupCode))
             {
                 await FirebaseService.DeleteGroupAsync(AppState.GroupCode);
             }
 
+            await NoteService.ClearLocalSessionDataAsync();
             AppState.Reset();
             await Logout();
         }

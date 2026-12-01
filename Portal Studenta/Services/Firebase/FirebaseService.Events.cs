@@ -21,7 +21,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd publikacji wydarzenia: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd publikacji wydarzenia: {FormatFirebaseError(ex)}");
             }
         }
 
@@ -34,7 +34,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania wydarzenia: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania wydarzenia: {FormatFirebaseError(ex)}");
             }
         }
 
@@ -67,7 +67,7 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[FirebaseService] Błąd odpytywania zdarzeń grupy ({sGroup}): {ex.Message}");
+                        Console.WriteLine($"[FirebaseService] Błąd odpytywania zdarzeń grupy ({sGroup}): {FormatFirebaseError(ex)}");
                     }
                     finally
                     {
@@ -111,41 +111,43 @@ namespace Portal_Studenta.Services
 
         public async Task PublishPersonalEventAsync(string albumNumber, FirebaseEvent ev)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || ev == null) return;
+            if (ev == null) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
                 var sUid = SanitizeKey(ev.Uid);
                 ev.Uid = sUid;
                 await _firebase.Child("users").Child(sAlbum).Child("personal_events").Child(sUid).PutAsync(ev);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd publikacji wydarzenia osobistego: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd publikacji wydarzenia osobistego: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task DeletePersonalEventAsync(string albumNumber, string eventUid)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || string.IsNullOrWhiteSpace(eventUid)) return;
+            if (string.IsNullOrWhiteSpace(eventUid)) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
                 var sUid = SanitizeKey(eventUid);
                 await _firebase.Child("users").Child(sAlbum).Child("personal_events").Child(sUid).DeleteAsync();
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania wydarzenia osobistego: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania wydarzenia osobistego: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<List<FirebaseEvent>> GetPersonalEventsAsync(string albumNumber)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return new List<FirebaseEvent>();
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return new List<FirebaseEvent>();
                 var events = await _firebase.Child("users").Child(sAlbum).Child("personal_events").OnceAsync<FirebaseEvent>();
                 return events.Select(x =>
                 {
@@ -156,7 +158,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd pobierania wydarzeń osobistych: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd pobierania wydarzeń osobistych: {FormatFirebaseError(ex)}");
                 return new List<FirebaseEvent>();
             }
         }
@@ -174,7 +176,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd publikacji modyfikacji grupowej: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd publikacji modyfikacji grupowej: {FormatFirebaseError(ex)}");
             }
         }
 
@@ -189,7 +191,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd pobierania modyfikacji grupowych: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd pobierania modyfikacji grupowych: {FormatFirebaseError(ex)}");
                 return null;
             }
         }
@@ -210,37 +212,38 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania modyfikacji grupowej: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania modyfikacji grupowej: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task PublishPersonalModificationAsync(string albumNumber, string key, object mod)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || string.IsNullOrWhiteSpace(key) || mod == null) return;
+            if (string.IsNullOrWhiteSpace(key) || mod == null) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
                 var safeKey = SanitizeKey(key);
                 await _firebase.Child("users").Child(sAlbum).Child("modifications").Child(safeKey).PutAsync(mod);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd publikacji modyfikacji osobistej: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd publikacji modyfikacji osobistej: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<List<T>?> TryGetPersonalModificationsAsync<T>(string albumNumber)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return new List<T>();
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return new List<T>();
                 var mods = await _firebase.Child("users").Child(sAlbum).Child("modifications").OnceAsync<T>();
                 return mods?.Where(x => x.Object != null).Select(x => x.Object).ToList() ?? new List<T>();
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd pobierania modyfikacji osobistych: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd pobierania modyfikacji osobistych: {FormatFirebaseError(ex)}");
                 return null;
             }
         }
@@ -252,31 +255,33 @@ namespace Portal_Studenta.Services
 
         public async Task DeletePersonalModificationAsync(string albumNumber, string key)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || string.IsNullOrWhiteSpace(key)) return;
+            if (string.IsNullOrWhiteSpace(key)) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
                 var safeKey = SanitizeKey(key);
                 await _firebase.Child("users").Child(sAlbum).Child("modifications").Child(safeKey).DeleteAsync();
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania modyfikacji osobistej: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania modyfikacji osobistej: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task SaveAttendanceAsync(string albumNumber, string courseKey, bool isAttended)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || string.IsNullOrWhiteSpace(courseKey)) return;
+            if (string.IsNullOrWhiteSpace(courseKey)) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
                 var sCourse = SanitizeKey(courseKey);
                 await _firebase.Child("users").Child(sAlbum).Child("attendances").Child(sCourse).PutAsync(isAttended);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd zapisu obecności: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd zapisu obecności: {FormatFirebaseError(ex)}");
             }
         }
     }

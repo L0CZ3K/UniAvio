@@ -22,10 +22,11 @@ export const ALLOWED_USOS_PREFIXES = Object.freeze([
 ]);
 
 const DEFAULT_SCOPES = 'offline_access|studies|grades|cards';
-const SCOPES_REGEX = /^[a-zA-Z0-9_|.-]+$/;
+export const ALLOWED_USOS_SCOPES = Object.freeze(
+  new Set(['offline_access', 'studies', 'grades', 'cards']),
+);
 
 const CORS_HEADERS = Object.freeze({
-  'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   'Access-Control-Max-Age': '86400',
@@ -91,6 +92,10 @@ export function validateUsosEndpoint(endpoint, baseUrl = 'https://usosapi.polsl.
   const rawPath = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed;
   const rawQuery = qIdx >= 0 ? trimmed.slice(qIdx) : '';
 
+  if (rawPath.includes('%')) {
+    return { ok: false, status: 403, error: 'Percent-encoding is not allowed in endpoint path.' };
+  }
+
   if (rawPath.includes('://') || rawPath.includes('@') || /\s/.test(rawPath)) {
     return { ok: false, status: 403, error: 'Invalid characters in endpoint path.' };
   }
@@ -98,6 +103,10 @@ export function validateUsosEndpoint(endpoint, baseUrl = 'https://usosapi.polsl.
   const normalizedPath = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
   if (!normalizedPath || normalizedPath.startsWith('/') || normalizedPath.includes('//')) {
     return { ok: false, status: 403, error: 'Invalid endpoint path structure.' };
+  }
+
+  if (!/^[a-zA-Z0-9/_-]+$/.test(normalizedPath)) {
+    return { ok: false, status: 403, error: 'Endpoint path contains disallowed characters.' };
   }
 
   let decodedPath;
@@ -191,10 +200,19 @@ async function handleRequestToken(request, env, fetchImpl) {
     return jsonResponse({ error: 'Invalid callbackUrl; must use the uniavio:// scheme.' }, 400);
   }
 
+  if (scopes !== undefined && scopes !== null && typeof scopes !== 'string') {
+    return jsonResponse({ error: 'Invalid scopes format.' }, 400);
+  }
+
   const effectiveScopes =
     typeof scopes === 'string' && scopes.trim() ? scopes.trim() : DEFAULT_SCOPES;
-  if (!SCOPES_REGEX.test(effectiveScopes) || effectiveScopes.length > 256) {
+  if (effectiveScopes.length > 256) {
     return jsonResponse({ error: 'Invalid scopes format.' }, 400);
+  }
+
+  const scopeTokens = effectiveScopes.split('|');
+  if (scopeTokens.length === 0 || scopeTokens.some((scope) => !ALLOWED_USOS_SCOPES.has(scope))) {
+    return jsonResponse({ error: 'Requested USOS scope is not allowlisted.' }, 400);
   }
 
   const creds = getUniversitySecrets(uniConfig, env);
@@ -221,6 +239,8 @@ async function handleRequestToken(request, env, fetchImpl) {
       'User-Agent': 'UniAvio-AuthProxy/1.0',
     },
     body: '',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000),
   });
 
   const bodyText = await usosRes.text();
@@ -288,6 +308,8 @@ async function handleAccessToken(request, env, fetchImpl) {
       'User-Agent': 'UniAvio-AuthProxy/1.0',
     },
     body: '',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000),
   });
 
   const bodyText = await usosRes.text();
@@ -354,6 +376,8 @@ async function handleUsosProxy(request, env, fetchImpl) {
       Authorization: authHeader,
       'User-Agent': 'UniAvio-AuthProxy/1.0',
     },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000),
   });
 
   const bodyBytes = await usosRes.arrayBuffer();
@@ -363,6 +387,7 @@ async function handleUsosProxy(request, env, fetchImpl) {
       ...CORS_HEADERS,
       'Content-Type': usosRes.headers.get('content-type') || 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 }
@@ -415,6 +440,8 @@ async function handleFirebaseToken(request, env, fetchImpl) {
       Authorization: authHeader,
       'User-Agent': 'UniAvio-AuthProxy/1.0',
     },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000),
   });
 
   if (usosRes.status === 401 || usosRes.status === 403) {
@@ -441,7 +468,7 @@ async function handleFirebaseToken(request, env, fetchImpl) {
       ? String(profile.student_number).trim()
       : '';
 
-  const rawUid = studentNumber || usosId;
+  const rawUid = studentNumber || (usosId ? `usos_${usosId}` : '');
   if (!rawUid) {
     return jsonResponse({ error: 'USOS user profile did not include an identifier.' }, 401);
   }
@@ -515,8 +542,8 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
 
     return jsonResponse({ error: 'Not Found' }, 404);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Internal Server Error';
-    return jsonResponse({ error: message }, 500);
+    console.error('[UniAvio-AuthProxy] Unhandled error:', err);
+    return jsonResponse({ error: 'Internal Server Error' }, 500);
   }
 }
 

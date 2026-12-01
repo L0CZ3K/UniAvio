@@ -71,6 +71,14 @@ namespace Portal_Studenta.Services
         {
             if (note == null) throw new ArgumentNullException(nameof(note), "Note cannot be null.");
             _locallyDeletedNoteIds.TryRemove(note.Id, out _);
+            if (note.SharingMode != NoteSharingMode.LocalOnly)
+            {
+                _pendingCloudUploads[note.Id] = DateTime.UtcNow;
+            }
+            else
+            {
+                _pendingCloudUploads.TryRemove(note.Id, out _);
+            }
             _hasPendingLocalSyncChanges = true;
             Interlocked.Increment(ref _localChangeVersion);
             note.Content = StripHeavyDataUris(note.Content);
@@ -93,6 +101,14 @@ namespace Portal_Studenta.Services
                 try
                 {
                     await PersistNoteToDbAsync(note);
+                    if (note.SharingMode != NoteSharingMode.LocalOnly)
+                    {
+                        await RecordPendingCloudUploadAsync(note.Id);
+                    }
+                    else
+                    {
+                        await RemovePendingCloudUploadAsync(note.Id);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -106,6 +122,8 @@ namespace Portal_Studenta.Services
         public void DeleteNote(Guid id)
         {
             _locallyDeletedNoteIds[id] = DateTime.UtcNow;
+            _pendingCloudUploads.TryRemove(id, out _);
+            ClearUploadedAttachmentKeysForNote(id);
             Interlocked.Increment(ref _localChangeVersion);
             Note? note;
             lock (_notes)
@@ -119,6 +137,7 @@ namespace Portal_Studenta.Services
                 try
                 {
                     await RecordLocalTombstoneAsync(id);
+                    await RemovePendingCloudUploadAsync(id);
                     DeleteAttachmentFiles(note);
                     await EnsureInitializedAsync();
                     if (_db != null)
@@ -154,7 +173,7 @@ namespace Portal_Studenta.Services
             _hasPendingLocalSyncChanges = true;
             Interlocked.Increment(ref _localChangeVersion);
             _ = RemoveLocalTombstoneAsync(note.Id);
-            note.UpdatedAt = DateTime.Now;
+            note.UpdatedAt = DateTime.UtcNow;
             note.Content = StripHeavyDataUris(note.Content);
 
             lock (_notes)
@@ -165,6 +184,14 @@ namespace Portal_Studenta.Services
             }
 
             await PersistNoteToDbAsync(note);
+            if (note.SharingMode != NoteSharingMode.LocalOnly)
+            {
+                await RecordPendingCloudUploadAsync(note.Id);
+            }
+            else
+            {
+                await RemovePendingCloudUploadAsync(note.Id);
+            }
             OnNotesChanged?.Invoke();
         }
 
@@ -182,7 +209,7 @@ namespace Portal_Studenta.Services
                     note.IsDeleted = true;
                     note.DeletedAt = DateTime.UtcNow;
                     note.IsPinned = false;
-                    note.UpdatedAt = DateTime.Now;
+                    note.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
@@ -208,7 +235,7 @@ namespace Portal_Studenta.Services
                 {
                     note.IsDeleted = false;
                     note.DeletedAt = null;
-                    note.UpdatedAt = DateTime.Now;
+                    note.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
@@ -218,6 +245,10 @@ namespace Portal_Studenta.Services
                 Interlocked.Increment(ref _localChangeVersion);
                 await RemoveLocalTombstoneAsync(id);
                 await PersistNoteToDbAsync(note);
+                if (note.SharingMode != NoteSharingMode.LocalOnly)
+                {
+                    await RecordPendingCloudUploadAsync(note.Id);
+                }
                 OnNotesChanged?.Invoke();
             }
         }
@@ -291,6 +322,8 @@ namespace Portal_Studenta.Services
         public async Task DeleteNoteAsync(Guid id)
         {
             _locallyDeletedNoteIds[id] = DateTime.UtcNow;
+            _pendingCloudUploads.TryRemove(id, out _);
+            ClearUploadedAttachmentKeysForNote(id);
             _hasPendingLocalSyncChanges = true;
             Interlocked.Increment(ref _localChangeVersion);
             Note? n;
@@ -302,6 +335,7 @@ namespace Portal_Studenta.Services
 
             DeleteAttachmentFiles(n);
             await RecordLocalTombstoneAsync(id);
+            await RemovePendingCloudUploadAsync(id);
 
             await EnsureInitializedAsync();
             if (_db != null)
@@ -332,7 +366,7 @@ namespace Portal_Studenta.Services
                 if (note != null)
                 {
                     note.IsPinned = !note.IsPinned;
-                    note.UpdatedAt = DateTime.Now;
+                    note.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
@@ -341,6 +375,10 @@ namespace Portal_Studenta.Services
                 _hasPendingLocalSyncChanges = true;
                 Interlocked.Increment(ref _localChangeVersion);
                 await PersistNoteToDbAsync(note);
+                if (note.SharingMode != NoteSharingMode.LocalOnly)
+                {
+                    await RecordPendingCloudUploadAsync(note.Id);
+                }
                 OnNotesChanged?.Invoke();
             }
         }
@@ -353,33 +391,8 @@ namespace Portal_Studenta.Services
         {
             if (string.IsNullOrWhiteSpace(html)) return string.Empty;
 
-            var result = html;
-
-            // Defense-in-Depth: Usuń niebezpieczne tagi wykonywalne i handlery zdarzeń już na poziomie zapisu w C#
-            result = Regex.Replace(
-                result,
-                @"<\s*(script|iframe|object|embed|form|meta|base|link)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
-                string.Empty,
-                RegexOptions.IgnoreCase
-            );
-            result = Regex.Replace(
-                result,
-                @"<\s*/?\s*(script|iframe|object|embed|form|meta|base|link)\b[^>]*>",
-                string.Empty,
-                RegexOptions.IgnoreCase
-            );
-            result = Regex.Replace(
-                result,
-                @"\s+on[a-z]+\s*=\s*(""[^""]*""|'[^']*'|[^\s>]+)",
-                string.Empty,
-                RegexOptions.IgnoreCase
-            );
-            result = Regex.Replace(
-                result,
-                @"(src|href)\s*=\s*([""']?)\s*javascript:[^""'\s>]*\2",
-                "$1=\"\"",
-                RegexOptions.IgnoreCase
-            );
+            // Defense-in-Depth: Usuń niebezpieczne tagi wykonywalne, handlery zdarzeń i pseudoprotokoły
+            var result = NoteHtmlSanitizer.Sanitize(html);
 
             if (!result.Contains("data:image", StringComparison.OrdinalIgnoreCase)) return result;
 

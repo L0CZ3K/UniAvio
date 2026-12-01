@@ -43,7 +43,8 @@ namespace PortalStudenta.Tests
                 Title = "Programowanie Współbieżne",
                 Type = "LAB",
                 Place = "Sala 301 (CEK)",
-                Person = "dr hab. inż. Jan Kowalski",
+                Person = "dr hab. inż. Jan Kowalski, prof. PŚ; dr Anna Nowak",
+                Lecturers = new List<string> { "dr hab. inż. Jan Kowalski, prof. PŚ", "dr Anna Nowak" },
                 Group = "4B",
                 Start = new DateTime(2026, 10, 15, 12, 15, 0),
                 End = new DateTime(2026, 10, 15, 13, 45, 0),
@@ -68,6 +69,7 @@ namespace PortalStudenta.Tests
             Assert.Equal(original.Type, deserialized.Type);
             Assert.Equal(original.Place, deserialized.Place);
             Assert.Equal(original.Person, deserialized.Person);
+            Assert.Equal(original.Lecturers, deserialized.Lecturers);
             Assert.Equal(original.Group, deserialized.Group);
             Assert.Equal(original.Start, deserialized.Start);
             Assert.Equal(original.End, deserialized.End);
@@ -136,6 +138,8 @@ namespace PortalStudenta.Tests
             Assert.NotNull(lessons);
             Assert.Single(lessons);
             Assert.Equal("Math", lessons[0].Title);
+            Assert.NotNull(lessons[0].Lecturers);
+            Assert.Empty(lessons[0].Lecturers);
         }
 
         [Fact]

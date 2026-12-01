@@ -30,7 +30,7 @@ public partial class Home : ComponentBase, IDisposable
     private List<AnnouncementItem> RecentAnnouncements = new();
     private Lesson? OngoingEvent;
     private Lesson? UpcomingEvent;
-    private List<Lesson> Upcoming48h = new();
+    private List<Lesson> UpcomingLessons = new();
 
     // Aktywna ankieta grupy
     private GroupPoll? ActivePoll;
@@ -199,12 +199,9 @@ public partial class Home : ComponentBase, IDisposable
         try
         {
             var allAnnouncements = await AnnouncementService.GetAnnouncementsAsync();
-            PriorityNews = allAnnouncements.Where(a => a.IsSystem).ToList();
+            PriorityNews = AnnouncementLogic.FilterAndSort(allAnnouncements.Where(a => a.IsSystem), DateTime.Now);
             // W sekcji „Tablica ogłoszeń” pokazujemy wiadomości od starosty/wydziału (wykluczamy dev/system, bo są u góry)
-            RecentAnnouncements = allAnnouncements
-                .Where(a => !a.IsSystem && !string.Equals(a.Author, "dev", StringComparison.OrdinalIgnoreCase) && !string.Equals(a.Author, "system", StringComparison.OrdinalIgnoreCase))
-                .Take(3)
-                .ToList();
+            RecentAnnouncements = AnnouncementLogic.GetDashboardAnnouncements(allAnnouncements, DateTime.Now, 3);
         }
         catch (Exception ex)
         {
@@ -229,11 +226,11 @@ public partial class Home : ComponentBase, IDisposable
             .ToList();
         UpcomingEvent = todayEvents.FirstOrDefault();
 
-        Upcoming48h = allEvents
-            .Where(e => !e.IsCanceled && e.Start > now && e.Start <= now.AddHours(48) && e != UpcomingEvent && e != OngoingEvent)
-            .OrderBy(e => e.Start)
-            .Take(4)
-            .ToList();
+        var excluded = new List<Lesson>();
+        if (OngoingEvent != null) excluded.Add(OngoingEvent);
+        if (UpcomingEvent != null) excluded.Add(UpcomingEvent);
+
+        UpcomingLessons = ScheduleLogic.GetDashboardUpcomingLessons(allEvents, now, excluded);
     }
 
     private int GetOngoingMinutes()
@@ -253,7 +250,7 @@ public partial class Home : ComponentBase, IDisposable
 
     private string GetAccentClass(Lesson l)
     {
-        if (l.IsHighPriority) return "accent-danger";
+        if (l.IsHighPriority || l.HasExam) return "accent-danger";
         var type = (l.Type ?? "").ToUpperInvariant();
         if (type == "WYK") return "accent-wyklad";
         if (type == "CW") return "accent-cw";
@@ -419,9 +416,7 @@ public partial class Home : ComponentBase, IDisposable
     {
         if (SelectedAnnouncement != null)
         {
-            bool isProtected = SelectedAnnouncement.IsSystem ||
-                               string.Equals(SelectedAnnouncement.Author, "dev", StringComparison.OrdinalIgnoreCase) ||
-                               string.Equals(SelectedAnnouncement.Author, "system", StringComparison.OrdinalIgnoreCase);
+            bool isProtected = SelectedAnnouncement.IsSystem;
             if (AppState.HasManagementPrivileges && !isProtected)
             {
                 await AnnouncementService.DeleteAnnouncementAsync(SelectedAnnouncement);
@@ -434,10 +429,7 @@ public partial class Home : ComponentBase, IDisposable
 
     private string GetUserAlbum()
     {
-        string id = ProfileService.StudentNumber;
-        if (string.IsNullOrEmpty(id)) id = Preferences.Default.Get("user_student_number", "");
-        if (string.IsNullOrEmpty(id)) id = Preferences.Default.Get("user_usos_id", "");
-        return id;
+        return FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
     }
 
     private void ApplyPolls(IReadOnlyList<GroupPoll> polls)
@@ -482,7 +474,7 @@ public partial class Home : ComponentBase, IDisposable
             return;
         }
 
-        string safeAlbum = FirebaseService.SanitizeKey(myAlbum.Trim().ToUpperInvariant());
+        string safeAlbum = FirebaseService.SanitizeKey(myAlbum.Trim());
         if (ActivePoll.Votes == null) ActivePoll.Votes = new Dictionary<string, int>();
         ActivePoll.Votes[safeAlbum] = optionIndex;
         StateHasChanged();

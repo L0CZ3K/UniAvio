@@ -6,15 +6,14 @@ namespace Portal_Studenta.Services
 {
     public static partial class UsosSecrets
     {
+        private static string _oauthProxyBaseUrl = "https://uniavio-auth-proxy.uniavio.workers.dev";
+        private static string _firebaseWebApiKey = "AIzaSyDgySvlkk1j_31OZKDKBMYTpnGvPwdVfh4";
         private static byte[]? _obfuscatedKey;
         private static byte[]? _obfuscatedSecret;
         private static byte[]? _xorMask;
 
         private static string? _fallbackKey = "DUMMY_CONSUMER_KEY";
         private static string? _fallbackSecret = "DUMMY_CONSUMER_SECRET";
-
-        private static string _oauthProxyBaseUrl = string.Empty;
-        private static string _firebaseWebApiKey = string.Empty;
 
         /// <summary>
         /// Opcjonalny adres serwera pośredniczącego (Serverless Proxy / Cloudflare Worker) dla OAuth 1.0a.
@@ -39,7 +38,16 @@ namespace Portal_Studenta.Services
 
         private static string NormalizeBaseUrl(string? value)
         {
-            return string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim().TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+
+            var trimmed = value.Trim().TrimEnd('/');
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed;
+            }
+
+            return string.Empty;
         }
 
         public static string ConsumerKey

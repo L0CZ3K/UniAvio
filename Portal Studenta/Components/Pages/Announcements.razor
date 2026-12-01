@@ -45,7 +45,7 @@
             {
                 @foreach (var item in News)
                 {
-                    var isSys = item.IsSystem || string.Equals(item.Author, "dev", StringComparison.OrdinalIgnoreCase) || string.Equals(item.Author, "system", StringComparison.OrdinalIgnoreCase);
+                    var isSys = item.IsSystem;
                     var leftBorderColor = isSys ? "#BF5AF2" : (item.IsPriority ? "var(--danger-color)" : "var(--color-starosta)");
                     var emoji = isSys ? "🛠️" : (item.IsPriority ? "🚨" : "📣");
 
@@ -79,7 +79,7 @@
 @* Modal szczegółów *@
 @if (IsDetailsModalOpen && SelectedAnnouncement != null)
 {
-    var isSys = SelectedAnnouncement.IsSystem || SelectedAnnouncement.Author?.ToLower() == "dev" || SelectedAnnouncement.Author?.ToLower() == "system";
+    var isSys = SelectedAnnouncement.IsSystem;
     var isProtected = isSys;
     
     <div class="modal-overlay active" @onclick="CloseModals">
@@ -296,7 +296,7 @@
     {
         if (SelectedAnnouncement != null)
         {
-            bool isProtected = SelectedAnnouncement.IsSystem || string.Equals(SelectedAnnouncement.Author, "dev", StringComparison.OrdinalIgnoreCase) || string.Equals(SelectedAnnouncement.Author, "system", StringComparison.OrdinalIgnoreCase);
+            bool isProtected = SelectedAnnouncement.IsSystem;
             if (AppState.HasManagementPrivileges && !isProtected)
             {
                 await AnnouncementService.DeleteAnnouncementAsync(SelectedAnnouncement);

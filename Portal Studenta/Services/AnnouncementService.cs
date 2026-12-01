@@ -33,8 +33,11 @@ namespace Portal_Studenta.Services
                 {
                     if (item.ExpireDate != default && item.ExpireDate < DateTime.Now)
                     {
-                        // Autousuwanie z bazy po wygaśnięciu
-                        _ = _firebaseService.DeleteAnnouncementAsync(_appState.GroupCode, item.Uid);
+                        // Autousuwanie wygasłych ogłoszeń wyłącznie z uprawnieniami zarządzania
+                        if (_appState.HasManagementPrivileges)
+                        {
+                            _ = _firebaseService.DeleteAnnouncementAsync(_appState.GroupCode, item.Uid);
+                        }
                     }
                     else
                     {
@@ -84,6 +87,7 @@ namespace Portal_Studenta.Services
                 throw new UnauthorizedAccessException("Brak uprawnień do dodawania ogłoszeń grupy.");
             }
 
+            item.IsSystem = false;
             item.CreatedAt = DateTime.Now;
             await _firebaseService.PublishAnnouncementAsync(_appState.GroupCode, item);
         }
@@ -92,6 +96,10 @@ namespace Portal_Studenta.Services
         {
             if (item != null && !string.IsNullOrEmpty(_appState.GroupCode))
             {
+                if (item.IsSystem)
+                {
+                    throw new UnauthorizedAccessException("Nie można usuwać ogłoszeń systemowych.");
+                }
                 if (!_appState.HasManagementPrivileges)
                 {
                     throw new UnauthorizedAccessException("Brak uprawnień do usuwania ogłoszeń grupy.");

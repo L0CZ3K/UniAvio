@@ -4,6 +4,96 @@ namespace Portal_Studenta.Services
 {
     public partial class NoteService
     {
+        private static readonly HashSet<string> AllowedAttachmentExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif"
+        };
+
+        /// <summary>
+        /// Sprawdza, czy rozszerzenie pliku lub ścieżki znajduje się na ścisłej białej liście dozwolonych załączników.
+        /// </summary>
+        public static bool IsAllowedAttachmentExtension(string? pathOrFileName)
+        {
+            if (string.IsNullOrWhiteSpace(pathOrFileName)) return false;
+            var ext = Path.GetExtension(pathOrFileName);
+            return !string.IsNullOrEmpty(ext) && AllowedAttachmentExtensions.Contains(ext);
+        }
+
+        /// <summary>
+        /// Weryfikuje przez Path.GetFullPath, czy podana ścieżka znajduje się ściśle wewnątrz katalogu załączników aplikacji.
+        /// Chroni przed atakami Path Traversal oraz dowolnym odczytem/usunięciem plików systemowych.
+        /// </summary>
+        public static bool IsPathInsideAttachmentsDirectory(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try
+            {
+                var root = Path.GetFullPath(GetAttachmentsDirectory())
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var rootWithSep = root + Path.DirectorySeparatorChar;
+                var full = Path.GetFullPath(path);
+
+                var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+
+                return full.StartsWith(rootWithSep, comparison) && full.Length > rootWithSep.Length;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Zwraca sklonowaną listę załączników z wyzerowanymi ścieżkami lokalnymi (bezpieczną do zapisu w chmurze),
+        /// nie modyfikując obiektu w pamięci.
+        /// </summary>
+        public static void StripAttachmentLocalPaths(Note? note)
+        {
+            if (note == null) return;
+            var current = note.Attachments;
+            if (current == null || current.Count == 0) return;
+
+            var sanitized = new List<NoteAttachment>(current.Count);
+            foreach (var att in current)
+            {
+                if (att == null) continue;
+                sanitized.Add(new NoteAttachment
+                {
+                    Id = att.Id,
+                    FileName = att.FileName,
+                    ContentType = att.ContentType,
+                    SizeBytes = att.SizeBytes,
+                    LocalPath = string.Empty,
+                    ThumbnailPath = string.Empty,
+                    UploadedAt = att.UploadedAt
+                });
+            }
+            note.Attachments = sanitized;
+        }
+
+        private static string? ResolveSafeExtension(string? fileName, string? contentType)
+        {
+            var rawExt = (Path.GetExtension(fileName) ?? string.Empty).Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(rawExt))
+            {
+                return AllowedAttachmentExtensions.Contains(rawExt) ? rawExt : null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(contentType))
+            {
+                var ct = contentType.Trim().ToLowerInvariant();
+                if (ct == "application/pdf") return ".pdf";
+                if (ct == "image/jpeg" || ct == "image/jpg") return ".jpg";
+                if (ct == "image/png") return ".png";
+                if (ct == "image/webp") return ".webp";
+                if (ct == "image/gif") return ".gif";
+            }
+
+            return null;
+        }
+
         // =======================================================
         // METODA CLOUD-READY: Zgodna z testami
         // =======================================================
@@ -38,6 +128,13 @@ namespace Portal_Studenta.Services
             if (stream == null) throw new ArgumentNullException(nameof(stream));
             if (string.IsNullOrWhiteSpace(fileName)) fileName = $"zalacznik_{DateTime.Now:yyyyMMdd_HHmmss}";
 
+            var ext = ResolveSafeExtension(fileName, contentType);
+            if (string.IsNullOrEmpty(ext))
+            {
+                Console.WriteLine($"[NoteService] AddAttachmentAsync odrzucono niedozwolone rozszerzenie pliku: {Path.GetExtension(fileName)}");
+                return null;
+            }
+
             Note? targetNote;
             lock (_notes)
             {
@@ -46,26 +143,20 @@ namespace Portal_Studenta.Services
             if (targetNote == null) return null;
 
             var attachmentId = Guid.NewGuid().ToString("N");
-            var ext = Path.GetExtension(fileName);
-            if (string.IsNullOrEmpty(ext))
-            {
-                ext = contentType.Contains("pdf", StringComparison.OrdinalIgnoreCase) ? ".pdf" : ".jpg";
-            }
-
             var safeBaseName = $"{noteId}_{attachmentId}";
             var attachmentsDir = GetAttachmentsDirectory();
             var targetFilePath = Path.Combine(attachmentsDir, $"{safeBaseName}{ext}");
             var thumbFilePath = Path.Combine(attachmentsDir, $"{safeBaseName}_thumb.jpg");
 
+            if (!IsPathInsideAttachmentsDirectory(targetFilePath) || !IsPathInsideAttachmentsDirectory(thumbFilePath))
+            {
+                return null;
+            }
+
             long sizeBytes;
             string finalThumbPath = "";
 
-            var isImage = contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
-                          ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
-                          ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) ||
-                          ext.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
-                          ext.Equals(".heic", StringComparison.OrdinalIgnoreCase) ||
-                          ext.Equals(".webp", StringComparison.OrdinalIgnoreCase);
+            var isImage = ext is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif";
 
             if (isImage && !alreadyOptimized)
             {
@@ -91,7 +182,7 @@ namespace Portal_Studenta.Services
             var attachment = new NoteAttachment
             {
                 Id = attachmentId,
-                FileName = fileName,
+                FileName = Path.GetFileName(fileName),
                 ContentType = contentType,
                 SizeBytes = sizeBytes,
                 LocalPath = targetFilePath,
@@ -104,7 +195,7 @@ namespace Portal_Studenta.Services
                 var list = targetNote.Attachments;
                 list.Add(attachment);
                 targetNote.Attachments = list;
-                targetNote.UpdatedAt = DateTime.Now;
+                targetNote.UpdatedAt = DateTime.UtcNow;
             }
 
             await SaveNoteAsync(targetNote);
@@ -133,7 +224,7 @@ namespace Portal_Studenta.Services
                 {
                     list.Remove(toRemove);
                     targetNote.Attachments = list;
-                    targetNote.UpdatedAt = DateTime.Now;
+                    targetNote.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
@@ -141,11 +232,11 @@ namespace Portal_Studenta.Services
             {
                 try
                 {
-                    if (!string.IsNullOrEmpty(toRemove.LocalPath) && File.Exists(toRemove.LocalPath))
+                    if (IsPathInsideAttachmentsDirectory(toRemove.LocalPath) && File.Exists(toRemove.LocalPath))
                     {
                         File.Delete(toRemove.LocalPath);
                     }
-                    if (!string.IsNullOrEmpty(toRemove.ThumbnailPath) && File.Exists(toRemove.ThumbnailPath))
+                    if (IsPathInsideAttachmentsDirectory(toRemove.ThumbnailPath) && File.Exists(toRemove.ThumbnailPath))
                     {
                         File.Delete(toRemove.ThumbnailPath);
                     }
@@ -165,7 +256,7 @@ namespace Portal_Studenta.Services
 
         public static async Task<string> GetAttachmentDataUriAsync(string filePath, string contentType)
         {
-            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            if (!IsPathInsideAttachmentsDirectory(filePath) || !File.Exists(filePath))
             {
                 return "";
             }
@@ -192,14 +283,16 @@ namespace Portal_Studenta.Services
 
             foreach (var att in note.Attachments.ToList())
             {
-                if (string.IsNullOrEmpty(att.LocalPath) || !File.Exists(att.LocalPath)) continue;
+                if (!IsPathInsideAttachmentsDirectory(att.LocalPath) || !File.Exists(att.LocalPath)) continue;
 
                 try
                 {
                     var userKey = $"u:{albumNumber}:{note.Id}:{att.Id}";
                     var groupKey = $"g:{groupCode}:{note.Id}:{att.Id}";
 
-                    var needUserUpload = !string.IsNullOrWhiteSpace(albumNumber) && !_uploadedCloudAttachmentKeys.ContainsKey(userKey);
+                    var needUserUpload = note.SharingMode == NoteSharingMode.BetweenDevices &&
+                                         !string.IsNullOrWhiteSpace(albumNumber) &&
+                                         !_uploadedCloudAttachmentKeys.ContainsKey(userKey);
                     var needGroupUpload = note.SharingMode == NoteSharingMode.SharedWithAll &&
                                           !string.IsNullOrWhiteSpace(groupCode) &&
                                           !_uploadedCloudAttachmentKeys.ContainsKey(groupKey);
@@ -234,7 +327,7 @@ namespace Portal_Studenta.Services
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[NoteService] UploadNoteAttachmentsToCloudAsync error: {ex.Message}");
+                    LogCloudError("[NoteService] UploadNoteAttachmentsToCloudAsync error", ex);
                 }
             }
         }
@@ -256,7 +349,7 @@ namespace Portal_Studenta.Services
             {
                 if (string.IsNullOrWhiteSpace(att.Id))
                     continue;
-                if (!string.IsNullOrEmpty(att.LocalPath) && File.Exists(att.LocalPath))
+                if (IsPathInsideAttachmentsDirectory(att.LocalPath) && File.Exists(att.LocalPath))
                     continue;
 
                 try
@@ -275,7 +368,7 @@ namespace Portal_Studenta.Services
                     {
                         var bytes = Convert.FromBase64String(payload.Base64Data);
                         var rawExt = (Path.GetExtension(att.FileName) ?? "").ToLowerInvariant();
-                        var ext = rawExt is ".jpg" or ".jpeg" or ".png" or ".webp" or ".heic" or ".pdf"
+                        var ext = AllowedAttachmentExtensions.Contains(rawExt)
                             ? rawExt
                             : (att.ContentType.Contains("pdf", StringComparison.OrdinalIgnoreCase) ? ".pdf" : ".jpg");
 
@@ -286,14 +379,21 @@ namespace Portal_Studenta.Services
                         var targetFilePath = Path.Combine(attachmentsDir, $"{safeBaseName}{ext}");
                         var thumbFilePath = Path.Combine(attachmentsDir, $"{safeBaseName}_thumb.jpg");
 
+                        if (!IsPathInsideAttachmentsDirectory(targetFilePath) || !IsPathInsideAttachmentsDirectory(thumbFilePath))
+                            continue;
+
                         await File.WriteAllBytesAsync(targetFilePath, bytes);
                         att.LocalPath = targetFilePath;
                         att.SizeBytes = bytes.Length;
 
-                        if (att.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                        if (ext != ".pdf" && att.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
                         {
                             File.Copy(targetFilePath, thumbFilePath, true);
                             att.ThumbnailPath = thumbFilePath;
+                        }
+                        else
+                        {
+                            att.ThumbnailPath = string.Empty;
                         }
 
                         anyDownloaded = true;
@@ -301,7 +401,7 @@ namespace Portal_Studenta.Services
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[NoteService] Lazy attachment download error ({att.Id}): {ex.Message}");
+                    LogCloudError($"[NoteService] Lazy attachment download error ({att.Id})", ex);
                 }
             }
 
@@ -325,11 +425,11 @@ namespace Portal_Studenta.Services
             {
                 try
                 {
-                    if (!string.IsNullOrEmpty(att.LocalPath) && File.Exists(att.LocalPath))
+                    if (IsPathInsideAttachmentsDirectory(att.LocalPath) && File.Exists(att.LocalPath))
                     {
                         File.Delete(att.LocalPath);
                     }
-                    if (!string.IsNullOrEmpty(att.ThumbnailPath) && File.Exists(att.ThumbnailPath))
+                    if (IsPathInsideAttachmentsDirectory(att.ThumbnailPath) && File.Exists(att.ThumbnailPath))
                     {
                         File.Delete(att.ThumbnailPath);
                     }
@@ -345,16 +445,32 @@ namespace Portal_Studenta.Services
         {
             if (existingLocal.Attachments.Count == 0 || incomingCloud.Attachments.Count == 0) return;
 
-            var localById = existingLocal.Attachments.ToDictionary(a => a.Id, a => a);
+            var localById = new Dictionary<string, NoteAttachment>(StringComparer.OrdinalIgnoreCase);
+            foreach (var local in existingLocal.Attachments)
+            {
+                if (local == null || string.IsNullOrWhiteSpace(local.Id)) continue;
+                if (!localById.TryGetValue(local.Id, out var existing))
+                {
+                    localById[local.Id] = local;
+                }
+                else if (!IsPathInsideAttachmentsDirectory(existing.LocalPath) && IsPathInsideAttachmentsDirectory(local.LocalPath))
+                {
+                    localById[local.Id] = local;
+                }
+            }
+
             var merged = incomingCloud.Attachments.ToList();
             foreach (var att in merged)
             {
+                if (att == null || string.IsNullOrWhiteSpace(att.Id)) continue;
                 if (localById.TryGetValue(att.Id, out var localAtt))
                 {
-                    if (!string.IsNullOrEmpty(localAtt.LocalPath) && File.Exists(localAtt.LocalPath))
+                    if (IsPathInsideAttachmentsDirectory(localAtt.LocalPath) && File.Exists(localAtt.LocalPath))
                     {
                         att.LocalPath = localAtt.LocalPath;
-                        att.ThumbnailPath = localAtt.ThumbnailPath;
+                        att.ThumbnailPath = IsPathInsideAttachmentsDirectory(localAtt.ThumbnailPath) && File.Exists(localAtt.ThumbnailPath)
+                            ? localAtt.ThumbnailPath
+                            : string.Empty;
                     }
                 }
             }

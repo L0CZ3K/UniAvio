@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Portal_Studenta.Models;
 
@@ -624,6 +625,453 @@ namespace Portal_Studenta.Services
             }
 
             return $"{currentWeekStart:dd.MM} – {currentWeekStart.AddDays(6):dd.MM}";
+        }
+
+        /// <summary>
+        /// Formatuje imię i nazwisko pojedynczego wykładowcy z opcjonalnymi tytułami naukowymi (before/after).
+        /// </summary>
+        public static string FormatLecturerName(
+            string? firstName,
+            string? lastName,
+            string? titleBefore = null,
+            string? titleAfter = null)
+        {
+            var first = string.IsNullOrWhiteSpace(firstName) ? string.Empty : firstName.Trim();
+            var last = string.IsNullOrWhiteSpace(lastName) ? string.Empty : lastName.Trim();
+
+            string fullName;
+            if (!string.IsNullOrEmpty(first) && !string.IsNullOrEmpty(last))
+                fullName = $"{first} {last}";
+            else if (!string.IsNullOrEmpty(first))
+                fullName = first;
+            else if (!string.IsNullOrEmpty(last))
+                fullName = last;
+            else
+                return string.Empty;
+
+            var before = string.IsNullOrWhiteSpace(titleBefore) ? string.Empty : titleBefore.Trim();
+            var after = string.IsNullOrWhiteSpace(titleAfter) ? string.Empty : titleAfter.Trim().TrimStart(',').Trim();
+
+            if (!string.IsNullOrEmpty(before))
+            {
+                fullName = $"{before} {fullName}";
+            }
+
+            if (!string.IsNullOrEmpty(after))
+            {
+                fullName = $"{fullName}, {after}";
+            }
+
+            return fullName;
+        }
+
+        /// <summary>
+        /// Formatuje obiekt DTO wykładowcy z USOS z uwzględnieniem jego tytułów naukowych.
+        /// </summary>
+        public static string FormatLecturerName(UsosLecturerDto? lecturer)
+        {
+            if (lecturer == null) return string.Empty;
+            return FormatLecturerName(
+                lecturer.FirstName,
+                lecturer.LastName,
+                lecturer.Titles?.Before,
+                lecturer.Titles?.After);
+        }
+
+        /// <summary>
+        /// Zwraca listę unikalnych, sformatowanych nazwisk wykładowców z zachowaniem kolejności.
+        /// </summary>
+        public static List<string> FormatLecturers(IEnumerable<UsosLecturerDto?>? lecturers)
+        {
+            var result = new List<string>();
+            if (lecturers == null) return result;
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var lecturer in lecturers)
+            {
+                var formatted = FormatLecturerName(lecturer);
+                if (!string.IsNullOrEmpty(formatted) && seen.Add(formatted))
+                {
+                    result.Add(formatted);
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Parsuje odpowiedź USOS API z endpointu services/users/users (obiekt słownikowy lub tablicę) na mapę id -> sformatowane nazwisko.
+        /// </summary>
+        public static Dictionary<string, string> ParseUsosLecturersResponse(JsonElement responseElement)
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            static void TryAddLecturer(JsonElement itemElement, string? fallbackKey, Dictionary<string, string> target)
+            {
+                if (itemElement.ValueKind != JsonValueKind.Object) return;
+
+                try
+                {
+                    var dto = JsonSerializer.Deserialize<UsosLecturerDto>(itemElement.GetRawText());
+                    if (dto == null) return;
+
+                    var id = dto.GetIdString();
+                    if (string.IsNullOrEmpty(id))
+                    {
+                        id = fallbackKey?.Trim() ?? string.Empty;
+                    }
+
+                    var formatted = FormatLecturerName(dto);
+                    if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(formatted))
+                    {
+                        target[id] = formatted;
+                    }
+                }
+                catch
+                {
+                    // Ignorujemy pojedynczy uszkodzony rekord użytkownika z API
+                }
+            }
+
+            if (responseElement.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in responseElement.EnumerateObject())
+                {
+                    TryAddLecturer(prop.Value, prop.Name, result);
+                }
+            }
+            else if (responseElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in responseElement.EnumerateArray())
+                {
+                    TryAddLecturer(item, null, result);
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Łączy listę sformatowanych nazwisk wykładowców w pojedynczy ciąg podsumowujący bez kolizji z przecinkiem przed tytułem końcowym (np. ", prof. PŚ").
+        /// </summary>
+        public static string FormatLecturersSummary(IEnumerable<string?>? lecturers, string fallback = "Brak danych")
+        {
+            if (lecturers == null) return fallback;
+
+            var items = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in lecturers)
+            {
+                if (string.IsNullOrWhiteSpace(entry)) continue;
+                var trimmed = entry.Trim();
+                if (seen.Add(trimmed))
+                {
+                    items.Add(trimmed);
+                }
+            }
+
+            if (items.Count == 0) return fallback;
+            if (items.Count == 1) return items[0];
+            return string.Join("; ", items);
+        }
+
+        /// <summary>
+        /// Zwraca listę wykładowców zajęć jako osobne wpisy (preferuje Lesson.Lecturers, z bezpiecznym fallbackiem na Lesson.Person bez rozdzielania po przecinku).
+        /// </summary>
+        public static List<string> GetLessonLecturers(Lesson? lesson)
+        {
+            var result = new List<string>();
+            if (lesson == null) return result;
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (lesson.Lecturers != null && lesson.Lecturers.Count > 0)
+            {
+                foreach (var entry in lesson.Lecturers)
+                {
+                    if (string.IsNullOrWhiteSpace(entry)) continue;
+                    var trimmed = entry.Trim();
+                    if (trimmed.Equals("Brak danych", StringComparison.OrdinalIgnoreCase)
+                        || trimmed.Equals("No data", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (seen.Add(trimmed))
+                    {
+                        result.Add(trimmed);
+                    }
+                }
+
+                if (result.Count > 0) return result;
+            }
+
+            if (string.IsNullOrWhiteSpace(lesson.Person)) return result;
+
+            var rawPerson = lesson.Person.Trim();
+            if (rawPerson.Equals("Brak danych", StringComparison.OrdinalIgnoreCase)
+                || rawPerson.Equals("No data", StringComparison.OrdinalIgnoreCase))
+            {
+                return result;
+            }
+
+            var parts = rawPerson.Split(new[] { '\r', '\n', ';' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var part in parts)
+            {
+                var trimmed = part.Trim();
+                if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed))
+                {
+                    result.Add(trimmed);
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Zwraca priorytet sortowania zajęć na Panelu głównym (0 = kolokwium, 1 = zadanie, 2 = zwykłe zajęcia).
+        /// </summary>
+        public static int GetDashboardLessonPriority(Lesson? lesson)
+        {
+            if (lesson == null) return 2;
+            if (lesson.HasExam) return 0;
+            if (lesson.HasTask) return 1;
+            return 2;
+        }
+
+        /// <summary>
+        /// Filtruje i sortuje zajęcia do sekcji „Wkrótce” na Panelu głównym według dni kalendarzowych:
+        /// dzisiaj (niezakończone), jutro (cały dzień), pojutrze (wyłącznie z kolokwium lub zadaniem),
+        /// z priorytetem Kolokwium → Zadanie → zwykłe oraz chronologicznie rosnąco po dacie rozpoczęcia.
+        /// </summary>
+        public static List<Lesson> GetDashboardUpcomingLessons(
+            IEnumerable<Lesson>? allLessons,
+            DateTime now,
+            IEnumerable<Lesson>? excludedLessons = null)
+        {
+            if (allLessons == null) return new List<Lesson>();
+
+            var excluded = excludedLessons != null
+                ? new HashSet<Lesson>(excludedLessons.Where(l => l != null)!)
+                : null;
+
+            var today = now.Date;
+            var tomorrow = today.AddDays(1);
+            var dayAfterTomorrow = today.AddDays(2);
+
+            bool IsIncluded(Lesson? l)
+            {
+                if (l == null || l.IsCanceled) return false;
+                if (excluded != null && excluded.Contains(l)) return false;
+
+                var lessonDate = l.Start.Date;
+                if (lessonDate == today)
+                {
+                    return l.End > now || l.Start > now;
+                }
+
+                if (lessonDate == tomorrow)
+                {
+                    return true;
+                }
+
+                if (lessonDate == dayAfterTomorrow)
+                {
+                    return l.HasExam || l.HasTask;
+                }
+
+                return false;
+            }
+
+            return allLessons
+                .Where(IsIncluded)
+                .OrderBy(GetDashboardLessonPriority)
+                .ThenBy(l => l.Start)
+                .ThenBy(l => l.End)
+                .ToList();
+        }
+
+        /// <summary>
+        /// Formatuje listę prowadzących do pojedynczej linii na karcie zajęć
+        /// (0 prowadzących → pusty ciąg, 1 → pełne nazwisko, &gt;1 → pierwszy prowadzący z „...”).
+        /// </summary>
+        /// <param name="lecturers">Lista sformatowanych nazwisk prowadzących.</param>
+        /// <returns>Pojedynczy ciąg do wyświetlenia na karcie lub pusty ciąg znaków.</returns>
+        public static string FormatPrimaryLecturerForCard(IReadOnlyList<string>? lecturers)
+        {
+            if (lecturers == null || lecturers.Count == 0) return string.Empty;
+
+            var valid = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in lecturers)
+            {
+                if (string.IsNullOrWhiteSpace(entry)) continue;
+                var trimmed = entry.Trim();
+                if (trimmed.Equals("Brak danych", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.Equals("No data", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (seen.Add(trimmed))
+                {
+                    valid.Add(trimmed);
+                }
+            }
+
+            if (valid.Count == 0) return string.Empty;
+            if (valid.Count == 1) return valid[0];
+
+            return valid[0].EndsWith("...", StringComparison.Ordinal)
+                ? valid[0]
+                : $"{valid[0]}...";
+        }
+
+        /// <summary>
+        /// Formatuje prowadzących przypisanych do zajęć do pojedynczej linii na karcie zajęć.
+        /// </summary>
+        /// <param name="lesson">Obiekt zajęć.</param>
+        /// <returns>Pojedynczy ciąg z pierwszym prowadzącym (i „...” przy większej liczbie) lub pusty ciąg.</returns>
+        public static string FormatPrimaryLecturerForCard(Lesson? lesson)
+        {
+            return FormatPrimaryLecturerForCard(GetLessonLecturers(lesson));
+        }
+
+        /// <summary>
+        /// Sprawdza, czy we wskazanym dniu kalendarzowym istnieje co najmniej jedno aktualnie widoczne zajęcie lub wydarzenie.
+        /// </summary>
+        /// <param name="lessons">Kolekcja zajęć i wydarzeń w tygodniu.</param>
+        /// <param name="date">Docelowy dzień kalendarzowy.</param>
+        /// <param name="showModified">Czy uwzględniać zmodyfikowane terminy (Zmiany vs pierwotny USOS).</param>
+        /// <returns><c>true</c>, jeśli w danym dniu widnieje co najmniej jedno zajęcie; w przeciwnym razie <c>false</c>.</returns>
+        public static bool HasVisibleLessonOnDate(IEnumerable<Lesson>? lessons, DateTime date, bool showModified = true)
+        {
+            if (lessons == null) return false;
+
+            var targetDate = date.Date;
+            foreach (var lesson in lessons)
+            {
+                if (lesson == null) continue;
+
+                var effStart = showModified
+                    ? lesson.Start
+                    : (lesson.OriginalStart != default ? lesson.OriginalStart : lesson.Start);
+                var effEnd = showModified
+                    ? lesson.End
+                    : (lesson.OriginalEnd != default ? lesson.OriginalEnd : lesson.End);
+
+                if (effStart == default || effEnd <= effStart) continue;
+                if (effStart.Date <= targetDate && effEnd.Date >= targetDate)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Określa, czy wskazany dzień weekendowy (sobota/niedziela) ma być widoczny jako aktywny (posiada widoczne zajęcia).
+        /// </summary>
+        /// <param name="lessons">Kolekcja zajęć i wydarzeń.</param>
+        /// <param name="date">Data sprawdzanego dnia.</param>
+        /// <param name="showModified">Czy uwzględniać zmodyfikowane terminy.</param>
+        /// <returns><c>true</c> wyłącznie dla soboty lub niedzieli posiadającej co najmniej jedno widoczne zajęcie.</returns>
+        public static bool IsWeekendDayActive(IEnumerable<Lesson>? lessons, DateTime date, bool showModified = true)
+        {
+            if (date.DayOfWeek != DayOfWeek.Saturday && date.DayOfWeek != DayOfWeek.Sunday)
+            {
+                return false;
+            }
+
+            return HasVisibleLessonOnDate(lessons, date, showModified);
+        }
+
+        /// <summary>
+        /// Określa, czy kolumna dnia w widoku kalendarza powinna być zwinięta do wąskiego paska weekendowego (pusta sobota lub niedziela).
+        /// </summary>
+        /// <param name="lessons">Kolekcja zajęć i wydarzeń.</param>
+        /// <param name="date">Data sprawdzanej kolumny kalendarza.</param>
+        /// <param name="showModified">Czy uwzględniać zmodyfikowane terminy.</param>
+        /// <returns><c>true</c> wyłącznie dla pustej soboty lub pustej niedzieli.</returns>
+        public static bool ShouldCollapseCalendarDay(IEnumerable<Lesson>? lessons, DateTime date, bool showModified = true)
+        {
+            if (date.DayOfWeek != DayOfWeek.Saturday && date.DayOfWeek != DayOfWeek.Sunday)
+            {
+                return false;
+            }
+
+            return !IsWeekendDayActive(lessons, date, showModified);
+        }
+
+        /// <summary>
+        /// Zwraca listę indeksów dni tygodnia (0 = Pon .. 6 = Nie) widocznych w pasku wyboru dni oraz w widokach Lista i Siatka.
+        /// Dni robocze (0–4) są zawsze widoczne, natomiast sobota (5) i niedziela (6) pojawiają się wyłącznie, gdy mają widoczne zajęcia.
+        /// </summary>
+        /// <param name="lessons">Kolekcja zajęć i wydarzeń w tygodniu.</param>
+        /// <param name="weekStart">Poniedziałek analizowanego tygodnia.</param>
+        /// <param name="showModified">Czy uwzględniać zmodyfikowane terminy.</param>
+        /// <returns>Posortowana lista widocznych indeksów dni tygodnia.</returns>
+        public static List<int> GetVisibleWeekDayIndices(IEnumerable<Lesson>? lessons, DateTime weekStart, bool showModified = true)
+        {
+            var indices = new List<int>(7) { 0, 1, 2, 3, 4 };
+            var monday = weekStart.Date;
+
+            if (HasVisibleLessonOnDate(lessons, monday.AddDays(5), showModified))
+            {
+                indices.Add(5);
+            }
+
+            if (HasVisibleLessonOnDate(lessons, monday.AddDays(6), showModified))
+            {
+                indices.Add(6);
+            }
+
+            return indices;
+        }
+
+        /// <summary>
+        /// Weryfikuje aktywnie wybrany dzień po przeliczeniu tygodnia (np. po usunięciu wydarzenia w weekend).
+        /// Jeśli wybranego dnia nie ma już wśród widocznych dni, przełącza na najbliższy dzień z zajęciami lub <c>null</c> („Wsz”).
+        /// </summary>
+        /// <param name="currentSelectedDayIndex">Aktualnie wybrany indeks dnia (0–6) lub <c>null</c>.</param>
+        /// <param name="visibleDayIndices">Aktualnie widoczne indeksy dni tygodnia.</param>
+        /// <param name="lessons">Kolekcja zajęć i wydarzeń w tygodniu.</param>
+        /// <param name="weekStart">Poniedziałek analizowanego tygodnia.</param>
+        /// <param name="showModified">Czy uwzględniać zmodyfikowane terminy.</param>
+        /// <returns>Poprawny indeks dnia lub <c>null</c> dla widoku całego tygodnia.</returns>
+        public static int? ResolveSelectedDayIndex(
+            int? currentSelectedDayIndex,
+            IReadOnlyList<int>? visibleDayIndices,
+            IEnumerable<Lesson>? lessons,
+            DateTime weekStart,
+            bool showModified = true)
+        {
+            if (!currentSelectedDayIndex.HasValue || visibleDayIndices == null || visibleDayIndices.Count == 0)
+            {
+                return null;
+            }
+
+            if (visibleDayIndices.Contains(currentSelectedDayIndex.Value))
+            {
+                return currentSelectedDayIndex.Value;
+            }
+
+            var monday = weekStart.Date;
+            var daysWithLessons = visibleDayIndices
+                .Where(idx => HasVisibleLessonOnDate(lessons, monday.AddDays(idx), showModified))
+                .ToList();
+
+            if (daysWithLessons.Count == 0)
+            {
+                return null;
+            }
+
+            return daysWithLessons
+                .OrderBy(idx => Math.Abs(idx - currentSelectedDayIndex.Value))
+                .ThenByDescending(idx => idx)
+                .First();
         }
     }
 }

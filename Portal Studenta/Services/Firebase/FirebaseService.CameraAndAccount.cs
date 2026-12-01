@@ -33,10 +33,10 @@ namespace Portal_Studenta.Services
             bool isListening,
             string errorContext)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return null;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return null;
                 var session = new RemoteCameraSession
                 {
                     SessionId = PermanentCameraSessionId,
@@ -55,7 +55,7 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd ustawiania {errorContext}: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd ustawiania {errorContext}: {FormatFirebaseError(ex)}");
                 return null;
             }
         }
@@ -67,11 +67,11 @@ namespace Portal_Studenta.Services
 
         public async Task SetPermanentRemoteCameraOfflineAsync(string albumNumber)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
-                var session = await GetPermanentRemoteCameraSessionAsync(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
+                var session = await GetPermanentRemoteCameraSessionAsync(sAlbum);
                 if (session != null)
                 {
                     session.Status = "offline";
@@ -83,17 +83,17 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd oznaczania sesji aparatu jako offline: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd oznaczania sesji aparatu jako offline: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task UpdatePermanentRemoteCameraHeartbeatAsync(string albumNumber)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
-                var session = await GetPermanentRemoteCameraSessionAsync(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
+                var session = await GetPermanentRemoteCameraSessionAsync(sAlbum);
                 if (session != null && session.Status != "offline")
                 {
                     session.UpdatedAt = DateTime.UtcNow;
@@ -102,16 +102,16 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd heartbeat aparatu: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd heartbeat aparatu: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<RemoteCameraSession?> CreateRemoteCameraSessionAsync(string albumNumber, string noteId, string noteTitle)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber)) return null;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return null;
                 var sessionId = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
                 var session = new RemoteCameraSession
                 {
@@ -128,17 +128,18 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd tworzenia sesji aparatu zdalnego: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd tworzenia sesji aparatu zdalnego: {FormatFirebaseError(ex)}");
                 return null;
             }
         }
 
         public async Task<bool> UploadRemoteCameraPhotoAsync(string albumNumber, string sessionId, string base64Photo, string contentType = "image/jpeg")
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || string.IsNullOrWhiteSpace(sessionId)) return false;
+            if (string.IsNullOrWhiteSpace(sessionId)) return false;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return false;
                 var sSession = SanitizeKey(sessionId);
 
                 var session = await _firebase.Child("users").Child(sAlbum).Child("camera_sessions").Child(sSession).OnceSingleAsync<RemoteCameraSession>();
@@ -163,17 +164,18 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd przesyłania zdjęcia ze zdalnego aparatu: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd przesyłania zdjęcia ze zdalnego aparatu: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
 
         public async Task ClearRemoteCameraPhotoAsync(string albumNumber, string sessionId)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || string.IsNullOrWhiteSpace(sessionId)) return;
+            if (string.IsNullOrWhiteSpace(sessionId)) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
                 var sSession = SanitizeKey(sessionId);
                 var session = await _firebase.Child("users").Child(sAlbum).Child("camera_sessions").Child(sSession).OnceSingleAsync<RemoteCameraSession>();
                 if (session != null)
@@ -187,16 +189,17 @@ namespace Portal_Studenta.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd czyszczenia zdjęcia ze zdalnego aparatu: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd czyszczenia zdjęcia ze zdalnego aparatu: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<RemoteCameraSession?> GetRemoteCameraSessionAsync(string albumNumber, string sessionId)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || string.IsNullOrWhiteSpace(sessionId)) return null;
+            if (string.IsNullOrWhiteSpace(sessionId)) return null;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return null;
                 var sSession = SanitizeKey(sessionId);
                 return await _firebase.Child("users").Child(sAlbum).Child("camera_sessions").Child(sSession).OnceSingleAsync<RemoteCameraSession>();
             }
@@ -208,16 +211,17 @@ namespace Portal_Studenta.Services
 
         public async Task DeleteRemoteCameraSessionAsync(string albumNumber, string sessionId)
         {
-            if (string.IsNullOrWhiteSpace(albumNumber) || string.IsNullOrWhiteSpace(sessionId)) return;
+            if (string.IsNullOrWhiteSpace(sessionId)) return;
             try
             {
-                var sAlbum = SanitizeKey(albumNumber);
+                var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+                if (string.IsNullOrEmpty(sAlbum)) return;
                 var sSession = SanitizeKey(sessionId);
                 await _firebase.Child("users").Child(sAlbum).Child("camera_sessions").Child(sSession).DeleteAsync();
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania sesji aparatu: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd usuwania sesji aparatu: {FormatFirebaseError(ex)}");
             }
         }
 
@@ -227,122 +231,119 @@ namespace Portal_Studenta.Services
 
         public async Task DeleteUserAccountAsync(string albumNumber, string? secondaryId = null)
         {
-            var ids = CollectSanitizedIds(albumNumber, secondaryId);
-            if (!ids.Any()) return;
+            var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
+            if (string.IsNullOrEmpty(sAlbum)) return;
 
             try
             {
-                foreach (var sAlbum in ids)
+                // 1. Sprawdź, czy użytkownik ma grupę i zaktualizuj grupę
+                var mem = await GetUserMembershipAsync(sAlbum);
+                if (mem != null && !string.IsNullOrWhiteSpace(mem.GroupCode))
                 {
-                    // 1. Sprawdź, czy użytkownik ma grupę i zaktualizuj grupę
-                    var mem = await GetUserMembershipAsync(sAlbum);
-                    if (mem != null && !string.IsNullOrWhiteSpace(mem.GroupCode))
+                    var resolvedCode = await ResolveGroupCodeAsync(mem.GroupCode);
+                    var group = await GetGroupAsync(resolvedCode);
+                    if (group != null)
                     {
-                        var group = await GetGroupAsync(mem.GroupCode);
-                        if (group != null)
+                        if (!string.IsNullOrEmpty(group.OwnerId) && group.OwnerId.Trim().Equals(sAlbum, StringComparison.OrdinalIgnoreCase))
                         {
-                            if (!string.IsNullOrEmpty(group.OwnerId) && group.OwnerId.Trim().Equals(sAlbum, StringComparison.OrdinalIgnoreCase))
+                            await DeleteGroupAsync(resolvedCode);
+                        }
+                        else
+                        {
+                            group.NormalizeRolesFromCloud();
+                            var rolesToRemove = new List<string> { sAlbum };
+                            if (!string.IsNullOrWhiteSpace(secondaryId)) rolesToRemove.Add(secondaryId.Trim());
+                            bool modified = group.RemoveMemberFromAllRoles(rolesToRemove);
+                            if (modified)
                             {
-                                await DeleteGroupAsync(mem.GroupCode);
-                            }
-                            else
-                            {
-                                group.NormalizeRolesFromCloud();
-                                bool modified = group.RemoveMemberFromAllRoles(new[] { sAlbum });
-                                if (modified)
-                                {
-                                    await _firebase.Child("groups").Child(mem.GroupCode).PutAsync(group);
-                                }
+                                await _firebase.Child("groups").Child(resolvedCode).PatchAsync(group);
+                                await DeleteEmptyRoleMapNodesAsync(resolvedCode, group);
                             }
                         }
                     }
-
-                    // 2. Usuń dane użytkownika (membership, personal events, personal mods)
-                    await _firebase.Child("users").Child(sAlbum).DeleteAsync();
-                    await _firebase.Child("personal_events").Child(sAlbum).DeleteAsync();
-                    await _firebase.Child("personal_modifications").Child(sAlbum).DeleteAsync();
-
-                    // 3. Zapisz tombstone w deleted_accounts, aby natychmiast poinformować inne urządzenia
-                    await _firebase.Child("deleted_accounts").Child(sAlbum).PutAsync(new
-                    {
-                        DeletedAt = DateTime.UtcNow,
-                        Album = sAlbum
-                    });
                 }
+
+                // 2. Usuń wszystkie dane prywatne użytkownika pod users/{auth.uid}
+                await _firebase.Child("users").Child(sAlbum).DeleteAsync();
+
+                // 3. Zapisz tombstone w deleted_accounts/{auth.uid}, aby natychmiast poinformować inne urządzenia
+                await _firebase.Child("deleted_accounts").Child(sAlbum).PutAsync(new
+                {
+                    DeletedAt = DateTime.UtcNow,
+                    Album = sAlbum
+                });
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd pełnego usuwania konta: {ex.Message}");
+                Console.WriteLine($"[FirebaseService] Błąd pełnego usuwania konta: {FormatFirebaseError(ex)}");
             }
         }
 
         public async Task<bool> IsUserAccountDeletedAsync(string? albumNumber, string? secondaryId = null, DateTime? sessionStartedAt = null)
         {
-            var ids = CollectSanitizedIds(albumNumber, secondaryId);
-            if (!ids.Any()) return false;
+            var uid = await ResolveCurrentUserUidAsync(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return false;
 
-            foreach (var id in ids)
+            try
             {
-                try
+                var tombstone = await _firebase.Child("deleted_accounts").Child(uid).OnceSingleAsync<DeletedAccountTombstone>();
+                if (tombstone != null)
                 {
-                    var tombstone = await _firebase.Child("deleted_accounts").Child(id).OnceSingleAsync<DeletedAccountTombstone>();
-                    if (tombstone != null)
+                    if (sessionStartedAt.HasValue && tombstone.DeletedAt.HasValue)
                     {
-                        if (sessionStartedAt.HasValue && tombstone.DeletedAt.HasValue)
+                        // Jeśli konto usunięto przed zalogowaniem w bieżącej sesji, ignorujemy stary tombstone i go usuwamy
+                        if (ScheduleLogic.IsTombstoneObsolete(tombstone.DeletedAt, sessionStartedAt))
                         {
-                            // Jeśli konto usunięto przed zalogowaniem w bieżącej sesji, ignorujemy stary tombstone i go usuwamy
-                            if (ScheduleLogic.IsTombstoneObsolete(tombstone.DeletedAt, sessionStartedAt))
-                            {
-                                _ = ClearUserAccountDeletedAsync(albumNumber, secondaryId);
-                                continue;
-                            }
+                            _ = ClearUserAccountDeletedAsync(uid);
+                            return false;
                         }
-                        return true;
                     }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[FirebaseService] Błąd sprawdzania statusu usunięcia konta ({id}): {ex.Message}");
+                    return true;
                 }
             }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[FirebaseService] Błąd sprawdzania statusu usunięcia konta: {FormatFirebaseError(ex)}");
+            }
+
             return false;
         }
 
         public async Task ClearUserAccountDeletedAsync(string? albumNumber, string? secondaryId = null)
         {
-            var ids = CollectSanitizedIds(albumNumber, secondaryId);
+            var uid = await ResolveCurrentUserUidAsync(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return;
 
-            foreach (var id in ids)
+            try
             {
-                try
-                {
-                    await _firebase.Child("deleted_accounts").Child(id).DeleteAsync();
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[FirebaseService] Błąd czyszczenia flagi usunięcia konta ({id}): {ex.Message}");
-                }
+                await _firebase.Child("deleted_accounts").Child(uid).DeleteAsync();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[FirebaseService] Błąd czyszczenia flagi usunięcia konta: {FormatFirebaseError(ex)}");
             }
         }
 
         public void SubscribeToUserAccountDeletion(string albumNumber, Action onDeleted, string? secondaryId = null, DateTime? sessionStartedAt = null)
         {
-            var key = $"{albumNumber}_{secondaryId}";
-            if (string.IsNullOrWhiteSpace(albumNumber) && string.IsNullOrWhiteSpace(secondaryId)) return;
+            var uid = ResolveCurrentUserUid(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return;
 
             lock (_deletionSubscriptions)
             {
-                if (_deletionSubscriptions.ContainsKey(key)) return;
-                _deletionSubscriptions[key] = new DeletionSubscription(key, albumNumber, secondaryId, sessionStartedAt, onDeleted);
+                if (_deletionSubscriptions.ContainsKey(uid)) return;
+                _deletionSubscriptions[uid] = new DeletionSubscription(uid, uid, sessionStartedAt, onDeleted);
             }
         }
 
         public void UnsubscribeUserAccountDeletion(string albumNumber, string? secondaryId = null)
         {
-            var key = $"{albumNumber}_{secondaryId}";
+            var uid = ResolveCurrentUserUid(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return;
+
             lock (_deletionSubscriptions)
             {
-                _deletionSubscriptions.Remove(key);
+                _deletionSubscriptions.Remove(uid);
             }
         }
     }

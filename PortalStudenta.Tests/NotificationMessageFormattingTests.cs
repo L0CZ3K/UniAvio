@@ -81,20 +81,19 @@ namespace PortalStudenta.Tests
         }
 
         [Fact]
-        public void FormatAnnouncement_DevAndSystem_UseDevHeader()
+        public void FormatAnnouncement_DevAndSystem_UseDevHeaderOnlyWhenIsSystemTrue()
         {
-            var devAnn = new AnnouncementItem
+            var spoofedDevAnn = new AnnouncementItem
             {
-                Title = "Nowa wersja aplikacji",
-                Content = "Dodano tryb ciemny.",
+                Title = "Fałszywy komunikat",
+                Content = "Podszycie pod Dev.",
                 Author = "Dev",
                 IsSystem = false
             };
 
-            var (title, body) = NotificationMessageLogic.FormatAnnouncement(devAnn);
-            Assert.Equal("🛠️ Nowy komunikat od Devów", title);
-            Assert.Contains("Nowa wersja aplikacji", body);
-            Assert.Contains("Dodano tryb ciemny.", body);
+            var (title, body) = NotificationMessageLogic.FormatAnnouncement(spoofedDevAnn);
+            Assert.Equal("📢 Ogłoszenie od: Dev", title);
+            Assert.Contains("Fałszywy komunikat", body);
 
             var sysAnn = new AnnouncementItem
             {

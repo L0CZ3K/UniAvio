@@ -39,8 +39,8 @@
                 @foreach (var uni in FilteredUnis)
                 {
                     var isSelected = SelectedUni.Code.Equals(uni.Code, StringComparison.OrdinalIgnoreCase);
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-radius: 12px; background: var(--input-bg); border: 1px solid @(isSelected ? "var(--primary-color)" : "var(--border-color)"); cursor: pointer; transition: all 0.15s ease;"
-                         @onclick="() => OnSelectUniversity.InvokeAsync(uni)">
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-radius: 12px; background: var(--input-bg); border: 1px solid @(isSelected ? "var(--primary-color)" : "var(--border-color)"); cursor: @(uni.IsSupported ? "pointer" : "not-allowed"); opacity: @(uni.IsSupported ? "1" : "0.6"); transition: all 0.15s ease;"
+                         @onclick="() => HandleUniversityClickAsync(uni)">
                         <div style="display: flex; flex-direction: column; gap: 2px;">
                             <span style="font-weight: 600; color: var(--text-main); font-size: 0.95rem;">@uni.FullName</span>
                             <span style="font-size: 0.78rem; color: var(--text-muted);">@uni.Cities</span>
@@ -80,6 +80,15 @@
     [Parameter] public EventCallback<UniversityInfo> OnSelectUniversity { get; set; }
 
     private string uniSearchQuery = "";
+
+    private Task HandleUniversityClickAsync(UniversityInfo uni)
+    {
+        if (uni == null || !uni.IsSupported)
+        {
+            return Task.CompletedTask;
+        }
+        return OnSelectUniversity.InvokeAsync(uni);
+    }
 
     private IEnumerable<UniversityInfo> FilteredUnis =>
         string.IsNullOrWhiteSpace(uniSearchQuery)

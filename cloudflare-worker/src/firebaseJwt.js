@@ -13,10 +13,14 @@ const importedKeyCache = new Map();
  * Zastępuje znaki zabronione (., $, #, [, ], /, |, spacja) znakiem '_'.
  */
 export function sanitizeFirebaseKey(key) {
-  if (typeof key !== 'string' || key.trim().length === 0) {
+  if (typeof key !== 'string') {
     return 'EMPTY';
   }
-  return key.trim().replace(/[.$#[\]/| ]/g, '_');
+  const normalized = key.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (normalized.length === 0) {
+    return 'EMPTY';
+  }
+  return normalized.replace(/[.$#[\]/|\s]/g, '_');
 }
 
 /**

@@ -80,17 +80,19 @@ public partial class Schedule : ComponentBase, IDisposable
     private int StartHour = 8;
     private int EndHour = 18;
     private int DaysToDisplay = 5;
+    private List<int> VisibleDayIndices = new() { 0, 1, 2, 3, 4 };
     private int? SelectedMobileDayIndex = null;
     private bool IsExportModalOpen = false;
 
     private int? GetTodayIndex()
     {
         var today = DateTime.Today;
-        if (today >= CurrentWeekStart && today < CurrentWeekStart.AddDays(DaysToDisplay))
+        var weekStart = CurrentWeekStart.Date;
+        if (today >= weekStart && today < weekStart.AddDays(7))
         {
             int diff = (int)today.DayOfWeek - (int)DayOfWeek.Monday;
             if (diff < 0) diff = 6; // Niedziela
-            if (diff < DaysToDisplay) return diff;
+            if (VisibleDayIndices.Contains(diff)) return diff;
         }
         return null;
     }
@@ -148,8 +150,9 @@ public partial class Schedule : ComponentBase, IDisposable
         var today = DateTime.Today;
         int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
         CurrentWeekStart = today.AddDays(-diff);
-        SelectedMobileDayIndex = GetTodayIndex();
         await LoadWeekDataAsync();
+        SelectedMobileDayIndex = GetTodayIndex();
+        StateHasChanged();
     }
 
     private async Task ForceRefreshScheduleAsync()
@@ -193,7 +196,8 @@ public partial class Schedule : ComponentBase, IDisposable
         int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
         CurrentWeekStart = today.AddDays(-diff);
         CurrentView = "List";
-        SelectedMobileDayIndex = GetTodayIndex(); // Na liście domyślnie zaznaczony dzisiejszy dzień
+        RecalculateWeekMetrics();
+        SelectedMobileDayIndex = GetTodayIndex(); // Na liście domyślnie zaznaczony dzisiejszy dzień (o ile widoczny)
 
         AppState.OnChange += OnAppStateChanged;
         ScheduleService.OnScheduleLoaded += OnScheduleDataChanged;
@@ -246,6 +250,13 @@ public partial class Schedule : ComponentBase, IDisposable
 
     private async Task OnGodModeToggled()
     {
+        if (IsGodMode && !AppState.HasManagementPrivileges)
+        {
+            IsGodMode = false;
+            StateHasChanged();
+            return;
+        }
+
         if (!IsGodMode)
         {
             isGodModeLoading = false;
@@ -284,7 +295,7 @@ public partial class Schedule : ComponentBase, IDisposable
             bool hasWeekLessons = prepared.Any(l => l.Start >= CurrentWeekStart && l.Start < weekEnd);
 
             bool isFresh = IsGodMode
-                ? ScheduleService.IsGodModeFresh(CurrentWeekStart, DaysToDisplay)
+                ? ScheduleService.IsGodModeFresh(CurrentWeekStart, 7)
                 : ScheduleService.IsCacheFresh;
 
             // Jeśli mamy dane na ten tydzień w pamięci i są świeże oraz nie wymuszono:
@@ -329,14 +340,14 @@ public partial class Schedule : ComponentBase, IDisposable
         {
             hasAuthError = true;
             scheduleErrorMessage = ScheduleLogic.FormatUsosErrorMessage(authEx.Message, CurrentLang);
-            Console.WriteLine("[Schedule] Błąd autoryzacji USOS: " + authEx);
+            Console.WriteLine($"[Schedule] Błąd autoryzacji USOS: {FirebaseSecurityHelper.FormatSafeError(authEx)}");
             Layout?.ShowToast(scheduleErrorMessage, MainLayout.ToastType.Error);
             UsosAuthService.NotifySessionExpired();
         }
         catch (Exception ex)
         {
             scheduleErrorMessage = ScheduleLogic.FormatUsosErrorMessage(ex.Message, CurrentLang);
-            Console.WriteLine("[Schedule] Błąd pobierania planu: " + ex);
+            Console.WriteLine($"[Schedule] Błąd pobierania planu: {FirebaseSecurityHelper.FormatSafeError(ex)}");
             Layout?.ShowToast(scheduleErrorMessage, MainLayout.ToastType.Warning);
         }
         finally
@@ -381,16 +392,14 @@ public partial class Schedule : ComponentBase, IDisposable
             return effEnd >= CurrentWeekStart && effStart < CurrentWeekStart.AddDays(7);
         }).ToList();
 
-        bool hasWeekend = LessonsInWeek.Any(l =>
-        {
-            var d = ShowModified ? l.Start.DayOfWeek : (l.OriginalStart != default ? l.OriginalStart.DayOfWeek : l.Start.DayOfWeek);
-            return d == DayOfWeek.Saturday || d == DayOfWeek.Sunday;
-        });
-
-        bool todayIsWeekend = (DateTime.Today >= CurrentWeekStart && DateTime.Today < CurrentWeekStart.AddDays(7)) &&
-                              (DateTime.Today.DayOfWeek == DayOfWeek.Saturday || DateTime.Today.DayOfWeek == DayOfWeek.Sunday);
-
-        DaysToDisplay = (hasWeekend || todayIsWeekend) ? 7 : 5;
+        VisibleDayIndices = ScheduleLogic.GetVisibleWeekDayIndices(LessonsInWeek, CurrentWeekStart, ShowModified);
+        DaysToDisplay = VisibleDayIndices.Count > 0 ? VisibleDayIndices[^1] + 1 : 5;
+        SelectedMobileDayIndex = ScheduleLogic.ResolveSelectedDayIndex(
+            SelectedMobileDayIndex,
+            VisibleDayIndices,
+            LessonsInWeek,
+            CurrentWeekStart,
+            ShowModified);
 
         if (LessonsInWeek.Any())
         {
@@ -557,7 +566,7 @@ public partial class Schedule : ComponentBase, IDisposable
     {
         var prepared = ScheduleService.GetPreparedData();
         IEnumerable<Lesson> lessonsToExport = request.Scope == "week"
-            ? prepared.Where(l => l.Start >= CurrentWeekStart && l.Start < CurrentWeekStart.AddDays(DaysToDisplay))
+            ? prepared.Where(l => l.Start >= CurrentWeekStart && l.Start < CurrentWeekStart.AddDays(7))
             : prepared;
 
         if (!lessonsToExport.Any())
@@ -582,7 +591,7 @@ public partial class Schedule : ComponentBase, IDisposable
     {
         var prepared = ScheduleService.GetPreparedData();
         IEnumerable<Lesson> lessonsToExport = request.Scope == "week"
-            ? prepared.Where(l => l.Start >= CurrentWeekStart && l.Start < CurrentWeekStart.AddDays(DaysToDisplay))
+            ? prepared.Where(l => l.Start >= CurrentWeekStart && l.Start < CurrentWeekStart.AddDays(7))
             : prepared;
 
         if (!lessonsToExport.Any())
@@ -620,6 +629,7 @@ public partial class Schedule : ComponentBase, IDisposable
         isModalActionInProgress = true;
         try
         {
+            bool isGlobal = request.IsGlobal && AppState.HasManagementPrivileges;
             var newEvent = new Lesson
             {
                 Id = ScheduleLogic.GenerateUniqueEventId(ScheduleService.CustomEvents.Select(c => c.Id)),
@@ -631,17 +641,17 @@ public partial class Schedule : ComponentBase, IDisposable
                 OriginalEnd = request.End,
                 Place = string.IsNullOrWhiteSpace(request.Place) ? "Brak miejsca" : request.Place,
                 OriginalPlace = string.IsNullOrWhiteSpace(request.Place) ? "Brak miejsca" : request.Place,
-                Type = request.IsGlobal ? "STAR" : "WŁASNE",
-                IsPersonal = !request.IsGlobal,
-                Group = request.IsGlobal ? "ALL" : "JA",
-                Person = request.IsGlobal ? (AppState.IsStarosta ? "Starosta" : "Admin") : "Ja",
+                Type = isGlobal ? "STAR" : "WŁASNE",
+                IsPersonal = !isGlobal,
+                Group = isGlobal ? "ALL" : "JA",
+                Person = isGlobal ? (AppState.IsStarosta ? "Starosta" : "Admin") : "Ja",
                 IsHighPriority = request.IsImportant
             };
 
             await ScheduleService.AddCustomEventAsync(newEvent);
             HapticHelper.TriggerSuccess();
 
-            Layout?.ShowToast(request.IsGlobal
+            Layout?.ShowToast(isGlobal
                 ? (CurrentLang == "en-US" ? "Cohort event published to cloud!" : "Opublikowano wydarzenie rocznika w chmurze!")
                 : (CurrentLang == "en-US" ? "Personal event saved and synced across devices!" : "Zapisano własne wydarzenie (zsynchronizowano z chmurą)!"));
             CloseModals();
@@ -732,7 +742,7 @@ public partial class Schedule : ComponentBase, IDisposable
 
     private async Task ActionCancel()
     {
-        if (isModalActionInProgress) return;
+        if (isModalActionInProgress || !AppState.HasManagementPrivileges) return;
         if (SelectedLesson != null)
         {
             if (SelectedLesson.End < DateTime.Now)
@@ -791,12 +801,12 @@ public partial class Schedule : ComponentBase, IDisposable
             try
             {
                 await ScheduleService.DeleteCustomEventAsync(SelectedLesson);
+                SelectedLesson = null;
                 HapticHelper.TriggerWarning();
                 Layout?.ShowToast(CurrentLang == "en-US" ? "Event deleted from calendar." : "Wydarzenie zostało usunięte z kalendarza.", MainLayout.ToastType.Warning);
-                RecalculateWeekMetrics();
+                CloseModals();
                 StateHasChanged();
                 AppState.NotifyStateChanged();
-                CloseModals();
             }
             finally
             {
@@ -811,7 +821,7 @@ public partial class Schedule : ComponentBase, IDisposable
 
     private async Task ActionMove(ScheduleMoveRequest request)
     {
-        if (isModalActionInProgress) return;
+        if (isModalActionInProgress || !AppState.HasManagementPrivileges) return;
         if (SelectedLesson != null)
         {
             if (request.NewEnd <= request.NewStart)
@@ -845,7 +855,7 @@ public partial class Schedule : ComponentBase, IDisposable
 
     private async Task ActionRoom(ScheduleRoomRequest request)
     {
-        if (isModalActionInProgress) return;
+        if (isModalActionInProgress || !AppState.HasManagementPrivileges) return;
         if (SelectedLesson != null && !string.IsNullOrWhiteSpace(request.NewRoom))
         {
             isModalActionInProgress = true;

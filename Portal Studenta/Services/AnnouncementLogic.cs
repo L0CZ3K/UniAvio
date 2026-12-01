@@ -36,6 +36,23 @@ namespace Portal_Studenta.Services
                 .ToList();
         }
 
+        /// <summary>
+        /// Zwraca posortowane ogłoszenia do sekcji „Tablica ogłoszeń” na Panelu głównym
+        /// (bez ogłoszeń systemowych, najważniejsze u góry, następnie chronologicznie malejąco).
+        /// </summary>
+        public static List<AnnouncementItem> GetDashboardAnnouncements(
+            IEnumerable<AnnouncementItem>? items,
+            DateTime now,
+            int maxCount = 3)
+        {
+            var sorted = FilterAndSort(items, now)
+                .Where(n => !n.IsSystem);
+
+            return maxCount > 0
+                ? sorted.Take(maxCount).ToList()
+                : sorted.ToList();
+        }
+
         public static string FormatDisplayTime(DateTime createdAt, DateTime today)
         {
             if (createdAt == default) return string.Empty;
