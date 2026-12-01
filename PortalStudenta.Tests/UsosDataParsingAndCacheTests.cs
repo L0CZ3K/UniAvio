@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.Json;
+using System.Threading;
 using Portal_Studenta.Models;
 using Portal_Studenta.Services;
 using Xunit;
@@ -281,6 +283,59 @@ namespace PortalStudenta.Tests
             var prevMonday = monday.AddDays(-7);
             Assert.Equal("poprzedni tydzień", ScheduleLogic.GetWeekDisplayName(prevMonday, today, "pl"));
             Assert.Equal("Previous week", ScheduleLogic.GetWeekDisplayName(prevMonday, today, "en-US"));
+        }
+
+        [Fact]
+        public void TryParseUsosLessonTimeRange_HandlesValidMalformedAndMissingDates()
+        {
+            var originalCulture = Thread.CurrentThread.CurrentCulture;
+            var originalUiCulture = Thread.CurrentThread.CurrentUICulture;
+            try
+            {
+                Thread.CurrentThread.CurrentCulture = new CultureInfo("pl-PL");
+                Thread.CurrentThread.CurrentUICulture = new CultureInfo("pl-PL");
+
+                // Poprawny format USOS
+                Assert.True(ScheduleLogic.TryParseUsosLessonTimeRange(
+                    "2026-10-12 08:30:00",
+                    "2026-10-12 10:00:00",
+                    out var start1,
+                    out var end1));
+                Assert.Equal(new DateTime(2026, 10, 12, 8, 30, 0), start1);
+                Assert.Equal(new DateTime(2026, 10, 12, 10, 0, 0), end1);
+
+                // Format ISO-8601
+                Assert.True(ScheduleLogic.TryParseUsosLessonTimeRange(
+                    "2026-10-12T12:15:00",
+                    "2026-10-12T13:45:00",
+                    out var start2,
+                    out var end2));
+                Assert.Equal(new DateTime(2026, 10, 12, 12, 15, 0), start2);
+                Assert.Equal(new DateTime(2026, 10, 12, 13, 45, 0), end2);
+
+                // Brak end_time -> domyślnie +90 minut
+                Assert.True(ScheduleLogic.TryParseUsosLessonTimeRange(
+                    "2026-10-12 14:00:00",
+                    null,
+                    out var start3,
+                    out var end3));
+                Assert.Equal(start3.AddMinutes(90), end3);
+
+                // Uszkodzone / niepoprawne daty nie rzucają wyjątku i zwracają false
+                Assert.False(ScheduleLogic.TryParseUsosLessonTimeRange("invalid-date", "2026-10-12 10:00:00", out _, out _));
+                Assert.False(ScheduleLogic.TryParseUsosLessonTimeRange("2026-99-99 25:61:00", "2026-10-12 10:00:00", out _, out _));
+                Assert.False(ScheduleLogic.TryParseUsosLessonTimeRange(null, "2026-10-12 10:00:00", out _, out _));
+                Assert.False(ScheduleLogic.TryParseUsosLessonTimeRange("", "2026-10-12 10:00:00", out _, out _));
+                Assert.False(ScheduleLogic.TryParseUsosLessonTimeRange("2026-10-12 08:30:00", "not-a-time", out _, out _));
+
+                // Zakres odwrócony (end <= start) -> false
+                Assert.False(ScheduleLogic.TryParseUsosLessonTimeRange("2026-10-12 10:00:00", "2026-10-12 08:30:00", out _, out _));
+            }
+            finally
+            {
+                Thread.CurrentThread.CurrentCulture = originalCulture;
+                Thread.CurrentThread.CurrentUICulture = originalUiCulture;
+            }
         }
     }
 }

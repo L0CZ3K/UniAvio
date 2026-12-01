@@ -1,3 +1,4 @@
+using System.Globalization;
 using Portal_Studenta.Models;
 using System.Text.Json;
 using Microsoft.Maui.Storage;
@@ -72,8 +73,12 @@ namespace Portal_Studenta.Services
                     foreach (var term in termsArr.EnumerateArray())
                     {
                         DateTime sDate = default, eDate = default;
-                        bool hasStart = term.TryGetProperty("start_date", out var sDateProp) && DateTime.TryParse(sDateProp.GetString(), out sDate);
-                        bool hasEnd = term.TryGetProperty("end_date", out var eDateProp) && DateTime.TryParse(eDateProp.GetString(), out eDate);
+                        bool hasStart = term.TryGetProperty("start_date", out var sDateProp)
+                            && sDateProp.ValueKind == JsonValueKind.String
+                            && DateTime.TryParse(sDateProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out sDate);
+                        bool hasEnd = term.TryGetProperty("end_date", out var eDateProp)
+                            && eDateProp.ValueKind == JsonValueKind.String
+                            && DateTime.TryParse(eDateProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out eDate);
 
                         if (hasStart && hasEnd)
                         {
@@ -135,13 +140,16 @@ namespace Portal_Studenta.Services
                 var courseToStudentUnits = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 
                 // Zbieramy znane jednostki kursów z już załadowanego planu osobistego studenta
-                foreach (var l in _lessons)
+                lock (_collectionsLock)
                 {
-                    if (!string.IsNullOrEmpty(l.CourseId) && !string.IsNullOrEmpty(l.CourseUnitId))
+                    foreach (var l in _lessons)
                     {
-                        if (!courseToStudentUnits.ContainsKey(l.CourseId))
-                            courseToStudentUnits[l.CourseId] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        courseToStudentUnits[l.CourseId].Add(l.CourseUnitId);
+                        if (!string.IsNullOrEmpty(l.CourseId) && !string.IsNullOrEmpty(l.CourseUnitId))
+                        {
+                            if (!courseToStudentUnits.ContainsKey(l.CourseId))
+                                courseToStudentUnits[l.CourseId] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            courseToStudentUnits[l.CourseId].Add(l.CourseUnitId);
+                        }
                     }
                 }
 
@@ -325,11 +333,14 @@ namespace Portal_Studenta.Services
                 // 3. Przetwarzamy zebrane eventy w obiekty Lesson
                 foreach (var ev in allEventsJson)
                 {
-                    var startTimeStr = ev.TryGetProperty("start_time", out var st) ? st.GetString() : null;
-                    var endTimeStr = ev.TryGetProperty("end_time", out var et) ? et.GetString() : null;
+                    var startTimeStr = ev.TryGetProperty("start_time", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null;
+                    var endTimeStr = ev.TryGetProperty("end_time", out var et) && et.ValueKind == JsonValueKind.String ? et.GetString() : null;
 
-                    DateTime dtStart = string.IsNullOrEmpty(startTimeStr) ? DateTime.Now : DateTime.Parse(startTimeStr);
-                    DateTime dtEnd = string.IsNullOrEmpty(endTimeStr) ? dtStart.AddMinutes(90) : DateTime.Parse(endTimeStr);
+                    if (!ScheduleLogic.TryParseUsosLessonTimeRange(startTimeStr, endTimeStr, out var dtStart, out var dtEnd))
+                    {
+                        Console.WriteLine("[ScheduleService] Pominięto uszkodzony wpis planu USOS (nieprawidłowa data/godzina).");
+                        continue;
+                    }
 
                     if (godMode)
                     {
@@ -478,7 +489,7 @@ namespace Portal_Studenta.Services
                 HasUsosAuthError = true;
                 LastUsosErrorMessage = authEx.Message;
                 Console.WriteLine($"[ScheduleService] Błąd autoryzacji USOS: {FirebaseSecurityHelper.FormatSafeError(authEx)}");
-                if (!_lessons.Any())
+                if (!HasLoadedLessons())
                 {
                     LoadCacheFromDisk();
                 }
@@ -491,7 +502,7 @@ namespace Portal_Studenta.Services
                 LastUsosErrorMessage = ScheduleLogic.FormatUsosErrorMessage(ex.Message, "pl");
                 Console.WriteLine($"[ScheduleService] Błąd pobierania harmonogramu: {FirebaseSecurityHelper.FormatSafeError(ex)}");
                 // Nie czyścimy cache! Jeśli cokolwiek mamy, trzymamy to offline
-                if (!_lessons.Any())
+                if (!HasLoadedLessons())
                 {
                     LoadCacheFromDisk();
                 }
@@ -501,9 +512,17 @@ namespace Portal_Studenta.Services
             }
         }
 
+        private bool HasLoadedLessons()
+        {
+            lock (_collectionsLock)
+            {
+                return _lessons.Count > 0;
+            }
+        }
+
         public async Task EnsureDataLoadedAsync(UsosApiService apiService, DateTime start, int days, bool force = false, bool godMode = false)
         {
-            if (!_lessons.Any())
+            if (!HasLoadedLessons())
             {
                 LoadCacheFromDisk();
             }

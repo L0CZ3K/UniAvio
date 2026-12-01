@@ -77,10 +77,7 @@ namespace Portal_Studenta.Services
             bool isStarCustomEvent = ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_"));
             if (isStarCustomEvent)
             {
-                int parsedId = 0;
-                if (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_") && int.TryParse(ge.Uid.Substring(5), out int pid))
-                    parsedId = pid;
-                if (parsedId == 0) parsedId = Math.Abs(ge.Uid.GetHashCode());
+                int parsedId = ScheduleLogic.ComputeDeterministicEventId(ge.Uid, "STAR_");
 
                 var existing = CustomEvents.FirstOrDefault(c => (!c.IsPersonal || c.Type == "STAR") && (c.Id == parsedId || (c.Title == ge.Title && c.Start == ge.Start)));
                 if (existing == null)
@@ -241,26 +238,27 @@ namespace Portal_Studenta.Services
                 {
                     try
                     {
-                        var groupEvents = await _firebaseService.GetGroupEventsAsync(_appState.GroupCode);
+                        var groupEvents = await _firebaseService.TryGetGroupEventsAsync(_appState.GroupCode);
                         var groupMods = await _firebaseService.TryGetGroupModificationsAsync<LessonModification>(_appState.GroupCode);
 
                         lock (_collectionsLock)
                         {
-                            // A. Usuwanie zdarzeń grupy, które zostały usunięte w chmurze
-                            var activeGroupUids = new HashSet<string>(groupEvents.Select(g => g.Uid), StringComparer.OrdinalIgnoreCase);
-                            int removedGroupCount = CustomEvents.RemoveAll(c =>
-                                (!c.IsPersonal || c.Type == "STAR") &&
-                                !activeGroupUids.Contains("STAR_" + c.Id) &&
-                                !activeGroupUids.Contains(c.Id.ToString()) &&
-                                !groupEvents.Any(ge => (ge.Type == "STAR" || (ge.Uid != null && ge.Uid.StartsWith("STAR_"))) && ge.Title == c.Title && ge.Start == c.Start));
-                            if (removedGroupCount > 0) hasChanges = true;
-
-                            // B. Dodawanie / aktualizacja zdarzeń grupy
-                            foreach (var ge in groupEvents)
+                            if (groupEvents != null)
                             {
-                                if (ProcessGroupEvent(ge))
+                                // A + B. Bezpieczne uzgodnienie wydarzeń własnych grupy (STAR) oraz modyfikacji z events
+                                if (ScheduleLogic.ReconcileGroupCustomEvents(CustomEvents, groupEvents))
                                 {
                                     hasChanges = true;
+                                }
+
+                                foreach (var ge in groupEvents)
+                                {
+                                    if (ge == null) continue;
+                                    bool isStarCustom = ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_", StringComparison.Ordinal));
+                                    if (!isStarCustom && ProcessGroupEvent(ge))
+                                    {
+                                        hasChanges = true;
+                                    }
                                 }
                             }
 
@@ -276,45 +274,48 @@ namespace Portal_Studenta.Services
                                     activeGroupModsByKey[safeKey] = gm;
                                 }
 
-                                var legacyHighPriorityKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                                foreach (var ge in groupEvents)
+                                if (groupEvents != null)
                                 {
-                                    if (ge == null) continue;
-                                    bool isStarCustom = ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_"));
-                                    if (!isStarCustom && ge.IsHighPriority)
+                                    var legacyHighPriorityKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    foreach (var ge in groupEvents)
                                     {
-                                        var bDate = ge.OriginalStart != default ? ge.OriginalStart : ge.Start;
-                                        var tGrp = string.IsNullOrWhiteSpace(ge.TargetGroup) ? "ALL" : ge.TargetGroup.Trim();
-                                        var legacyKey = ScheduleLogic.GetGroupEventLessonKey(ge.Title, ge.Type, bDate, tGrp);
-                                        legacyHighPriorityKeys.Add(legacyKey);
-                                    }
-                                }
-
-                                // Usunięcie z pamięci lokalnej grupowych kolokwiów/zadań wykasowanych w chmurze grupy
-                                var ghostGlobalKeys = new List<string>();
-                                foreach (var kvp in _modifications)
-                                {
-                                    var m = kvp.Value;
-                                    if (m == null) continue;
-                                    if (m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
-                                    {
-                                        bool hasActiveCloudTask = activeGroupModsByKey.TryGetValue(kvp.Key, out var cloudMod)
-                                                                  && (cloudMod.HasExam || cloudMod.HasTask);
-                                        bool hasLegacyPriority = legacyHighPriorityKeys.Contains(kvp.Key);
-                                        if (!hasActiveCloudTask && !hasLegacyPriority)
+                                        if (ge == null) continue;
+                                        bool isStarCustom = ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_"));
+                                        if (!isStarCustom && ge.IsHighPriority)
                                         {
-                                            m.ClearTaskOrExam(null);
-                                            if (!m.HasActiveModifications())
-                                            {
-                                                ghostGlobalKeys.Add(kvp.Key);
-                                            }
-                                            hasChanges = true;
+                                            var bDate = ge.OriginalStart != default ? ge.OriginalStart : ge.Start;
+                                            var tGrp = string.IsNullOrWhiteSpace(ge.TargetGroup) ? "ALL" : ge.TargetGroup.Trim();
+                                            var legacyKey = ScheduleLogic.GetGroupEventLessonKey(ge.Title, ge.Type, bDate, tGrp);
+                                            legacyHighPriorityKeys.Add(legacyKey);
                                         }
                                     }
-                                }
-                                foreach (var gk in ghostGlobalKeys)
-                                {
-                                    _modifications.Remove(gk);
+
+                                    // Usunięcie z pamięci lokalnej grupowych kolokwiów/zadań wykasowanych w chmurze grupy
+                                    var ghostGlobalKeys = new List<string>();
+                                    foreach (var kvp in _modifications)
+                                    {
+                                        var m = kvp.Value;
+                                        if (m == null) continue;
+                                        if (m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
+                                        {
+                                            bool hasActiveCloudTask = activeGroupModsByKey.TryGetValue(kvp.Key, out var cloudMod)
+                                                                      && (cloudMod.HasExam || cloudMod.HasTask);
+                                            bool hasLegacyPriority = legacyHighPriorityKeys.Contains(kvp.Key);
+                                            if (!hasActiveCloudTask && !hasLegacyPriority)
+                                            {
+                                                m.ClearTaskOrExam(null);
+                                                if (!m.HasActiveModifications())
+                                                {
+                                                    ghostGlobalKeys.Add(kvp.Key);
+                                                }
+                                                hasChanges = true;
+                                            }
+                                        }
+                                    }
+                                    foreach (var gk in ghostGlobalKeys)
+                                    {
+                                        _modifications.Remove(gk);
+                                    }
                                 }
 
                                 // Dodanie lub scalenie aktywnych modyfikacji grupowych
@@ -395,7 +396,7 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[ScheduleService] Błąd pobierania zdarzeń grupy: {ex.Message}");
+                        Console.WriteLine($"[ScheduleService] Błąd pobierania zdarzeń grupy: {FirebaseSecurityHelper.FormatSafeError(ex)}");
                     }
                 }
 
@@ -405,62 +406,15 @@ namespace Portal_Studenta.Services
                 {
                     try
                     {
-                        var personalEvents = await _firebaseService.GetPersonalEventsAsync(userKey);
+                        var personalEvents = await _firebaseService.TryGetPersonalEventsAsync(userKey);
                         var personalMods = await _firebaseService.TryGetPersonalModificationsAsync<LessonModification>(userKey);
 
                         lock (_collectionsLock)
                         {
-                            // A. Usuwanie zdarzeń osobistych usuniętych na innym urządzeniu
-                            var activePersonalUids = new HashSet<string>(personalEvents.Select(p => p.Uid), StringComparer.OrdinalIgnoreCase);
-                            int removedPersonalCount = CustomEvents.RemoveAll(c =>
-                                c.IsPersonal &&
-                                !activePersonalUids.Contains("USER_" + c.Id) &&
-                                !activePersonalUids.Contains(c.Id.ToString()) &&
-                                !personalEvents.Any(pe => pe.Title == c.Title && pe.Start == c.Start));
-                            if (removedPersonalCount > 0) hasChanges = true;
-
-                            // B. Dodawanie / aktualizacja zdarzeń osobistych
-                            foreach (var pe in personalEvents)
+                            // A + B. Bezpieczne uzgodnienie wydarzeń osobistych (nie kasuje lokalnych przy null)
+                            if (ScheduleLogic.ReconcilePersonalCustomEvents(CustomEvents, personalEvents))
                             {
-                                int parsedId = 0;
-                                if (!string.IsNullOrEmpty(pe.Uid) && pe.Uid.StartsWith("USER_") && int.TryParse(pe.Uid.Substring(5), out int pid))
-                                    parsedId = pid;
-                                if (parsedId == 0) parsedId = Math.Abs(pe.Uid.GetHashCode());
-
-                                var existing = CustomEvents.FirstOrDefault(c => c.IsPersonal && (c.Id == parsedId || (c.Title == pe.Title && c.Start == pe.Start)));
-                                if (existing == null)
-                                {
-                                    CustomEvents.Add(new Lesson
-                                    {
-                                        Id = parsedId,
-                                        Title = pe.Title,
-                                        Type = "WŁASNE",
-                                        Start = pe.Start,
-                                        End = pe.End,
-                                        Place = string.IsNullOrWhiteSpace(pe.Place) ? "Brak miejsca" : pe.Place,
-                                        Desc = pe.Desc,
-                                        Group = "JA",
-                                        Person = "Ja",
-                                        IsHighPriority = pe.IsHighPriority,
-                                        IsPersonal = true,
-                                        OriginalStart = pe.OriginalStart != default ? pe.OriginalStart : pe.Start,
-                                        OriginalEnd = pe.OriginalEnd != default ? pe.OriginalEnd : pe.End,
-                                        OriginalPlace = pe.Place
-                                    });
-                                    hasChanges = true;
-                                }
-                                else
-                                {
-                                    if (existing.Start != pe.Start || existing.End != pe.End || existing.Place != pe.Place || existing.Desc != pe.Desc || existing.IsHighPriority != pe.IsHighPriority)
-                                    {
-                                        existing.Start = pe.Start;
-                                        existing.End = pe.End;
-                                        existing.Place = string.IsNullOrWhiteSpace(pe.Place) ? "Brak miejsca" : pe.Place;
-                                        existing.Desc = pe.Desc;
-                                        existing.IsHighPriority = pe.IsHighPriority;
-                                        hasChanges = true;
-                                    }
-                                }
+                                hasChanges = true;
                             }
 
                             // C. Modyfikacje osobiste planu (z bezpiecznym usuwaniem znikających wpisów prywatnych)
@@ -562,7 +516,7 @@ namespace Portal_Studenta.Services
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[ScheduleService] Błąd pobierania danych osobistych użytkownika: {ex.Message}");
+                        Console.WriteLine($"[ScheduleService] Błąd pobierania danych osobistych użytkownika: {FirebaseSecurityHelper.FormatSafeError(ex)}");
                     }
                 }
 

@@ -933,5 +933,199 @@ namespace PortalStudenta.Tests
             Assert.True(ScheduleLogic.IsWeekendDayActive(new[] { rescheduledFromSatToMon }, saturday, showModified: false));
             Assert.Equal(new List<int> { 0, 1, 2, 3, 4 }, ScheduleLogic.GetVisibleWeekDayIndices(null, monday));
         }
+
+        [Fact]
+        public void ReconcileGroupCustomEvents_NullCloudEvents_PreservesLocalCustomEvents()
+        {
+            var groupEvent = new Lesson
+            {
+                Id = 101,
+                Title = "Wydarzenie Starosty",
+                Type = "STAR",
+                Start = new DateTime(2026, 12, 5, 10, 0, 0),
+                End = new DateTime(2026, 12, 5, 12, 0, 0),
+                IsPersonal = false
+            };
+            var personalEvent = new Lesson
+            {
+                Id = 202,
+                Title = "Moje wydarzenie",
+                Type = "WŁASNE",
+                Start = new DateTime(2026, 12, 6, 14, 0, 0),
+                End = new DateTime(2026, 12, 6, 15, 0, 0),
+                IsPersonal = true
+            };
+            var customEvents = new List<Lesson> { groupEvent, personalEvent };
+
+            // Gdy Firebase zwraca null (błąd sieci), lokalne wydarzenia nie mogą zostać usunięte
+            bool changedOnError = ScheduleLogic.ReconcileGroupCustomEvents(customEvents, null);
+
+            Assert.False(changedOnError);
+            Assert.Equal(2, customEvents.Count);
+            Assert.Contains(customEvents, e => e.Id == 101 && e.Type == "STAR");
+            Assert.Contains(customEvents, e => e.Id == 202 && e.IsPersonal);
+
+            // Gdy chmura faktycznie zwraca pustą listę (brak wydarzeń grupy), usuwane jest tylko grupowe
+            bool changedOnEmpty = ScheduleLogic.ReconcileGroupCustomEvents(customEvents, Array.Empty<FirebaseEvent>());
+            Assert.True(changedOnEmpty);
+            Assert.Single(customEvents);
+            Assert.Equal(202, customEvents[0].Id);
+
+            // Dodanie wydarzenia grupowego z nienumerycznym UID -> deterministyczne ID i idempotentność
+            var incoming = new[]
+            {
+                new FirebaseEvent
+                {
+                    Uid = "STAR_exam_alpha",
+                    Title = "Kolokwium grupowe",
+                    Type = "STAR",
+                    Start = new DateTime(2026, 12, 10, 9, 0, 0),
+                    End = new DateTime(2026, 12, 10, 10, 30, 0),
+                    Place = "Aula A"
+                }
+            };
+
+            Assert.True(ScheduleLogic.ReconcileGroupCustomEvents(customEvents, incoming));
+            var added = Assert.Single(customEvents, e => !e.IsPersonal && e.Type == "STAR");
+            Assert.Equal(ScheduleLogic.ComputeDeterministicEventId("STAR_exam_alpha", "STAR_"), added.Id);
+            Assert.False(ScheduleLogic.ReconcileGroupCustomEvents(customEvents, incoming));
+        }
+
+        [Fact]
+        public void ReconcilePersonalCustomEvents_NullCloudEvents_PreservesLocalCustomEvents()
+        {
+            var personalEvent = new Lesson
+            {
+                Id = 303,
+                Title = "Konsultacje prywatne",
+                Type = "WŁASNE",
+                Start = new DateTime(2026, 12, 7, 11, 0, 0),
+                End = new DateTime(2026, 12, 7, 12, 0, 0),
+                IsPersonal = true
+            };
+            var groupEvent = new Lesson
+            {
+                Id = 404,
+                Title = "Ogłoszone zaliczenie",
+                Type = "STAR",
+                Start = new DateTime(2026, 12, 8, 12, 0, 0),
+                End = new DateTime(2026, 12, 8, 13, 30, 0),
+                IsPersonal = false
+            };
+            var customEvents = new List<Lesson> { personalEvent, groupEvent };
+
+            // Gdy Firebase zwraca null (błąd sieci), lokalne wydarzenia nie mogą zostać usunięte
+            bool changedOnError = ScheduleLogic.ReconcilePersonalCustomEvents(customEvents, null);
+
+            Assert.False(changedOnError);
+            Assert.Equal(2, customEvents.Count);
+            Assert.Contains(customEvents, e => e.Id == 303 && e.IsPersonal);
+            Assert.Contains(customEvents, e => e.Id == 404 && !e.IsPersonal);
+
+            // Gdy chmura zwraca pustą listę, usuwane są wyłącznie osobiste wydarzenia
+            bool changedOnEmpty = ScheduleLogic.ReconcilePersonalCustomEvents(customEvents, Array.Empty<FirebaseEvent>());
+            Assert.True(changedOnEmpty);
+            Assert.Single(customEvents);
+            Assert.Equal(404, customEvents[0].Id);
+
+            // Dodanie wydarzenia osobistego z nienumerycznym UID -> deterministyczne ID i idempotentność
+            var incoming = new[]
+            {
+                new FirebaseEvent
+                {
+                    Uid = "USER_custom_guid_1",
+                    Title = "Nauka własna",
+                    Type = "WŁASNE",
+                    Start = new DateTime(2026, 12, 11, 16, 0, 0),
+                    End = new DateTime(2026, 12, 11, 18, 0, 0),
+                    Place = ""
+                }
+            };
+
+            Assert.True(ScheduleLogic.ReconcilePersonalCustomEvents(customEvents, incoming));
+            var added = Assert.Single(customEvents, e => e.IsPersonal);
+            Assert.Equal(ScheduleLogic.ComputeDeterministicEventId("USER_custom_guid_1", "USER_"), added.Id);
+            Assert.Equal("Brak miejsca", added.Place);
+            Assert.False(ScheduleLogic.ReconcilePersonalCustomEvents(customEvents, incoming));
+        }
+
+        [Fact]
+        public void ComputeDeterministicEventId_IsStablePositiveAndHandlesIntMinValueWithoutOverflow()
+        {
+            // Powtarzalność w wielokrotnych wywołaniach i rozróżnialność różnych UID
+            int idA1 = ScheduleLogic.ComputeDeterministicEventId("event-guid-abc", "USER_");
+            int idA2 = ScheduleLogic.ComputeDeterministicEventId("event-guid-abc", "USER_");
+            int idB = ScheduleLogic.ComputeDeterministicEventId("event-guid-xyz", "USER_");
+
+            Assert.Equal(idA1, idA2);
+            Assert.True(idA1 > 0);
+            Assert.True(idB > 0);
+            Assert.NotEqual(idA1, idB);
+
+            // Prefiksy numeryczne zachowują oryginalne ID
+            Assert.Equal(42, ScheduleLogic.ComputeDeterministicEventId("STAR_42", "STAR_"));
+            Assert.Equal(99, ScheduleLogic.ComputeDeterministicEventId("USER_99", "USER_"));
+
+            // Brak OverflowException dla int.MinValue oraz poprawna maska bitowa dla wartości granicznych
+            Assert.Equal(1, ScheduleLogic.ToPositiveEventId(int.MinValue));
+            Assert.Equal(1, ScheduleLogic.ToPositiveEventId(0));
+            Assert.Equal(int.MaxValue, ScheduleLogic.ToPositiveEventId(-1));
+            Assert.Equal(12345, ScheduleLogic.ToPositiveEventId(12345));
+
+            // Wartości puste/błędne zwracają dodatnie ID >= 1 bez wyjątków
+            Assert.True(ScheduleLogic.ComputeDeterministicEventId(null, "STAR_") >= 1);
+            Assert.True(ScheduleLogic.ComputeDeterministicEventId("", "STAR_") >= 1);
+            Assert.True(ScheduleLogic.ComputeDeterministicEventId("   ", "STAR_") >= 1);
+            Assert.True(ScheduleLogic.ComputeDeterministicEventId("STAR_0", "STAR_") >= 1);
+            Assert.True(ScheduleLogic.ComputeDeterministicEventId("STAR_-5", "STAR_") >= 1);
+        }
+
+        [Fact]
+        public void Stage2Hardening_SourceGuardrails_SafeEventsFetchLockingAndDiskSerialization()
+        {
+            string? repoRoot = FindRepositoryRoot();
+            Assert.NotNull(repoRoot);
+
+            var fbEvents = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.Events.cs"));
+            Assert.Contains("TryGetGroupEventsAsync", fbEvents);
+            Assert.Contains("TryGetPersonalEventsAsync", fbEvents);
+            Assert.Contains("x.Object != null", fbEvents);
+
+            var cloudSync = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Schedule/ScheduleService.CloudSync.cs"));
+            Assert.Contains("TryGetGroupEventsAsync", cloudSync);
+            Assert.Contains("TryGetPersonalEventsAsync", cloudSync);
+            Assert.DoesNotContain(".GetHashCode()", cloudSync);
+
+            var usosSync = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Schedule/ScheduleService.UsosSync.cs"));
+            Assert.DoesNotContain("DateTime.Parse(", usosSync);
+            Assert.DoesNotContain("!_lessons.Any()", usosSync);
+
+            var core = System.IO.File.ReadAllText(System.IO.Path.Combine(repoRoot!, "Portal Studenta/Services/Schedule/ScheduleService.Core.cs"));
+            Assert.Contains("_diskIoLock.Wait()", core);
+        }
+
+        private static string? FindRepositoryRoot()
+        {
+            var candidates = new[]
+            {
+                System.IO.Directory.GetCurrentDirectory(),
+                System.AppDomain.CurrentDomain.BaseDirectory
+            };
+
+            foreach (var start in candidates)
+            {
+                var dir = new System.IO.DirectoryInfo(start);
+                while (dir != null)
+                {
+                    if (System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "database.rules.json")))
+                    {
+                        return dir.FullName;
+                    }
+                    dir = dir.Parent;
+                }
+            }
+
+            return null;
+        }
     }
 }

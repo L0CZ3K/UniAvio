@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Portal_Studenta.Models;
@@ -1072,6 +1076,223 @@ namespace Portal_Studenta.Services
                 .OrderBy(idx => Math.Abs(idx - currentSelectedDayIndex.Value))
                 .ThenByDescending(idx => idx)
                 .First();
+        }
+
+        /// <summary>
+        /// Konwertuje dowolny 32-bitowy skrót ze znakiem na dodatni identyfikator [1..int.MaxValue]
+        /// bez ryzyka <see cref="OverflowException"/> dla <see cref="int.MinValue"/>.
+        /// </summary>
+        public static int ToPositiveEventId(int rawSignedHash)
+        {
+            int positive = rawSignedHash & 0x7FFFFFFF;
+            return positive == 0 ? 1 : positive;
+        }
+
+        /// <summary>
+        /// Wylicza stabilny, deterministyczny dodatni identyfikator zdarzenia na podstawie UID.
+        /// Jeśli UID zawiera poprawną dodatnią liczbę po podanym prefiksie (np. "STAR_123" / "USER_45"),
+        /// zwraca tę liczbę; w przeciwnym razie wylicza deterministyczny skrót SHA-256 (niezależny od procesu).
+        /// </summary>
+        public static int ComputeDeterministicEventId(string? uid, string? prefix = null)
+        {
+            if (string.IsNullOrWhiteSpace(uid)) return 1;
+
+            var trimmed = uid.Trim();
+            if (!string.IsNullOrEmpty(prefix)
+                && trimmed.StartsWith(prefix, StringComparison.Ordinal)
+                && int.TryParse(trimmed.Substring(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+                && parsed > 0)
+            {
+                return parsed;
+            }
+
+            var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(trimmed));
+            int raw = (hashBytes[0] << 24) | (hashBytes[1] << 16) | (hashBytes[2] << 8) | hashBytes[3];
+            return ToPositiveEventId(raw);
+        }
+
+        /// <summary>
+        /// Bezpiecznie uzgadnia lokalną listę grupowych wydarzeń własnych (<c>STAR</c>) z migawką z Firebase RTDB.
+        /// Gdy <paramref name="cloudGroupEvents"/> ma wartość <c>null</c> (błąd sieci), zwraca <c>false</c>
+        /// bez naruszania lokalnych wydarzeń.
+        /// </summary>
+        public static bool ReconcileGroupCustomEvents(List<Lesson>? customEvents, IReadOnlyList<FirebaseEvent>? cloudGroupEvents)
+        {
+            if (customEvents == null || cloudGroupEvents == null) return false;
+
+            bool changed = false;
+            var validEvents = cloudGroupEvents.Where(g => g != null).ToList();
+            var activeGroupUids = new HashSet<string>(
+                validEvents.Where(g => !string.IsNullOrEmpty(g.Uid)).Select(g => g.Uid),
+                StringComparer.OrdinalIgnoreCase);
+
+            int removedGroupCount = customEvents.RemoveAll(c =>
+                (!c.IsPersonal || c.Type == "STAR") &&
+                !activeGroupUids.Contains("STAR_" + c.Id) &&
+                !activeGroupUids.Contains(c.Id.ToString()) &&
+                !validEvents.Any(ge =>
+                    (ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_", StringComparison.Ordinal))) &&
+                    ge.Title == c.Title &&
+                    ge.Start == c.Start));
+            if (removedGroupCount > 0) changed = true;
+
+            foreach (var ge in validEvents)
+            {
+                bool isStarCustomEvent = ge.Type == "STAR" || (!string.IsNullOrEmpty(ge.Uid) && ge.Uid.StartsWith("STAR_", StringComparison.Ordinal));
+                if (!isStarCustomEvent) continue;
+
+                int parsedId = ComputeDeterministicEventId(ge.Uid, "STAR_");
+                string normalizedPlace = string.IsNullOrWhiteSpace(ge.Place) ? "Brak miejsca" : ge.Place;
+
+                var existing = customEvents.FirstOrDefault(c =>
+                    (!c.IsPersonal || c.Type == "STAR") &&
+                    (c.Id == parsedId || (c.Title == ge.Title && c.Start == ge.Start)));
+
+                if (existing == null)
+                {
+                    customEvents.Add(new Lesson
+                    {
+                        Id = parsedId,
+                        Title = ge.Title,
+                        Type = "STAR",
+                        Start = ge.Start,
+                        End = ge.End,
+                        Place = normalizedPlace,
+                        Desc = ge.Desc,
+                        Group = "ALL",
+                        Person = "Starosta",
+                        IsHighPriority = ge.IsHighPriority,
+                        IsPersonal = false,
+                        OriginalStart = ge.OriginalStart != default ? ge.OriginalStart : ge.Start,
+                        OriginalEnd = ge.OriginalEnd != default ? ge.OriginalEnd : ge.End,
+                        OriginalPlace = ge.Place
+                    });
+                    changed = true;
+                }
+                else if (existing.Start != ge.Start ||
+                         existing.End != ge.End ||
+                         existing.Place != normalizedPlace ||
+                         existing.Desc != ge.Desc ||
+                         existing.IsHighPriority != ge.IsHighPriority)
+                {
+                    existing.Start = ge.Start;
+                    existing.End = ge.End;
+                    existing.Place = normalizedPlace;
+                    existing.Desc = ge.Desc;
+                    existing.IsHighPriority = ge.IsHighPriority;
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        /// <summary>
+        /// Bezpiecznie uzgadnia lokalną listę osobistych wydarzeń (<c>WŁASNE</c>) z migawką z Firebase RTDB.
+        /// Gdy <paramref name="cloudPersonalEvents"/> ma wartość <c>null</c> (błąd sieci), zwraca <c>false</c>
+        /// bez naruszania lokalnych wydarzeń.
+        /// </summary>
+        public static bool ReconcilePersonalCustomEvents(List<Lesson>? customEvents, IReadOnlyList<FirebaseEvent>? cloudPersonalEvents)
+        {
+            if (customEvents == null || cloudPersonalEvents == null) return false;
+
+            bool changed = false;
+            var validEvents = cloudPersonalEvents.Where(p => p != null).ToList();
+            var activePersonalUids = new HashSet<string>(
+                validEvents.Where(p => !string.IsNullOrEmpty(p.Uid)).Select(p => p.Uid),
+                StringComparer.OrdinalIgnoreCase);
+
+            int removedPersonalCount = customEvents.RemoveAll(c =>
+                c.IsPersonal &&
+                !activePersonalUids.Contains("USER_" + c.Id) &&
+                !activePersonalUids.Contains(c.Id.ToString()) &&
+                !validEvents.Any(pe => pe.Title == c.Title && pe.Start == c.Start));
+            if (removedPersonalCount > 0) changed = true;
+
+            foreach (var pe in validEvents)
+            {
+                int parsedId = ComputeDeterministicEventId(pe.Uid, "USER_");
+                string normalizedPlace = string.IsNullOrWhiteSpace(pe.Place) ? "Brak miejsca" : pe.Place;
+
+                var existing = customEvents.FirstOrDefault(c =>
+                    c.IsPersonal &&
+                    (c.Id == parsedId || (c.Title == pe.Title && c.Start == pe.Start)));
+
+                if (existing == null)
+                {
+                    customEvents.Add(new Lesson
+                    {
+                        Id = parsedId,
+                        Title = pe.Title,
+                        Type = "WŁASNE",
+                        Start = pe.Start,
+                        End = pe.End,
+                        Place = normalizedPlace,
+                        Desc = pe.Desc,
+                        Group = "JA",
+                        Person = "Ja",
+                        IsHighPriority = pe.IsHighPriority,
+                        IsPersonal = true,
+                        OriginalStart = pe.OriginalStart != default ? pe.OriginalStart : pe.Start,
+                        OriginalEnd = pe.OriginalEnd != default ? pe.OriginalEnd : pe.End,
+                        OriginalPlace = pe.Place
+                    });
+                    changed = true;
+                }
+                else if (existing.Start != pe.Start ||
+                         existing.End != pe.End ||
+                         existing.Place != normalizedPlace ||
+                         existing.Desc != pe.Desc ||
+                         existing.IsHighPriority != pe.IsHighPriority)
+                {
+                    existing.Start = pe.Start;
+                    existing.End = pe.End;
+                    existing.Place = normalizedPlace;
+                    existing.Desc = pe.Desc;
+                    existing.IsHighPriority = pe.IsHighPriority;
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        /// <summary>
+        /// Bezpiecznie parsuje znaczniki czasu zajęć z USOS API (<c>start_time</c>, <c>end_time</c>)
+        /// w kulturze niezmienniczej (<see cref="CultureInfo.InvariantCulture"/>).
+        /// Zwraca <c>false</c> dla brakujących lub uszkodzonych dat, aby pominąć wadliwy rekord bez przerywania importu.
+        /// </summary>
+        public static bool TryParseUsosLessonTimeRange(
+            string? startTimeStr,
+            string? endTimeStr,
+            out DateTime start,
+            out DateTime end)
+        {
+            start = default;
+            end = default;
+
+            if (string.IsNullOrWhiteSpace(startTimeStr))
+            {
+                return false;
+            }
+
+            if (!DateTime.TryParse(startTimeStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out start))
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(endTimeStr))
+            {
+                end = start.AddMinutes(90);
+                return true;
+            }
+
+            if (!DateTime.TryParse(endTimeStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out end))
+            {
+                return false;
+            }
+
+            return end > start;
         }
     }
 }

@@ -6,24 +6,86 @@ namespace Portal_Studenta.Services
 {
     public partial class ScheduleService
     {
+        private readonly object _pendingWritesLock = new();
+        private readonly Dictionary<string, string> _pendingDiskWrites = new(StringComparer.Ordinal);
+        private long _diskClearEpoch = 0;
+        private int _isDiskDrainScheduled = 0;
+
         private void WriteFileAsyncInBackground(string path, string content)
         {
-            _ = Task.Run(async () =>
+            lock (_pendingWritesLock)
             {
-                await _diskIoLock.WaitAsync();
-                try
+                _pendingDiskWrites[path] = content;
+            }
+
+            if (Interlocked.CompareExchange(ref _isDiskDrainScheduled, 1, 0) == 0)
+            {
+                _ = Task.Run(DrainPendingDiskWritesAsync);
+            }
+        }
+
+        private async Task DrainPendingDiskWritesAsync()
+        {
+            try
+            {
+                while (true)
                 {
-                    await File.WriteAllTextAsync(path, content);
+                    await _diskIoLock.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        List<KeyValuePair<string, string>> batch;
+                        long epochAtDequeue;
+
+                        lock (_pendingWritesLock)
+                        {
+                            if (_pendingDiskWrites.Count == 0)
+                            {
+                                Interlocked.Exchange(ref _isDiskDrainScheduled, 0);
+                                if (_pendingDiskWrites.Count == 0)
+                                {
+                                    return;
+                                }
+                                if (Interlocked.CompareExchange(ref _isDiskDrainScheduled, 1, 0) != 0)
+                                {
+                                    return;
+                                }
+                            }
+
+                            epochAtDequeue = Volatile.Read(ref _diskClearEpoch);
+                            batch = _pendingDiskWrites.ToList();
+                            _pendingDiskWrites.Clear();
+                        }
+
+                        foreach (var kvp in batch)
+                        {
+                            if (Volatile.Read(ref _diskClearEpoch) != epochAtDequeue)
+                            {
+                                break;
+                            }
+
+                            try
+                            {
+                                var tempPath = kvp.Key + ".tmp";
+                                await File.WriteAllTextAsync(tempPath, kvp.Value).ConfigureAwait(false);
+                                File.Move(tempPath, kvp.Key, overwrite: true);
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine($"[ScheduleService] Błąd asynchronicznego zapisu na dysk ({Path.GetFileName(kvp.Key)}): {FirebaseSecurityHelper.FormatSafeError(ex)}");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        _diskIoLock.Release();
+                    }
                 }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[ScheduleService] Błąd asynchronicznego zapisu na dysk ({Path.GetFileName(path)}): {ex.Message}");
-                }
-                finally
-                {
-                    _diskIoLock.Release();
-                }
-            });
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Exchange(ref _isDiskDrainScheduled, 0);
+                Console.WriteLine($"[ScheduleService] Błąd kolejki zapisu na dysk: {FirebaseSecurityHelper.FormatSafeError(ex)}");
+            }
         }
 
         private void LoadModificationsFromDisk()

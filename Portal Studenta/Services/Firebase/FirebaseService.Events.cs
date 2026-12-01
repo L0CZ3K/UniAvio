@@ -93,18 +93,37 @@ namespace Portal_Studenta.Services
             });
         }
 
-        public async Task<List<FirebaseEvent>> GetGroupEventsAsync(string groupCode)
+        /// <summary>
+        /// Pobiera wydarzenia grupy z Firebase RTDB; w przypadku błędu sieci/bazy zwraca <c>null</c>,
+        /// aby uniknąć nadpisania lokalnej pamięci podręcznej.
+        /// </summary>
+        public async Task<List<FirebaseEvent>?> TryGetGroupEventsAsync(string groupCode)
         {
+            if (string.IsNullOrWhiteSpace(groupCode)) return new List<FirebaseEvent>();
             try
             {
                 groupCode = await ResolveGroupCodeAsync(groupCode);
                 var events = await _firebase.Child("groups").Child(groupCode).Child("events").OnceAsync<FirebaseEvent>();
-                return events.Select(x => x.Object).ToList();
+                return events?
+                    .Where(x => x.Object != null)
+                    .Select(x =>
+                    {
+                        var obj = x.Object;
+                        if (string.IsNullOrEmpty(obj.Uid)) obj.Uid = x.Key;
+                        return obj;
+                    })
+                    .ToList() ?? new List<FirebaseEvent>();
             }
-            catch
+            catch (Exception ex)
             {
-                return new List<FirebaseEvent>();
+                Console.WriteLine($"[FirebaseService] Błąd pobierania wydarzeń grupy: {FormatFirebaseError(ex)}");
+                return null;
             }
+        }
+
+        public async Task<List<FirebaseEvent>> GetGroupEventsAsync(string groupCode)
+        {
+            return (await TryGetGroupEventsAsync(groupCode)) ?? new List<FirebaseEvent>();
         }
 
         // --- WYDARZENIA OSOBISTE (SYNC MIĘDZY URZĄDZENIAMI) ---
@@ -142,25 +161,37 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task<List<FirebaseEvent>> GetPersonalEventsAsync(string albumNumber)
+        /// <summary>
+        /// Pobiera wydarzenia osobiste użytkownika z Firebase RTDB; w przypadku błędu sieci/bazy zwraca <c>null</c>,
+        /// aby uniknąć wyczyszczenia lokalnych wydarzeń.
+        /// </summary>
+        public async Task<List<FirebaseEvent>?> TryGetPersonalEventsAsync(string albumNumber)
         {
             try
             {
                 var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
                 if (string.IsNullOrEmpty(sAlbum)) return new List<FirebaseEvent>();
                 var events = await _firebase.Child("users").Child(sAlbum).Child("personal_events").OnceAsync<FirebaseEvent>();
-                return events.Select(x =>
-                {
-                    var obj = x.Object;
-                    if (string.IsNullOrEmpty(obj.Uid)) obj.Uid = x.Key;
-                    return obj;
-                }).ToList();
+                return events?
+                    .Where(x => x.Object != null)
+                    .Select(x =>
+                    {
+                        var obj = x.Object;
+                        if (string.IsNullOrEmpty(obj.Uid)) obj.Uid = x.Key;
+                        return obj;
+                    })
+                    .ToList() ?? new List<FirebaseEvent>();
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[FirebaseService] Błąd pobierania wydarzeń osobistych: {FormatFirebaseError(ex)}");
-                return new List<FirebaseEvent>();
+                return null;
             }
+        }
+
+        public async Task<List<FirebaseEvent>> GetPersonalEventsAsync(string albumNumber)
+        {
+            return (await TryGetPersonalEventsAsync(albumNumber)) ?? new List<FirebaseEvent>();
         }
 
         // --- MODYFIKACJE GRUPOWE I OSOBISTE ORAZ OBECNOŚCI ---

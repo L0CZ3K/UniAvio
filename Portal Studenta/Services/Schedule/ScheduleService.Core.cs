@@ -288,6 +288,14 @@ namespace Portal_Studenta.Services
             return string.Empty;
         }
 
+        private static void DeleteFileIfExists(string path)
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+
         public void Clear()
         {
             lock (_collectionsLock)
@@ -304,15 +312,36 @@ namespace Portal_Studenta.Services
                 HasUsosAuthError = false;
                 LastUsosErrorMessage = null;
             }
+
+            lock (_pendingWritesLock)
+            {
+                _pendingDiskWrites.Clear();
+                Interlocked.Increment(ref _diskClearEpoch);
+            }
+
+            _diskIoLock.Wait();
             try
             {
-                if (File.Exists(CacheFilePath)) File.Delete(CacheFilePath);
-                if (File.Exists(ModificationsFilePath)) File.Delete(ModificationsFilePath);
-                if (File.Exists(CustomEventsFilePath)) File.Delete(CustomEventsFilePath);
+                lock (_pendingWritesLock)
+                {
+                    _pendingDiskWrites.Clear();
+                    Interlocked.Increment(ref _diskClearEpoch);
+                }
+
+                DeleteFileIfExists(CacheFilePath);
+                DeleteFileIfExists(CacheFilePath + ".tmp");
+                DeleteFileIfExists(ModificationsFilePath);
+                DeleteFileIfExists(ModificationsFilePath + ".tmp");
+                DeleteFileIfExists(CustomEventsFilePath);
+                DeleteFileIfExists(CustomEventsFilePath + ".tmp");
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[ScheduleService] Clear cache files error: {ex.Message}");
+            }
+            finally
+            {
+                _diskIoLock.Release();
             }
         }
 
