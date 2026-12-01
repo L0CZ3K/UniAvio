@@ -28,11 +28,28 @@ namespace Portal_Studenta.Services
         {
             try
             {
-                while (true)
+                while (!IsDisposed)
                 {
-                    await _diskIoLock.WaitAsync().ConfigureAwait(false);
+                    bool diskLockAcquired = false;
                     try
                     {
+                        await _diskIoLock.WaitAsync().ConfigureAwait(false);
+                        diskLockAcquired = true;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        Interlocked.Exchange(ref _isDiskDrainScheduled, 0);
+                        return;
+                    }
+
+                    try
+                    {
+                        if (IsDisposed)
+                        {
+                            Interlocked.Exchange(ref _isDiskDrainScheduled, 0);
+                            return;
+                        }
+
                         List<KeyValuePair<string, string>> batch;
                         long epochAtDequeue;
 
@@ -58,7 +75,7 @@ namespace Portal_Studenta.Services
 
                         foreach (var kvp in batch)
                         {
-                            if (Volatile.Read(ref _diskClearEpoch) != epochAtDequeue)
+                            if (IsDisposed || Volatile.Read(ref _diskClearEpoch) != epochAtDequeue)
                             {
                                 break;
                             }
@@ -77,7 +94,10 @@ namespace Portal_Studenta.Services
                     }
                     finally
                     {
-                        _diskIoLock.Release();
+                        if (diskLockAcquired)
+                        {
+                            try { _diskIoLock.Release(); } catch (ObjectDisposedException) { }
+                        }
                     }
                 }
             }

@@ -23,6 +23,7 @@ namespace Portal_Studenta.Services
         private readonly SemaphoreSlim _pollsLock = new(1, 1);
         private readonly SemaphoreSlim _usosRefreshLock = new(1, 1);
         private string _latestPollsGroupCode = "";
+        private int _disposed;
 
         public BackgroundSyncService(
             ScheduleService scheduleService,
@@ -89,18 +90,38 @@ namespace Portal_Studenta.Services
                 return LatestPolls;
             }
 
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return LatestPolls;
+            }
+
             if (!IsOnline())
             {
                 return HasCachedPollsForCurrentGroup() ? LatestPolls : Array.Empty<GroupPoll>();
             }
 
-            if (!await _pollsLock.WaitAsync(0, ct))
+            bool pollsLockAcquired = false;
+            try
+            {
+                pollsLockAcquired = await _pollsLock.WaitAsync(0, ct);
+            }
+            catch (ObjectDisposedException)
+            {
+                return LatestPolls;
+            }
+
+            if (!pollsLockAcquired)
             {
                 return LatestPolls;
             }
 
             try
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return LatestPolls;
+                }
+
                 groupCode = _appState.GroupCode;
                 if (string.IsNullOrWhiteSpace(groupCode))
                 {
@@ -127,13 +148,19 @@ namespace Portal_Studenta.Services
             }
             finally
             {
-                _pollsLock.Release();
+                try
+                {
+                    _pollsLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             }
         }
 
         public async Task TriggerHourlyUsosRefreshIfNeededAsync(CancellationToken ct = default)
         {
-            if (!IsOnline() || _usosApiService == null || _scheduleService.HasUsosAuthError || _scheduleService.IsCacheFresh)
+            if (Volatile.Read(ref _disposed) != 0 || !IsOnline() || _usosApiService == null || _scheduleService.HasUsosAuthError || _scheduleService.IsCacheFresh)
             {
                 return;
             }
@@ -143,21 +170,35 @@ namespace Portal_Studenta.Services
                 return;
             }
 
-            if (!await _usosRefreshLock.WaitAsync(0, ct))
+            bool refreshLockAcquired = false;
+            try
+            {
+                refreshLockAcquired = await _usosRefreshLock.WaitAsync(0, ct);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            if (!refreshLockAcquired)
             {
                 return;
             }
 
             try
             {
-                if (_scheduleService.IsCacheFresh || _scheduleService.HasUsosAuthError)
+                if (Volatile.Read(ref _disposed) != 0 || _scheduleService.IsCacheFresh || _scheduleService.HasUsosAuthError)
                 {
                     return;
                 }
 
                 int diff = (7 + (DateTime.Today.DayOfWeek - DayOfWeek.Monday)) % 7;
                 var thisMonday = DateTime.Today.AddDays(-diff);
-                await _scheduleService.EnsureDataLoadedAsync(_usosApiService, thisMonday, 14, force: true);
+                await _scheduleService.EnsureDataLoadedAsync(_usosApiService, thisMonday, 14, force: true, cancellationToken: ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (UnauthorizedAccessException authEx)
             {
@@ -170,7 +211,13 @@ namespace Portal_Studenta.Services
             }
             finally
             {
-                _usosRefreshLock.Release();
+                try
+                {
+                    _usosRefreshLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             }
         }
 
@@ -209,7 +256,7 @@ namespace Portal_Studenta.Services
             // Co 30s: synchronizacja chmurowych zmian planu, aktywnych subskrypcji Firebase oraz ankiet
             if (tick % 2 == 0)
             {
-                await _scheduleService.SyncCloudEventsAsync();
+                await _scheduleService.SyncCloudEventsAsync(ct);
                 await _firebaseService.PollActiveSubscriptionsAsync(ct);
 
                 if (OnPollsUpdated != null && !string.IsNullOrWhiteSpace(_appState.GroupCode))
@@ -263,6 +310,12 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public void Dispose() => _scheduler.Dispose();
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _scheduler.Dispose();
+            _pollsLock.Dispose();
+            _usosRefreshLock.Dispose();
+        }
     }
 }

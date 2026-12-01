@@ -188,5 +188,103 @@ namespace PortalStudenta.Tests
             scheduler.Start();
             Assert.False(scheduler.IsRunning);
         }
+
+        [Fact]
+        public async Task CoalescingAsyncRunner_ConcurrentCallsDuringExecution_CoalescesIntoSingleFollowUpRun()
+        {
+            var runner = new CoalescingAsyncRunner();
+            int runCount = 0;
+            int activeCount = 0;
+            int maxConcurrency = 0;
+            var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var firstTask = runner.RunAsync(async _ =>
+            {
+                int active = Interlocked.Increment(ref activeCount);
+                maxConcurrency = Math.Max(maxConcurrency, active);
+                int current = Interlocked.Increment(ref runCount);
+                if (current == 1)
+                {
+                    firstStarted.TrySetResult();
+                    await releaseFirst.Task;
+                }
+                Interlocked.Decrement(ref activeCount);
+            });
+
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(runner.IsRunning);
+
+            // 5 współbieżnych wywołań podczas aktywnego przebiegu powinno scalić się do dokładnie 1 powtórki
+            var concurrentTasks = new Task[5];
+            for (int i = 0; i < concurrentTasks.Length; i++)
+            {
+                concurrentTasks[i] = runner.RunAsync(async _ =>
+                {
+                    int active = Interlocked.Increment(ref activeCount);
+                    maxConcurrency = Math.Max(maxConcurrency, active);
+                    Interlocked.Increment(ref runCount);
+                    await Task.Yield();
+                    Interlocked.Decrement(ref activeCount);
+                });
+            }
+
+            await Task.WhenAll(concurrentTasks).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(runner.HasPendingRerun);
+
+            releaseFirst.TrySetResult();
+            await firstTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(2, Volatile.Read(ref runCount));
+            Assert.Equal(1, maxConcurrency);
+            Assert.False(runner.IsRunning);
+            Assert.False(runner.HasPendingRerun);
+        }
+
+        [Fact]
+        public async Task CoalescingAsyncRunner_RespectsCancellationToken_CancelsCleanlyAndResetsState()
+        {
+            var runner = new CoalescingAsyncRunner();
+
+            using (var preCancelled = new CancellationTokenSource())
+            {
+                preCancelled.Cancel();
+                int executed = 0;
+                await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                    runner.RunAsync(_ =>
+                    {
+                        Interlocked.Increment(ref executed);
+                        return Task.CompletedTask;
+                    }, preCancelled.Token));
+                Assert.Equal(0, executed);
+                Assert.False(runner.IsRunning);
+            }
+
+            using (var midRunCts = new CancellationTokenSource())
+            {
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var runningTask = runner.RunAsync(async ct =>
+                {
+                    entered.TrySetResult();
+                    await Task.Delay(Timeout.Infinite, ct);
+                }, midRunCts.Token);
+
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                midRunCts.Cancel();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runningTask);
+                Assert.False(runner.IsRunning);
+                Assert.False(runner.HasPendingRerun);
+            }
+
+            // Kolejne uruchomienie po anulowaniu działa poprawnie
+            int nextRuns = 0;
+            await runner.RunAsync(_ =>
+            {
+                Interlocked.Increment(ref nextRuns);
+                return Task.CompletedTask;
+            });
+            Assert.Equal(1, nextRuns);
+        }
     }
 }

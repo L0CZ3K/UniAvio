@@ -7,7 +7,7 @@ using Microsoft.Maui.Authentication;
 
 namespace Portal_Studenta.Services
 {
-    public partial class UsosAuthService
+    public partial class UsosAuthService : IDisposable
     {
         public static string ConsumerKey => UsosSecrets.ConsumerKey;
         public static string ConsumerSecret => UsosSecrets.ConsumerSecret;
@@ -16,6 +16,8 @@ namespace Portal_Studenta.Services
 
         private readonly HttpClient _httpClient;
         private readonly FirebaseAuthService? _firebaseAuthService;
+        private readonly Action? _sessionExpiredHandler;
+        private int _disposed;
 
         public UsosAuthService(FirebaseAuthService? firebaseAuthService = null)
         {
@@ -23,56 +25,120 @@ namespace Portal_Studenta.Services
             _httpClient = CreateUsosHttpClient();
             if (_firebaseAuthService != null)
             {
-                OnSessionExpired += _firebaseAuthService.SignOut;
+                _sessionExpiredHandler = _firebaseAuthService.SignOut;
+                OnSessionExpired += _sessionExpiredHandler;
             }
         }
 
-        private static readonly byte[] FallbackEntropy = SHA256.HashData(Encoding.UTF8.GetBytes("UniAvio_OAuth_Fallback_Key_v1_" + Environment.MachineName));
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            if (_sessionExpiredHandler != null)
+            {
+                OnSessionExpired -= _sessionExpiredHandler;
+            }
+            _httpClient.Dispose();
+            GC.SuppressFinalize(this);
+        }
+
+        private const string FallbackKeyPrefName = "usos_oauth_fallback_k2";
+        private static readonly object _fallbackKeyLock = new();
+        private static readonly byte[] LegacyFallbackEntropy = DeriveLegacyMachineFallbackKey();
+        private static byte[]? _cachedFallbackKey;
+
+        private static byte[] GetOrCreateFallbackKey()
+        {
+            lock (_fallbackKeyLock)
+            {
+                if (_cachedFallbackKey != null && _cachedFallbackKey.Length == 32)
+                {
+                    return _cachedFallbackKey;
+                }
+
+                string? keyFilePath = null;
+                try
+                {
+                    var appDir = FileSystem.AppDataDirectory;
+                    if (!string.IsNullOrWhiteSpace(appDir))
+                    {
+                        Directory.CreateDirectory(appDir);
+                        keyFilePath = Path.Combine(appDir, ".uniavio_oauth_k2.bin");
+                        if (File.Exists(keyFilePath))
+                        {
+                            var fileKey = File.ReadAllBytes(keyFilePath);
+                            if (fileKey.Length == 32)
+                            {
+                                _cachedFallbackKey = fileKey;
+                                return _cachedFallbackKey;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    keyFilePath = null;
+                }
+
+                try
+                {
+                    var prefRaw = Preferences.Default.Get<string?>(FallbackKeyPrefName, null);
+                    if (!string.IsNullOrWhiteSpace(prefRaw))
+                    {
+                        var prefKey = Convert.FromBase64String(prefRaw);
+                        if (prefKey.Length == 32)
+                        {
+                            _cachedFallbackKey = prefKey;
+                            return _cachedFallbackKey;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
+                var generated = GenerateFallbackKey();
+                bool persistedToFile = false;
+                if (!string.IsNullOrEmpty(keyFilePath))
+                {
+                    try
+                    {
+                        File.WriteAllBytes(keyFilePath, generated);
+                        if (OperatingSystem.IsMacCatalyst() || OperatingSystem.IsIOS() || OperatingSystem.IsMacOS() || OperatingSystem.IsLinux() || OperatingSystem.IsAndroid())
+                        {
+                            File.SetUnixFileMode(keyFilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                        }
+                        persistedToFile = true;
+                    }
+                    catch
+                    {
+                        persistedToFile = false;
+                    }
+                }
+
+                if (!persistedToFile)
+                {
+                    try
+                    {
+                        Preferences.Default.Set(FallbackKeyPrefName, Convert.ToBase64String(generated));
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                _cachedFallbackKey = generated;
+                return _cachedFallbackKey;
+            }
+        }
 
         private static string ProtectForFallback(string plainText)
         {
-            try
-            {
-                using var aes = Aes.Create();
-                aes.Key = FallbackEntropy;
-                aes.GenerateIV();
-                using var encryptor = aes.CreateEncryptor(aes.Key, aes.IV);
-                var plainBytes = Encoding.UTF8.GetBytes(plainText);
-                var cipherBytes = encryptor.TransformFinalBlock(plainBytes, 0, plainBytes.Length);
-                var combined = new byte[aes.IV.Length + cipherBytes.Length];
-                Buffer.BlockCopy(aes.IV, 0, combined, 0, aes.IV.Length);
-                Buffer.BlockCopy(cipherBytes, 0, combined, aes.IV.Length, cipherBytes.Length);
-                return "ENC:" + Convert.ToBase64String(combined);
-            }
-            catch
-            {
-                return string.Empty;
-            }
+            return ProtectTokenFallback(plainText, GetOrCreateFallbackKey());
         }
 
-        private static string? UnprotectFromFallback(string? stored)
+        private static string? UnprotectFromFallback(string? stored, out bool needsMigration)
         {
-            if (string.IsNullOrEmpty(stored)) return null;
-            if (!stored.StartsWith("ENC:", StringComparison.Ordinal)) return stored;
-            try
-            {
-                var raw = Convert.FromBase64String(stored.Substring(4));
-                using var aes = Aes.Create();
-                aes.Key = FallbackEntropy;
-                var ivLen = aes.BlockSize / 8;
-                if (raw.Length <= ivLen) return null;
-                var iv = new byte[ivLen];
-                var cipher = new byte[raw.Length - ivLen];
-                Buffer.BlockCopy(raw, 0, iv, 0, ivLen);
-                Buffer.BlockCopy(raw, ivLen, cipher, 0, cipher.Length);
-                using var decryptor = aes.CreateDecryptor(aes.Key, iv);
-                var plainBytes = decryptor.TransformFinalBlock(cipher, 0, cipher.Length);
-                return Encoding.UTF8.GetString(plainBytes);
-            }
-            catch
-            {
-                return null;
-            }
+            return UnprotectTokenFallback(stored, GetOrCreateFallbackKey(), LegacyFallbackEntropy, out needsMigration);
         }
 
         public static async Task SetTokenAsync(string key, string value)
@@ -119,7 +185,16 @@ namespace Portal_Studenta.Services
                 System.Diagnostics.Debug.WriteLine($"[UsosAuthService] SecureStorage read fallback for {key}: {ex.GetType().Name}");
             }
             var rawPref = Preferences.Default.Get<string?>(key, null);
-            return UnprotectFromFallback(rawPref);
+            var unprotected = UnprotectFromFallback(rawPref, out bool needsMigration);
+            if (!string.IsNullOrEmpty(unprotected) && needsMigration)
+            {
+                var upgraded = ProtectForFallback(unprotected);
+                if (!string.IsNullOrEmpty(upgraded))
+                {
+                    Preferences.Default.Set(key, upgraded);
+                }
+            }
+            return unprotected;
         }
 
         public static event Action? OnSessionExpired;
@@ -546,26 +621,42 @@ namespace Portal_Studenta.Services
             };
             request.Headers.Add("Authorization", header);
 
-            var response = await _httpClient.SendAsync(request);
-            TrySyncServerTime(response);
+            bool shouldRetry = false;
+            string err;
+            string content;
+            using (var response = await _httpClient.SendAsync(request))
+            {
+                TrySyncServerTime(response);
 
-            if (!response.IsSuccessStatusCode) {
-                var err = await response.Content.ReadAsStringAsync();
-                TrySyncServerTime(response, err);
-
-                if (!isRetry && (err.Contains("Expired timestamp", StringComparison.OrdinalIgnoreCase) || err.Contains("timestamp", StringComparison.OrdinalIgnoreCase)))
+                if (!response.IsSuccessStatusCode)
                 {
-                    Console.WriteLine($"[UsosAuthService] Wykryto przesunięcie czasu urządzenia ({OAuth1Helper.ServerTimeOffsetSeconds}s). Ponawiam próbę z synchronizacją.");
-                    return await GetRequestTokenAsync(isRetry: true);
-                }
+                    err = await response.Content.ReadAsStringAsync();
+                    TrySyncServerTime(response, err);
 
-                throw new Exception(err);
+                    if (!isRetry && (err.Contains("Expired timestamp", StringComparison.OrdinalIgnoreCase) || err.Contains("timestamp", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Console.WriteLine($"[UsosAuthService] Wykryto przesunięcie czasu urządzenia ({OAuth1Helper.ServerTimeOffsetSeconds}s). Ponawiam próbę z synchronizacją.");
+                        shouldRetry = true;
+                    }
+                    else
+                    {
+                        throw new Exception(err);
+                    }
+                }
+                else
+                {
+                    content = await response.Content.ReadAsStringAsync();
+                    var parsedOk = HttpUtility.ParseQueryString(content);
+                    return (parsedOk["oauth_token"]!, parsedOk["oauth_token_secret"]!, null);
+                }
             }
-            
-            var content = await response.Content.ReadAsStringAsync();
-            var parsed = HttpUtility.ParseQueryString(content);
-            
-            return (parsed["oauth_token"]!, parsed["oauth_token_secret"]!, null);
+
+            if (shouldRetry)
+            {
+                return await GetRequestTokenAsync(isRetry: true);
+            }
+
+            throw new InvalidOperationException("Nie udało się pobrać request_token USOS.");
         }
 
         private async Task<(string token, string secret)> GetAccessTokenAsync(string requestToken, string requestTokenSecret, string verifier, bool isRetry = false)
@@ -609,26 +700,40 @@ namespace Portal_Studenta.Services
             };
             request.Headers.Add("Authorization", header);
 
-            var response = await _httpClient.SendAsync(request);
-            TrySyncServerTime(response);
+            bool shouldRetry = false;
+            using (var response = await _httpClient.SendAsync(request))
+            {
+                TrySyncServerTime(response);
 
-            if (!response.IsSuccessStatusCode) {
-                var err = await response.Content.ReadAsStringAsync();
-                TrySyncServerTime(response, err);
-
-                if (!isRetry && (err.Contains("Expired timestamp", StringComparison.OrdinalIgnoreCase) || err.Contains("timestamp", StringComparison.OrdinalIgnoreCase)))
+                if (!response.IsSuccessStatusCode)
                 {
-                    Console.WriteLine($"[UsosAuthService] Wykryto przesunięcie czasu urządzenia ({OAuth1Helper.ServerTimeOffsetSeconds}s). Ponawiam próbę wymiany tokenu.");
-                    return await GetAccessTokenAsync(requestToken, requestTokenSecret, verifier, isRetry: true);
-                }
+                    var err = await response.Content.ReadAsStringAsync();
+                    TrySyncServerTime(response, err);
 
-                throw new Exception(err);
+                    if (!isRetry && (err.Contains("Expired timestamp", StringComparison.OrdinalIgnoreCase) || err.Contains("timestamp", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        Console.WriteLine($"[UsosAuthService] Wykryto przesunięcie czasu urządzenia ({OAuth1Helper.ServerTimeOffsetSeconds}s). Ponawiam próbę wymiany tokenu.");
+                        shouldRetry = true;
+                    }
+                    else
+                    {
+                        throw new Exception(err);
+                    }
+                }
+                else
+                {
+                    var content = await response.Content.ReadAsStringAsync();
+                    var parsedOk = HttpUtility.ParseQueryString(content);
+                    return (parsedOk["oauth_token"]!, parsedOk["oauth_token_secret"]!);
+                }
             }
-            
-            var content = await response.Content.ReadAsStringAsync();
-            var parsed = HttpUtility.ParseQueryString(content);
-            
-            return (parsed["oauth_token"]!, parsed["oauth_token_secret"]!);
+
+            if (shouldRetry)
+            {
+                return await GetAccessTokenAsync(requestToken, requestTokenSecret, verifier, isRetry: true);
+            }
+
+            throw new InvalidOperationException("Nie udało się wymienić access_token USOS.");
         }
 
         public static string GenerateOAuthHeader(string method, string url, string consumerKey, string consumerSecret, string? token, string? tokenSecret, string? callback, string? verifier, string? scopes)

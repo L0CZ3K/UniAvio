@@ -59,11 +59,11 @@ namespace Portal_Studenta.Services
             return acronym.Length > 1 ? acronym : name;
         }
 
-        public async Task<string?> FetchAndSyncTermFromUsosAsync(UsosApiService apiService)
+        public async Task<string?> FetchAndSyncTermFromUsosAsync(UsosApiService apiService, CancellationToken cancellationToken = default)
         {
             try
             {
-                var termsArr = await apiService.GetAsync<JsonElement>("services/terms/terms_index");
+                var termsArr = await apiService.GetAsync<JsonElement>("services/terms/terms_index", cancellationToken: cancellationToken);
                 if (termsArr.ValueKind == JsonValueKind.Array)
                 {
                     var now = DateTime.Today;
@@ -115,6 +115,10 @@ namespace Portal_Studenta.Services
                     }
                 }
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 Console.WriteLine($"[ScheduleService] FetchAndSyncTermFromUsosAsync error: {ex.Message}");
@@ -122,15 +126,16 @@ namespace Portal_Studenta.Services
             return null;
         }
 
-        public async Task LoadDataFromUsosAsync(UsosApiService apiService, DateTime start, int days, bool godMode = false)
+        public async Task LoadDataFromUsosAsync(UsosApiService apiService, DateTime start, int days, bool godMode = false, CancellationToken cancellationToken = default)
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 LastUsosErrorMessage = null;
                 HasUsosAuthError = false;
 
                 // W tle synchronizujemy dane semestru i parzystości tygodni
-                _ = Task.Run(async () => { try { await FetchAndSyncTermFromUsosAsync(apiService); } catch {} });
+                _ = Task.Run(async () => { try { await FetchAndSyncTermFromUsosAsync(apiService, cancellationToken); } catch {} });
 
                 var newLessons = new List<Lesson>();
                 var lecturerIdsToFetch = new HashSet<string>();
@@ -165,13 +170,13 @@ namespace Portal_Studenta.Services
                         JsonElement jsonArr;
                         try
                         {
-                            jsonArr = await apiService.GetAsync<JsonElement>(url);
+                            jsonArr = await apiService.GetAsync<JsonElement>(url, cancellationToken: cancellationToken);
                         }
-                        catch (Exception ex) when (!ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
+                        catch (Exception ex) when (ex is not OperationCanceledException && !ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
                         {
                             // Awaryjny fallback: w razie gdyby konkretna instalacja USOS danej uczelni nie obsługiwała unit_id, odpytujemy o pola kanoniczne
                             var fallbackUrl = $"services/tt/student?start={currentStart:yyyy-MM-dd}&days={chunkDays}&fields=type|start_time|end_time|course_id|course_name|classtype_name|room_number|lecturer_ids|building_name|group_number";
-                            jsonArr = await apiService.GetAsync<JsonElement>(fallbackUrl);
+                            jsonArr = await apiService.GetAsync<JsonElement>(fallbackUrl, cancellationToken: cancellationToken);
                         }
 
                         if (jsonArr.ValueKind == JsonValueKind.Array)
@@ -186,14 +191,14 @@ namespace Portal_Studenta.Services
                 {
                     // W God Mode pobieramy edycje kursów studenta (services/courses/user nie posiada pola course_units)
                     var coursesUrl = "services/courses/user?fields=course_editions[course_id|term_id]";
-                    var coursesObj = await apiService.GetAsync<JsonElement>(coursesUrl);
+                    var coursesObj = await apiService.GetAsync<JsonElement>(coursesUrl, cancellationToken: cancellationToken);
 
                     if (coursesObj.ValueKind == JsonValueKind.Object)
                     {
                         // Opcjonalnie próbujemy uzupełnić jednostki grup studenta z services/groups/user
                         try
                         {
-                            var groupsObj = await apiService.GetAsync<JsonElement>("services/groups/user");
+                            var groupsObj = await apiService.GetAsync<JsonElement>("services/groups/user", cancellationToken: cancellationToken);
                             if (groupsObj.ValueKind == JsonValueKind.Object)
                             {
                                 foreach (var termProp in groupsObj.EnumerateObject())
@@ -214,6 +219,10 @@ namespace Portal_Studenta.Services
                                     }
                                 }
                             }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
                         }
                         catch
                         {
@@ -244,7 +253,7 @@ namespace Portal_Studenta.Services
                                         {
                                             int chunkDays = Math.Min(7, remainingDays);
                                             var courseEventsUrl = $"services/tt/course_edition?course_id={Uri.EscapeDataString(courseId)}&term_id={Uri.EscapeDataString(termId)}&start={currentStart:yyyy-MM-dd}&days={chunkDays}&fields=type|start_time|end_time|course_id|course_name|classtype_name|room_number|lecturer_ids|building_name|group_number|unit_id";
-                                            tasks.Add(apiService.GetAsync<JsonElement>(courseEventsUrl));
+                                            tasks.Add(apiService.GetAsync<JsonElement>(courseEventsUrl, cancellationToken: cancellationToken));
                                             remainingDays -= chunkDays;
                                             currentStart = currentStart.AddDays(chunkDays);
                                         }
@@ -254,7 +263,9 @@ namespace Portal_Studenta.Services
 
                             var results = await Task.WhenAll(tasks.Select(async t =>
                             {
-                                try { return await t; } catch { return default; }
+                                try { return await t; }
+                                catch (OperationCanceledException) { throw; }
+                                catch { return default; }
                             }));
 
                             foreach (var evArr in results)
@@ -301,12 +312,12 @@ namespace Portal_Studenta.Services
                             JsonElement lecObj;
                             try
                             {
-                                lecObj = await apiService.GetAsync<JsonElement>(lecUrl);
+                                lecObj = await apiService.GetAsync<JsonElement>(lecUrl, cancellationToken: cancellationToken);
                             }
-                            catch (Exception ex) when (!ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
+                            catch (Exception ex) when (ex is not OperationCanceledException && !ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
                             {
                                 var fallbackLecUrl = $"services/users/users?user_ids={joinedIds}&fields=id|first_name|last_name";
-                                lecObj = await apiService.GetAsync<JsonElement>(fallbackLecUrl);
+                                lecObj = await apiService.GetAsync<JsonElement>(fallbackLecUrl, cancellationToken: cancellationToken);
                             }
 
                             var parsedLecturers = ScheduleLogic.ParseUsosLecturersResponse(lecObj);
@@ -314,6 +325,10 @@ namespace Portal_Studenta.Services
                             {
                                 _lecturersCache[kvp.Key] = kvp.Value;
                             }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
                         }
                         catch (Exception ex)
                         {
@@ -439,7 +454,7 @@ namespace Portal_Studenta.Services
                 }
 
                 // 4. Synchronizacja modyfikacji i wydarzeń z chmury (grupy oraz osobistych użytkownika)
-                await SyncCloudEventsAsync();
+                await SyncCloudEventsAsync(cancellationToken);
 
                 if (godMode)
                 {
@@ -484,6 +499,10 @@ namespace Portal_Studenta.Services
                     OnScheduleLoaded?.Invoke();
                 }
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (UnauthorizedAccessException authEx)
             {
                 HasUsosAuthError = true;
@@ -520,8 +539,11 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task EnsureDataLoadedAsync(UsosApiService apiService, DateTime start, int days, bool force = false, bool godMode = false)
+        public async Task EnsureDataLoadedAsync(UsosApiService apiService, DateTime start, int days, bool force = false, bool godMode = false, CancellationToken cancellationToken = default)
         {
+            if (IsDisposed) return;
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (!HasLoadedLessons())
             {
                 LoadCacheFromDisk();
@@ -541,7 +563,8 @@ namespace Portal_Studenta.Services
                     IsLoaded = true;
                     _ = Task.Run(async () =>
                     {
-                        try { await SyncCloudEventsAsync(); }
+                        try { await SyncCloudEventsAsync(cancellationToken); }
+                        catch (OperationCanceledException) { }
                         catch (Exception ex) { Console.WriteLine($"[ScheduleService] EnsureDataLoaded sync error: {ex.Message}"); }
                     });
                     return;
@@ -549,9 +572,13 @@ namespace Portal_Studenta.Services
             }
 
             // Bezpieczne oczekiwanie w kolejce blokady – wątki czekają na zwolnienie i weryfikują świeżość
-            await _loadLock.WaitAsync();
+            bool loadLockAcquired = false;
             try
             {
+                await _loadLock.WaitAsync(cancellationToken);
+                loadLockAcquired = true;
+                if (IsDisposed) return;
+
                 if (!force)
                 {
                     if (godMode && IsGodModeFresh(start, days))
@@ -563,7 +590,8 @@ namespace Portal_Studenta.Services
                         IsLoaded = true;
                         _ = Task.Run(async () =>
                         {
-                            try { await SyncCloudEventsAsync(); }
+                            try { await SyncCloudEventsAsync(cancellationToken); }
+                            catch (OperationCanceledException) { }
                             catch (Exception ex) { Console.WriteLine($"[ScheduleService] EnsureDataLoaded sync error: {ex.Message}"); }
                         });
                         return;
@@ -575,11 +603,17 @@ namespace Portal_Studenta.Services
                     _lecturersCache.Clear();
                 }
 
-                await LoadDataFromUsosAsync(apiService, start, days, godMode);
+                await LoadDataFromUsosAsync(apiService, start, days, godMode, cancellationToken);
+            }
+            catch (ObjectDisposedException)
+            {
             }
             finally
             {
-                _loadLock.Release();
+                if (loadLockAcquired)
+                {
+                    try { _loadLock.Release(); } catch (ObjectDisposedException) { }
+                }
             }
         }
     }

@@ -14,7 +14,10 @@ namespace Portal_Studenta.Services
 
         private readonly object _collectionsLock = new();
         private readonly SemaphoreSlim _diskIoLock = new(1, 1);
-        private int _isCloudSyncing = 0;
+        private readonly CoalescingAsyncRunner _cloudSyncRunner = new();
+        private int _disposed;
+
+        private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
         private List<Lesson> _lessons = new();
         private List<Lesson> _godModeLessons = new();
@@ -139,10 +142,38 @@ namespace Portal_Studenta.Services
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
             if (_appState != null)
             {
                 _appState.OnChange -= OnAppStateChanged;
             }
+
+            lock (_pendingWritesLock)
+            {
+                _pendingDiskWrites.Clear();
+                Interlocked.Increment(ref _diskClearEpoch);
+            }
+
+            bool diskLockAcquired = false;
+            try
+            {
+                diskLockAcquired = _diskIoLock.Wait(TimeSpan.FromSeconds(2));
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                if (diskLockAcquired)
+                {
+                    try { _diskIoLock.Release(); } catch (ObjectDisposedException) { }
+                }
+            }
+
+            _diskIoLock.Dispose();
+            _loadLock.Dispose();
+            GC.SuppressFinalize(this);
         }
 
         private static bool IsNetworkAvailable()
@@ -319,9 +350,14 @@ namespace Portal_Studenta.Services
                 Interlocked.Increment(ref _diskClearEpoch);
             }
 
-            _diskIoLock.Wait();
+            if (IsDisposed) return;
+
+            bool diskLockAcquired = false;
             try
             {
+                _diskIoLock.Wait();
+                diskLockAcquired = true;
+
                 lock (_pendingWritesLock)
                 {
                     _pendingDiskWrites.Clear();
@@ -335,13 +371,19 @@ namespace Portal_Studenta.Services
                 DeleteFileIfExists(CustomEventsFilePath);
                 DeleteFileIfExists(CustomEventsFilePath + ".tmp");
             }
+            catch (ObjectDisposedException)
+            {
+            }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[ScheduleService] Clear cache files error: {ex.Message}");
             }
             finally
             {
-                _diskIoLock.Release();
+                if (diskLockAcquired)
+                {
+                    try { _diskIoLock.Release(); } catch (ObjectDisposedException) { }
+                }
             }
         }
 

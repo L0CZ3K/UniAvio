@@ -1239,6 +1239,68 @@ namespace PortalStudenta.Tests
             Assert.DoesNotContain("_ = Task.Run(", crud);
         }
 
+        [Fact]
+        public async Task SyncWithCloudAsync_RespectsCancellationToken_AbortsCleanlyAndReleasesSyncLock()
+        {
+            using var service = new NoteService();
+            await service.ClearLocalSessionDataAsync();
+            var capturedLogs = new List<string>();
+            service.DiagnosticLogger = capturedLogs.Add;
+
+            try
+            {
+                var sync = new MockFirebaseNoteSync();
+                var note = new Note
+                {
+                    Subject = "Systemy Operacyjne",
+                    LessonType = "Lab",
+                    Title = "Notatka anulowana",
+                    Content = "<p>Test CT</p>",
+                    SharingMode = NoteSharingMode.BetweenDevices
+                };
+                await service.SaveNoteAsync(note);
+
+                // 1. Pre-cancelled token przerywa przed wykonaniem zapytań do Firebase
+                using (var preCancelled = new CancellationTokenSource())
+                {
+                    preCancelled.Cancel();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                        service.SyncWithCloudAsync(sync, "320606", "", forceFullSync: true, cancellationToken: preCancelled.Token));
+                    Assert.Empty(sync.SyncedNotes);
+                    Assert.Empty(capturedLogs);
+                }
+
+                // 2. Anulowanie w trakcie uploadu przerywa natychmiast i poprawnie zwalnia _syncLock
+                var uploadEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using (var midCts = new CancellationTokenSource())
+                {
+                    sync.OnSyncNoteToCloudAsync = _ =>
+                    {
+                        uploadEntered.TrySetResult();
+                        return Task.Delay(Timeout.Infinite, midCts.Token);
+                    };
+
+                    var syncTask = service.SyncWithCloudAsync(sync, "320606", "", forceFullSync: true, cancellationToken: midCts.Token);
+                    await uploadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    midCts.Cancel();
+
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => syncTask);
+                    Assert.Empty(capturedLogs);
+                    Assert.Empty(sync.SyncedNotes);
+                }
+
+                // Kolejna synchronizacja bez anulowania powinna bez problemu przejąć _syncLock i zakończyć się sukcesem
+                sync.OnSyncNoteToCloudAsync = null;
+                sync.SyncedNotes.Clear();
+                await service.SyncWithCloudAsync(sync, "320606", "", forceFullSync: true);
+                Assert.Single(sync.SyncedNotes, n => n.Id == note.Id);
+            }
+            finally
+            {
+                await service.ClearLocalSessionDataAsync();
+            }
+        }
+
         private static string? FindRepositoryRoot()
         {
             var candidates = new[]

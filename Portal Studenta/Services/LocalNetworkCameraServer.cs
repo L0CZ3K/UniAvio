@@ -16,7 +16,7 @@ namespace Portal_Studenta.Services
     /// <summary>
     /// Lekki, lokalny serwer HTTP do bezpośredniego przesyłania zdjęć tablicy ze smartfona na komputer przez lokalną sieć Wi-Fi (P2P direct) bez chmury i bez kabla.
     /// </summary>
-    public class LocalNetworkCameraServer : IDisposable
+    public class LocalNetworkCameraServer : IDisposable, IAsyncDisposable
     {
         private static readonly HashSet<string> AllowedImageContentTypes = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -27,7 +27,10 @@ namespace Portal_Studenta.Services
 
         private TcpListener? _listener;
         private CancellationTokenSource? _cts;
-        private bool _isRunning;
+        private Task? _acceptLoopTask;
+        private volatile bool _isRunning;
+        private int _stopRequested;
+        private int _disposed;
         private readonly SemaphoreSlim _lock = new(1, 1);
         private readonly SemaphoreSlim _connectionLimit = new(4, 4);
 
@@ -143,10 +146,25 @@ namespace Portal_Studenta.Services
 
         public async Task<bool> StartAsync(int preferredPort = 5273)
         {
-            await _lock.WaitAsync();
+            if (Volatile.Read(ref _disposed) != 0) return false;
+
+            bool lockAcquired = false;
             try
             {
+                await _lock.WaitAsync().ConfigureAwait(false);
+                lockAcquired = true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (Volatile.Read(ref _disposed) != 0) return false;
                 if (_isRunning) return true;
+
+                Interlocked.Exchange(ref _stopRequested, 0);
 
                 LocalIpAddress = GetLocalIpAddress();
                 if (string.IsNullOrEmpty(LocalIpAddress) ||
@@ -162,8 +180,9 @@ namespace Portal_Studenta.Services
                 {
                     try
                     {
-                        _listener = new TcpListener(bindIp, port);
-                        _listener.Start();
+                        var candidate = new TcpListener(bindIp, port);
+                        candidate.Start();
+                        _listener = candidate;
                         Port = port;
                         _isRunning = true;
                         break;
@@ -181,10 +200,25 @@ namespace Portal_Studenta.Services
                     return false;
                 }
 
-                _cts = new CancellationTokenSource();
-                _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
+                var cts = new CancellationTokenSource();
+                if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _stopRequested) != 0)
+                {
+                    _isRunning = false;
+                    var listenerToStop = Interlocked.Exchange(ref _listener, null);
+                    try { listenerToStop?.Stop(); } catch { }
+                    cts.Dispose();
+                    return false;
+                }
+
+                _cts = cts;
+                _acceptLoopTask = Task.Run(() => AcceptLoopAsync(cts.Token));
                 Console.WriteLine($"[LocalNetworkCameraServer] Uruchomiono serwer Wi-Fi: {EndpointUrl}");
                 return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                _isRunning = false;
+                return false;
             }
             catch (Exception ex)
             {
@@ -194,39 +228,85 @@ namespace Portal_Studenta.Services
             }
             finally
             {
-                _lock.Release();
+                if (lockAcquired)
+                {
+                    try { _lock.Release(); } catch (ObjectDisposedException) { }
+                }
             }
         }
 
         public void Stop()
         {
-            _lock.Wait();
+            Interlocked.Exchange(ref _stopRequested, 1);
+            _isRunning = false;
+
+            var cts = Interlocked.Exchange(ref _cts, null);
+            var listener = Interlocked.Exchange(ref _listener, null);
+
+            if (cts == null && listener == null)
+            {
+                return;
+            }
+
             try
             {
-                if (!_isRunning) return;
-                _isRunning = false;
-                _cts?.Cancel();
-                _listener?.Stop();
-                _listener = null;
+                if (cts != null)
+                {
+                    try { cts.Cancel(); } catch (ObjectDisposedException) { }
+                    try { cts.Dispose(); } catch (ObjectDisposedException) { }
+                }
+
+                listener?.Stop();
                 Console.WriteLine("[LocalNetworkCameraServer] Zatrzymano serwer Wi-Fi.");
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[LocalNetworkCameraServer] Błąd zatrzymywania: {ex.Message}");
             }
+        }
+
+        public async Task StopAsync()
+        {
+            Stop();
+
+            var acceptLoop = Interlocked.Exchange(ref _acceptLoopTask, null);
+            if (acceptLoop != null)
+            {
+                try
+                {
+                    await acceptLoop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
+
+            bool lockAcquired = false;
+            try
+            {
+                lockAcquired = await _lock.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
             finally
             {
-                _lock.Release();
+                if (lockAcquired)
+                {
+                    try { _lock.Release(); } catch (ObjectDisposedException) { }
+                }
             }
         }
 
         private async Task AcceptLoopAsync(CancellationToken ct)
         {
-            while (!ct.IsCancellationRequested && _listener != null)
+            while (!ct.IsCancellationRequested)
             {
+                var listener = _listener;
+                if (listener == null) break;
                 try
                 {
-                    var client = await _listener.AcceptTcpClientAsync(ct);
+                    var client = await listener.AcceptTcpClientAsync(ct);
                     if (!await _connectionLimit.WaitAsync(0, ct))
                     {
                         client.Dispose();
@@ -587,12 +667,24 @@ namespace Portal_Studenta.Services
             return -1;
         }
 
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+            await StopAsync().ConfigureAwait(false);
+            try { _lock.Dispose(); } catch (ObjectDisposedException) { }
+            try { _connectionLimit.Dispose(); } catch (ObjectDisposedException) { }
+            GC.SuppressFinalize(this);
+        }
+
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
             Stop();
-            _lock.Dispose();
-            _connectionLimit.Dispose();
-            _cts?.Dispose();
+            try { _lock.Dispose(); } catch (ObjectDisposedException) { }
+            try { _connectionLimit.Dispose(); } catch (ObjectDisposedException) { }
+            GC.SuppressFinalize(this);
         }
     }
 }

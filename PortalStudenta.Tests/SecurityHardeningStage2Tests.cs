@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -170,6 +171,153 @@ namespace PortalStudenta.Tests
             {
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
             }
+        }
+
+        [Fact]
+        public void UsosAuthService_FallbackEncryption_UsesAuthenticatedAesGcmWithRandomNonceAndDetectsTampering()
+        {
+            var key = UsosAuthService.GenerateFallbackKey();
+            var wrongKey = UsosAuthService.GenerateFallbackKey();
+            const string secret = "oauth_token_secret_abc123_żółć";
+
+            string enc1 = UsosAuthService.ProtectTokenFallback(secret, key);
+            string enc2 = UsosAuthService.ProtectTokenFallback(secret, key);
+
+            Assert.StartsWith(UsosAuthService.AuthenticatedFallbackPrefix, enc1);
+            Assert.StartsWith(UsosAuthService.AuthenticatedFallbackPrefix, enc2);
+            // Losowy nonce gwarantuje różne szyfrogramy dla tej samej wartości
+            Assert.NotEqual(enc1, enc2);
+
+            string? plain1 = UsosAuthService.UnprotectTokenFallback(enc1, key, null, out bool needsMigration);
+            Assert.Equal(secret, plain1);
+            Assert.False(needsMigration);
+
+            // Zły klucz -> odrzucenie
+            Assert.Null(UsosAuthService.UnprotectTokenFallback(enc1, wrongKey));
+
+            // Naruszenie tagu / szyfrogramu -> odrzucenie przez uwierzytelniony AES-GCM
+            var raw = Convert.FromBase64String(enc1.Substring(UsosAuthService.AuthenticatedFallbackPrefix.Length));
+            var tamperedCipher = (byte[])raw.Clone();
+            tamperedCipher[^1] ^= 0xFF;
+            Assert.Null(UsosAuthService.UnprotectTokenFallback(
+                UsosAuthService.AuthenticatedFallbackPrefix + Convert.ToBase64String(tamperedCipher),
+                key));
+
+            var tamperedTag = (byte[])raw.Clone();
+            tamperedTag[12] ^= 0x01;
+            Assert.Null(UsosAuthService.UnprotectTokenFallback(
+                UsosAuthService.AuthenticatedFallbackPrefix + Convert.ToBase64String(tamperedTag),
+                key));
+        }
+
+        [Fact]
+        public void UsosAuthService_FallbackEncryption_MigratesLegacyAesCbcPayloadSeamlessly()
+        {
+            const string secret = "legacy_oauth_access_token_xyz";
+            var legacyKey = UsosAuthService.DeriveLegacyMachineFallbackKey("LEGACY_WORKSTATION_01");
+            var newKey = UsosAuthService.GenerateFallbackKey();
+
+            // Zbuduj autentyczny stary szyfrogram AES-CBC z prefiksem ENC:
+            string legacyEncrypted;
+            using (var aes = Aes.Create())
+            {
+                aes.Key = legacyKey;
+                aes.GenerateIV();
+                using var encryptor = aes.CreateEncryptor(aes.Key, aes.IV);
+                var plainBytes = Encoding.UTF8.GetBytes(secret);
+                var cipherBytes = encryptor.TransformFinalBlock(plainBytes, 0, plainBytes.Length);
+                var combined = new byte[aes.IV.Length + cipherBytes.Length];
+                Buffer.BlockCopy(aes.IV, 0, combined, 0, aes.IV.Length);
+                Buffer.BlockCopy(cipherBytes, 0, combined, aes.IV.Length, cipherBytes.Length);
+                legacyEncrypted = UsosAuthService.LegacyFallbackPrefix + Convert.ToBase64String(combined);
+            }
+
+            string? decrypted = UsosAuthService.UnprotectTokenFallback(legacyEncrypted, newKey, legacyKey, out bool needsMigration);
+            Assert.Equal(secret, decrypted);
+            Assert.True(needsMigration);
+
+            // Migracja do nowego ENC2: i weryfikacja bez klucza legacy
+            string upgraded = UsosAuthService.ProtectTokenFallback(decrypted!, newKey);
+            Assert.StartsWith(UsosAuthService.AuthenticatedFallbackPrefix, upgraded);
+
+            string? decryptedUpgraded = UsosAuthService.UnprotectTokenFallback(upgraded, newKey, null, out bool stillNeedsMigration);
+            Assert.Equal(secret, decryptedUpgraded);
+            Assert.False(stillNeedsMigration);
+        }
+
+        [Fact]
+        public async Task LocalNetworkCameraServer_StopAndDisposeAsync_DoNotDeadlockOrThrow()
+        {
+            var server = new LocalNetworkCameraServer();
+            server.Stop();
+            await server.StopAsync();
+            await server.DisposeAsync();
+            server.Dispose(); // idempotentne po DisposeAsync
+        }
+
+        [Fact]
+        public void Stage4Hardening_SourceGuardrails_DisposableHttpAndCancellationWiring()
+        {
+            string? repoRoot = FindRepositoryRoot();
+            Assert.NotNull(repoRoot);
+
+            var apiCs = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/UsosApiService.cs"));
+            Assert.Contains(": IDisposable", apiCs);
+            Assert.Contains("using var request", apiCs);
+            Assert.Contains("using (var response", apiCs);
+            Assert.Contains("CancellationToken cancellationToken = default", apiCs);
+
+            var authCs = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/UsosAuthService.cs"));
+            Assert.Contains(": IDisposable", authCs);
+            Assert.Contains("OnSessionExpired -=", authCs);
+            Assert.Contains("ProtectTokenFallback", authCs);
+            Assert.Contains("UnprotectTokenFallback", authCs);
+
+            var schedCore = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/Schedule/ScheduleService.Core.cs"));
+            Assert.Contains("_diskIoLock.Dispose()", schedCore);
+            Assert.Contains("_loadLock.Dispose()", schedCore);
+
+            var fbCore = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/Firebase/FirebaseService.Core.cs"));
+            Assert.Contains("_subscriptionsPollLock.Dispose()", fbCore);
+
+            var bgSync = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/BackgroundSyncService.cs"));
+            Assert.Contains("_pollsLock.Dispose()", bgSync);
+            Assert.Contains("_usosRefreshLock.Dispose()", bgSync);
+
+            var layout = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Components/Layout/MainLayout.razor"));
+            Assert.Contains("using var response", layout);
+            Assert.DoesNotContain("using var client = new HttpClient", layout);
+
+            var camServer = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/LocalNetworkCameraServer.cs"));
+            Assert.DoesNotContain("_lock.Wait()", camServer);
+
+            var cloudSync = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/Schedule/ScheduleService.CloudSync.cs"));
+            Assert.Contains("CoalescingAsyncRunner", File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/Schedule/ScheduleService.Core.cs")));
+            Assert.Contains("SyncCloudEventsAsync(CancellationToken cancellationToken = default)", cloudSync);
+        }
+
+        private static string? FindRepositoryRoot()
+        {
+            var candidates = new[]
+            {
+                Directory.GetCurrentDirectory(),
+                AppDomain.CurrentDomain.BaseDirectory
+            };
+
+            foreach (var start in candidates)
+            {
+                var dir = new DirectoryInfo(start);
+                while (dir != null)
+                {
+                    if (File.Exists(Path.Combine(dir.FullName, "database.rules.json")))
+                    {
+                        return dir.FullName;
+                    }
+                    dir = dir.Parent;
+                }
+            }
+
+            return null;
         }
     }
 }

@@ -233,6 +233,10 @@ namespace Portal_Studenta.Services
                     if (gTicks > 0) _lastSyncedGroupCloudTicks = gTicks;
                 }
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (ObjectDisposedException)
             {
             }
@@ -253,16 +257,17 @@ namespace Portal_Studenta.Services
         /// Synchronizes notes between current device, user's private cloud (BetweenDevices),
         /// and university group shared notes (SharedWithAll) using Delta Sync timestamp checks.
         /// </summary>
-        public async Task SyncWithCloudAsync(IFirebaseNoteSync firebaseService, string? albumNumber, string? groupCode, bool forceFullSync = false)
+        public async Task SyncWithCloudAsync(IFirebaseNoteSync firebaseService, string? albumNumber, string? groupCode, bool forceFullSync = false, CancellationToken cancellationToken = default)
         {
             if (IsDisposed || firebaseService == null) return;
+            cancellationToken.ThrowIfCancellationRequested();
 
             bool syncLockAcquired = false;
             try
             {
                 syncLockAcquired = forceFullSync
-                    ? await _syncLock.WaitAsync(TimeSpan.FromSeconds(10))
-                    : await _syncLock.WaitAsync(0);
+                    ? await _syncLock.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken)
+                    : await _syncLock.WaitAsync(0, cancellationToken);
             }
             catch (ObjectDisposedException)
             {
@@ -274,7 +279,9 @@ namespace Portal_Studenta.Services
             try
             {
                 if (IsDisposed) return;
+                cancellationToken.ThrowIfCancellationRequested();
                 await EnsureInitializedAsync();
+                cancellationToken.ThrowIfCancellationRequested();
                 long syncStartVersion = Interlocked.Read(ref _localChangeVersion);
                 bool anyChangesApplied = false;
                 bool hadPendingLocal = _hasPendingLocalSyncChanges || !_pendingCloudUploads.IsEmpty;
@@ -287,6 +294,7 @@ namespace Portal_Studenta.Services
                 if (!string.IsNullOrWhiteSpace(albumNumber))
                 {
                     var remoteUserTicks = await firebaseService.GetUserNotesLastModifiedTicksAsync(albumNumber);
+                    cancellationToken.ThrowIfCancellationRequested();
                     bool shouldSyncUser = forceFullSync ||
                                           hadPendingLocal ||
                                           _lastSyncedUserCloudTicks == 0 ||
@@ -298,9 +306,15 @@ namespace Portal_Studenta.Services
                         try
                         {
                             cloudDeletedIds = await firebaseService.GetDeletedNoteIdsFromCloudAsync(albumNumber);
+                            cancellationToken.ThrowIfCancellationRequested();
                             var cloudUserNotes = await firebaseService.GetUserNotesFromCloudAsync(albumNumber);
+                            cancellationToken.ThrowIfCancellationRequested();
                             cloudUserMap = DeduplicateNotesById(cloudUserNotes);
                             userCloudFetched = true;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
                         }
                         catch (Exception ex)
                         {
@@ -315,7 +329,9 @@ namespace Portal_Studenta.Services
 
                 if (!string.IsNullOrWhiteSpace(groupCode))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var remoteGroupTicks = await firebaseService.GetGroupNotesLastModifiedTicksAsync(groupCode);
+                    cancellationToken.ThrowIfCancellationRequested();
                     bool shouldSyncGroup = forceFullSync ||
                                            hadPendingLocal ||
                                            _lastSyncedGroupCloudTicks == 0 ||
@@ -327,9 +343,15 @@ namespace Portal_Studenta.Services
                         try
                         {
                             groupDeletedIds = await firebaseService.GetGroupDeletedNoteIdsFromCloudAsync(groupCode);
+                            cancellationToken.ThrowIfCancellationRequested();
                             var groupNotes = await firebaseService.GetGroupSharedNotesAsync(groupCode);
+                            cancellationToken.ThrowIfCancellationRequested();
                             cloudGroupMap = DeduplicateNotesById(groupNotes);
                             groupCloudFetched = true;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
                         }
                         catch (Exception ex)
                         {
@@ -436,11 +458,17 @@ namespace Portal_Studenta.Services
 
                         if (_pendingCloudUploads.ContainsKey(localNote.Id))
                         {
+                            cancellationToken.ThrowIfCancellationRequested();
                             try
                             {
                                 await firebaseService.SyncNoteToCloudAsync(albumNumber!, localNote);
+                                cancellationToken.ThrowIfCancellationRequested();
                                 await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localNote);
                                 await RemovePendingCloudUploadIfUnchangedAsync(localNote);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                throw;
                             }
                             catch (Exception ex)
                             {
@@ -531,11 +559,17 @@ namespace Portal_Studenta.Services
                                      localMatch.SharingMode == NoteSharingMode.SharedWithAll &&
                                      _pendingCloudUploads.ContainsKey(localMatch.Id))
                             {
+                                cancellationToken.ThrowIfCancellationRequested();
                                 try
                                 {
                                     await firebaseService.ShareNoteToGroupLobbyAsync(groupCode!, localMatch);
+                                    cancellationToken.ThrowIfCancellationRequested();
                                     await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localMatch);
                                     await RemovePendingCloudUploadIfUnchangedAsync(localMatch);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    throw;
                                 }
                                 catch (Exception ex)
                                 {
@@ -565,11 +599,17 @@ namespace Portal_Studenta.Services
 
                         if (_pendingCloudUploads.ContainsKey(localNote.Id))
                         {
+                            cancellationToken.ThrowIfCancellationRequested();
                             try
                             {
                                 await firebaseService.ShareNoteToGroupLobbyAsync(groupCode!, localNote);
+                                cancellationToken.ThrowIfCancellationRequested();
                                 await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, groupCode, localNote);
                                 await RemovePendingCloudUploadIfUnchangedAsync(localNote);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                throw;
                             }
                             catch (Exception ex)
                             {
@@ -596,6 +636,10 @@ namespace Portal_Studenta.Services
                 {
                     OnNotesChanged?.Invoke();
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (ObjectDisposedException)
             {

@@ -223,23 +223,29 @@ namespace Portal_Studenta.Services
             return changed;
         }
 
-        public async Task SyncCloudEventsAsync()
+        public async Task SyncCloudEventsAsync(CancellationToken cancellationToken = default)
         {
-            if (_firebaseService == null) return;
-            if (!IsNetworkAvailable()) return;
-            if (Interlocked.CompareExchange(ref _isCloudSyncing, 1, 0) != 0) return;
+            if (_firebaseService == null || IsDisposed || !IsNetworkAvailable()) return;
+            cancellationToken.ThrowIfCancellationRequested();
+            await _cloudSyncRunner.RunAsync(SyncCloudEventsCoreAsync, cancellationToken).ConfigureAwait(false);
+        }
 
-            try
+        private async Task SyncCloudEventsCoreAsync(CancellationToken cancellationToken)
+        {
+            if (_firebaseService == null || IsDisposed || !IsNetworkAvailable()) return;
+            cancellationToken.ThrowIfCancellationRequested();
+
+            bool hasChanges = false;
+
+            // 1. Synchronizacja wydarzeń i modyfikacji grupy (Starosta/Admin -> widzą wszyscy w grupie)
+            if (_appState != null && !string.IsNullOrEmpty(_appState.GroupCode))
             {
-                bool hasChanges = false;
-
-                // 1. Synchronizacja wydarzeń i modyfikacji grupy (Starosta/Admin -> widzą wszyscy w grupie)
-                if (_appState != null && !string.IsNullOrEmpty(_appState.GroupCode))
+                try
                 {
-                    try
-                    {
-                        var groupEvents = await _firebaseService.TryGetGroupEventsAsync(_appState.GroupCode);
-                        var groupMods = await _firebaseService.TryGetGroupModificationsAsync<LessonModification>(_appState.GroupCode);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var groupEvents = await _firebaseService.TryGetGroupEventsAsync(_appState.GroupCode);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var groupMods = await _firebaseService.TryGetGroupModificationsAsync<LessonModification>(_appState.GroupCode);
 
                         lock (_collectionsLock)
                         {
@@ -394,11 +400,17 @@ namespace Portal_Studenta.Services
                             }
                         }
                     }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
                     catch (Exception ex)
                     {
                         Console.WriteLine($"[ScheduleService] Błąd pobierania zdarzeń grupy: {FirebaseSecurityHelper.FormatSafeError(ex)}");
                     }
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 // 2. Synchronizacja osobistych wydarzeń i modyfikacji (Cross-Device Sync użytkownika)
                 string userKey = GetCurrentUserKey();
@@ -407,6 +419,7 @@ namespace Portal_Studenta.Services
                     try
                     {
                         var personalEvents = await _firebaseService.TryGetPersonalEventsAsync(userKey);
+                        cancellationToken.ThrowIfCancellationRequested();
                         var personalMods = await _firebaseService.TryGetPersonalModificationsAsync<LessonModification>(userKey);
 
                         lock (_collectionsLock)
@@ -514,11 +527,17 @@ namespace Portal_Studenta.Services
                             }
                         }
                     }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
                     catch (Exception ex)
                     {
                         Console.WriteLine($"[ScheduleService] Błąd pobierania danych osobistych użytkownika: {FirebaseSecurityHelper.FormatSafeError(ex)}");
                     }
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (hasChanges)
                 {
@@ -535,11 +554,6 @@ namespace Portal_Studenta.Services
                     _ = _notificationService?.ScheduleUpcomingClassRemindersAsync(reminderSnapshot);
                     OnScheduleLoaded?.Invoke();
                 }
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _isCloudSyncing, 0);
-            }
         }
     }
 }

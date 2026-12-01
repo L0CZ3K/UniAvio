@@ -164,7 +164,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             var grp = AppState.GroupCode;
             if (!string.IsNullOrWhiteSpace(alb) || !string.IsNullOrWhiteSpace(grp))
             {
-                await NoteService.SyncWithCloudAsync(FirebaseService, alb, grp);
+                await NoteService.SyncWithCloudAsync(FirebaseService, alb, grp, cancellationToken: ct);
             }
         }
         catch (OperationCanceledException)
@@ -973,7 +973,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         if (wifiServer != null)
         {
             wifiServer.OnPhotoReceived -= HandlePhotoReceivedFromPhoneAsync;
-            wifiServer.Dispose();
+            await wifiServer.DisposeAsync();
             wifiServer = null;
         }
 

@@ -26,6 +26,7 @@ namespace Portal_Studenta.Services
         private readonly Dictionary<string, DeletionSubscription> _deletionSubscriptions = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<Func<CancellationToken, Task>> _reactivePollCallbacks = new();
         private readonly SemaphoreSlim _subscriptionsPollLock = new(1, 1);
+        private int _disposed;
 
         public string? AuthenticatedUid => _authService?.CurrentUid;
 
@@ -354,10 +355,23 @@ namespace Portal_Studenta.Services
 
         public async Task PollActiveSubscriptionsAsync(CancellationToken cancellationToken = default)
         {
-            if (!await _subscriptionsPollLock.WaitAsync(0, cancellationToken)) return;
+            if (Volatile.Read(ref _disposed) != 0) return;
+
+            bool lockAcquired = false;
+            try
+            {
+                lockAcquired = await _subscriptionsPollLock.WaitAsync(0, cancellationToken);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            if (!lockAcquired) return;
 
             try
             {
+                if (Volatile.Read(ref _disposed) != 0) return;
                 List<MembershipSubscription> membershipSnapshot;
                 lock (_membershipSubscriptions)
                 {
@@ -438,7 +452,13 @@ namespace Portal_Studenta.Services
             }
             finally
             {
-                _subscriptionsPollLock.Release();
+                try
+                {
+                    _subscriptionsPollLock.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             }
         }
 
@@ -462,7 +482,9 @@ namespace Portal_Studenta.Services
 
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             UnsubscribeAllSubscriptions();
+            _subscriptionsPollLock.Dispose();
         }
     }
 }

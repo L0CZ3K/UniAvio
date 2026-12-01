@@ -3,9 +3,10 @@ using System.Text.Json;
 
 namespace Portal_Studenta.Services
 {
-    public class UsosApiService
+    public class UsosApiService : IDisposable
     {
         private readonly HttpClient _httpClient;
+        private int _disposed;
         private static readonly JsonSerializerOptions CaseInsensitiveOptions = new() { PropertyNameCaseInsensitive = true };
 
         public UsosApiService()
@@ -13,13 +14,22 @@ namespace Portal_Studenta.Services
             _httpClient = UsosAuthService.CreateUsosHttpClient();
         }
 
-        public async Task<T?> GetAsync<T>(string endpoint, Dictionary<string, string>? queryParameters = null)
+        public void Dispose()
         {
-            return await GetInternalAsync<T>(endpoint, queryParameters, isRetry: false);
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _httpClient.Dispose();
+            GC.SuppressFinalize(this);
         }
 
-        private async Task<T?> GetInternalAsync<T>(string endpoint, Dictionary<string, string>? queryParameters, bool isRetry)
+        public async Task<T?> GetAsync<T>(string endpoint, Dictionary<string, string>? queryParameters = null, CancellationToken cancellationToken = default)
         {
+            return await GetInternalAsync<T>(endpoint, queryParameters, isRetry: false, cancellationToken);
+        }
+
+        private async Task<T?> GetInternalAsync<T>(string endpoint, Dictionary<string, string>? queryParameters, bool isRetry, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var token = await UsosAuthService.GetTokenAsync("usos_access_token");
             var tokenSecret = await UsosAuthService.GetTokenAsync("usos_access_token_secret");
 
@@ -50,10 +60,10 @@ namespace Portal_Studenta.Services
                     Content = new StringContent(proxyPayload, System.Text.Encoding.UTF8, "application/json")
                 };
 
-                using var proxyResponse = await _httpClient.SendAsync(proxyRequest);
+                using var proxyResponse = await _httpClient.SendAsync(proxyRequest, cancellationToken);
                 if (proxyResponse.IsSuccessStatusCode)
                 {
-                    var json = await proxyResponse.Content.ReadAsStringAsync();
+                    var json = await proxyResponse.Content.ReadAsStringAsync(cancellationToken);
                     return JsonSerializer.Deserialize<T>(json, CaseInsensitiveOptions);
                 }
 
@@ -63,7 +73,7 @@ namespace Portal_Studenta.Services
                     throw new UnauthorizedAccessException("Sesja USOS wygasła lub token został unieważniony. Zaloguj się ponownie.");
                 }
 
-                var proxyError = await proxyResponse.Content.ReadAsStringAsync();
+                var proxyError = await proxyResponse.Content.ReadAsStringAsync(cancellationToken);
                 throw new Exception($"USOS API Error: {proxyResponse.StatusCode} - {proxyError}");
             }
 
@@ -72,39 +82,51 @@ namespace Portal_Studenta.Services
             // Generowanie nagłówka OAuth dla konkretnego żądania (fallback bez proxy)
             string header = UsosAuthService.GenerateOAuthHeader("GET", url, UsosAuthService.ConsumerKey, UsosAuthService.ConsumerSecret, token, tokenSecret, null, null, null);
 
-            var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Add("Authorization", header);
 
-            var response = await _httpClient.SendAsync(request);
-            if (response.Headers.Date.HasValue)
-            {
-                OAuth1Helper.ServerTimeOffsetSeconds = response.Headers.Date.Value.ToUnixTimeSeconds() - DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            }
-            
-            if (response.IsSuccessStatusCode)
-            {
-                var json = await response.Content.ReadAsStringAsync();
-                return JsonSerializer.Deserialize<T>(json, CaseInsensitiveOptions);
-            }
+            bool shouldRetryTimestamp = false;
+            string error;
+            System.Net.HttpStatusCode statusCode;
 
-            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            using (var response = await _httpClient.SendAsync(request, cancellationToken))
             {
-                UsosAuthService.NotifySessionExpired();
-                throw new UnauthorizedAccessException("Sesja USOS wygasła lub token został unieważniony. Zaloguj się ponownie.");
-            }
-
-            var error = await response.Content.ReadAsStringAsync();
-            if (!isRetry && (error.Contains("Expired timestamp", StringComparison.OrdinalIgnoreCase) || error.Contains("timestamp", StringComparison.OrdinalIgnoreCase)))
-            {
-                var match = System.Text.RegularExpressions.Regex.Match(error, @"now\s+(\d+)");
-                if (match.Success && long.TryParse(match.Groups[1].Value, out var serverNow))
+                if (response.Headers.Date.HasValue)
                 {
-                    OAuth1Helper.ServerTimeOffsetSeconds = serverNow - DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    OAuth1Helper.ServerTimeOffsetSeconds = response.Headers.Date.Value.ToUnixTimeSeconds() - DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 }
-                return await GetInternalAsync<T>(endpoint, queryParameters, isRetry: true);
+
+                if (response.IsSuccessStatusCode)
+                {
+                    var json = await response.Content.ReadAsStringAsync(cancellationToken);
+                    return JsonSerializer.Deserialize<T>(json, CaseInsensitiveOptions);
+                }
+
+                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+                {
+                    UsosAuthService.NotifySessionExpired();
+                    throw new UnauthorizedAccessException("Sesja USOS wygasła lub token został unieważniony. Zaloguj się ponownie.");
+                }
+
+                statusCode = response.StatusCode;
+                error = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (!isRetry && (error.Contains("Expired timestamp", StringComparison.OrdinalIgnoreCase) || error.Contains("timestamp", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var match = System.Text.RegularExpressions.Regex.Match(error, @"now\s+(\d+)");
+                    if (match.Success && long.TryParse(match.Groups[1].Value, out var serverNow))
+                    {
+                        OAuth1Helper.ServerTimeOffsetSeconds = serverNow - DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    }
+                    shouldRetryTimestamp = true;
+                }
             }
 
-            throw new Exception($"USOS API Error: {response.StatusCode} - {error}");
+            if (shouldRetryTimestamp)
+            {
+                return await GetInternalAsync<T>(endpoint, queryParameters, isRetry: true, cancellationToken);
+            }
+
+            throw new Exception($"USOS API Error: {statusCode} - {error}");
         }
     }
 }

@@ -160,6 +160,89 @@ namespace Portal_Studenta.Services
                 _timer = null;
                 try { _cts.Dispose(); } catch { }
             }
+            _syncLock.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Koordynator wywołań asynchronicznych z mechanizmem coalescing: nie uruchamia równoległych
+    /// przebiegów operacji, a gdy podczas aktywnego przebiegu nadejdą kolejne żądania, gwarantuje dokładnie
+    /// jedną dodatkową powtórkę po zakończeniu bieżącej pracy.
+    /// </summary>
+    public sealed class CoalescingAsyncRunner
+    {
+        private readonly object _gate = new();
+        private bool _isRunning;
+        private bool _pendingRerun;
+
+        public bool IsRunning
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _isRunning;
+                }
+            }
+        }
+
+        public bool HasPendingRerun
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _pendingRerun;
+                }
+            }
+        }
+
+        public async Task RunAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(operation);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            lock (_gate)
+            {
+                if (_isRunning)
+                {
+                    _pendingRerun = true;
+                    return;
+                }
+
+                _isRunning = true;
+                _pendingRerun = false;
+            }
+
+            try
+            {
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await operation(cancellationToken).ConfigureAwait(false);
+
+                    lock (_gate)
+                    {
+                        if (!_pendingRerun || cancellationToken.IsCancellationRequested)
+                        {
+                            _isRunning = false;
+                            _pendingRerun = false;
+                            return;
+                        }
+
+                        _pendingRerun = false;
+                    }
+                }
+            }
+            catch
+            {
+                lock (_gate)
+                {
+                    _isRunning = false;
+                    _pendingRerun = false;
+                }
+                throw;
+            }
         }
     }
 }

@@ -3,7 +3,9 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace Portal_Studenta.Services
 {
@@ -87,6 +89,123 @@ namespace Portal_Studenta.Services
             };
             client.DefaultRequestHeaders.UserAgent.ParseAdd("UniAvio/1.0");
             return client;
+        }
+
+        public const string AuthenticatedFallbackPrefix = "ENC2:";
+        public const string LegacyFallbackPrefix = "ENC:";
+        private const int GcmNonceSizeBytes = 12;
+        private const int GcmTagSizeBytes = 16;
+
+        public static byte[] GenerateFallbackKey() => RandomNumberGenerator.GetBytes(32);
+
+        public static byte[] DeriveLegacyMachineFallbackKey(string? machineName = null)
+        {
+            return SHA256.HashData(Encoding.UTF8.GetBytes("UniAvio_OAuth_Fallback_Key_v1_" + (machineName ?? Environment.MachineName)));
+        }
+
+        /// <summary>
+        /// Szyfruje token zapasowy za pomocą uwierzytelnionego AES-256-GCM z losowym 96-bitowym nonce.
+        /// Format wyjściowy: <c>ENC2:&lt;Base64(nonce[12] | tag[16] | ciphertext)&gt;</c>.
+        /// </summary>
+        public static string ProtectTokenFallback(string plainText, byte[] key)
+        {
+            if (string.IsNullOrEmpty(plainText) || key == null || key.Length != 32)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                var plainBytes = Encoding.UTF8.GetBytes(plainText);
+                var nonce = RandomNumberGenerator.GetBytes(GcmNonceSizeBytes);
+                var tag = new byte[GcmTagSizeBytes];
+                var cipherBytes = new byte[plainBytes.Length];
+
+                using (var aesGcm = new AesGcm(key, GcmTagSizeBytes))
+                {
+                    aesGcm.Encrypt(nonce, plainBytes, cipherBytes, tag);
+                }
+
+                var combined = new byte[GcmNonceSizeBytes + GcmTagSizeBytes + cipherBytes.Length];
+                Buffer.BlockCopy(nonce, 0, combined, 0, GcmNonceSizeBytes);
+                Buffer.BlockCopy(tag, 0, combined, GcmNonceSizeBytes, GcmTagSizeBytes);
+                Buffer.BlockCopy(cipherBytes, 0, combined, GcmNonceSizeBytes + GcmTagSizeBytes, cipherBytes.Length);
+                return AuthenticatedFallbackPrefix + Convert.ToBase64String(combined);
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        public static string? UnprotectTokenFallback(string? stored, byte[] key, byte[]? legacyKey = null)
+        {
+            return UnprotectTokenFallback(stored, key, legacyKey, out _);
+        }
+
+        /// <summary>
+        /// Deszyfruje token zapasowy w formacie <c>ENC2:</c> (AES-GCM) lub starszym <c>ENC:</c> (AES-CBC),
+        /// sygnalizując potrzebę transparentnej migracji do <c>ENC2:</c> przez <paramref name="needsMigration"/>.
+        /// </summary>
+        public static string? UnprotectTokenFallback(string? stored, byte[] key, byte[]? legacyKey, out bool needsMigration)
+        {
+            needsMigration = false;
+            if (string.IsNullOrEmpty(stored)) return null;
+
+            if (stored.StartsWith(AuthenticatedFallbackPrefix, StringComparison.Ordinal))
+            {
+                if (key == null || key.Length != 32) return null;
+                try
+                {
+                    var raw = Convert.FromBase64String(stored.Substring(AuthenticatedFallbackPrefix.Length));
+                    if (raw.Length < GcmNonceSizeBytes + GcmTagSizeBytes) return null;
+
+                    var nonce = new byte[GcmNonceSizeBytes];
+                    var tag = new byte[GcmTagSizeBytes];
+                    var cipher = new byte[raw.Length - GcmNonceSizeBytes - GcmTagSizeBytes];
+                    var plain = new byte[cipher.Length];
+
+                    Buffer.BlockCopy(raw, 0, nonce, 0, GcmNonceSizeBytes);
+                    Buffer.BlockCopy(raw, GcmNonceSizeBytes, tag, 0, GcmTagSizeBytes);
+                    Buffer.BlockCopy(raw, GcmNonceSizeBytes + GcmTagSizeBytes, cipher, 0, cipher.Length);
+
+                    using var aesGcm = new AesGcm(key, GcmTagSizeBytes);
+                    aesGcm.Decrypt(nonce, cipher, tag, plain);
+                    return Encoding.UTF8.GetString(plain);
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            if (stored.StartsWith(LegacyFallbackPrefix, StringComparison.Ordinal))
+            {
+                if (legacyKey == null || legacyKey.Length != 32) return null;
+                try
+                {
+                    var raw = Convert.FromBase64String(stored.Substring(LegacyFallbackPrefix.Length));
+                    using var aes = Aes.Create();
+                    aes.Key = legacyKey;
+                    var ivLen = aes.BlockSize / 8;
+                    if (raw.Length <= ivLen) return null;
+                    var iv = new byte[ivLen];
+                    var cipher = new byte[raw.Length - ivLen];
+                    Buffer.BlockCopy(raw, 0, iv, 0, ivLen);
+                    Buffer.BlockCopy(raw, ivLen, cipher, 0, cipher.Length);
+                    using var decryptor = aes.CreateDecryptor(aes.Key, iv);
+                    var plainBytes = decryptor.TransformFinalBlock(cipher, 0, cipher.Length);
+                    needsMigration = true;
+                    return Encoding.UTF8.GetString(plainBytes);
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+
+            needsMigration = true;
+            return stored;
         }
     }
 }
