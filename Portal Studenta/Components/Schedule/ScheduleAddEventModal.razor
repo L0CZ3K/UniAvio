@@ -18,7 +18,7 @@
             <div>
                 <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "Start (Date & Time):" : "Początek (Data i godzina):")</label>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                    <input type="date" class="form-control" style="flex: 1.2; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 10px; border-radius: 10px; color-scheme: dark;" @bind="newEvStartDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+                    <input type="date" class="form-control" style="flex: 1.2; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 10px; border-radius: 10px;" @bind="newEvStartDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
                     <div style="display: flex; gap: 4px; align-items: center; flex: 1; min-width: 0;">
                         <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@newEvStartHour" @onchange="OnNewEvStartHourChanged">
                             @for (int h = 0; h < 24; h++)
@@ -40,7 +40,7 @@
             <div>
                 <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "End (Date & Time):" : "Koniec (Data i godzina):")</label>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                    <input type="date" class="form-control" style="flex: 1.2; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 10px; border-radius: 10px; color-scheme: dark;" @bind="newEvEndDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+                    <input type="date" class="form-control" style="flex: 1.2; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 10px; border-radius: 10px;" @bind="newEvEndDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
                     <div style="display: flex; gap: 4px; align-items: center; flex: 1; min-width: 0;">
                         <select class="form-control" style="flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 9px 4px; border-radius: 10px; text-align: center; font-weight: 600;" value="@newEvEndHour" @onchange="OnNewEvEndHourChanged">
                             @for (int h = 0; h < 24; h++)
@@ -79,7 +79,7 @@
 
             @if (HasManagementPrivileges)
             {
-                <div style="background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px;">
+                <div style="background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px;">
                     <label style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 8px;">
                         @(CurrentLang == "en-US" ? "Audience / Visibility:" : "Zasięg wydarzenia:")
                     </label>

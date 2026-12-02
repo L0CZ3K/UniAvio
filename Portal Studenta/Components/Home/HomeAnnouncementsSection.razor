@@ -17,7 +17,11 @@
         @foreach (var announcement in Announcements)
         {
             var isSys = announcement.IsSystem;
-            <div class="news-widget" @onclick="() => OnSelectAnnouncement.InvokeAsync(announcement)">
+            <div class="news-widget"
+                 role="button"
+                 tabindex="0"
+                 @onclick="() => OnSelectAnnouncement.InvokeAsync(announcement)"
+                 @onkeydown="(e) => HandleAnnouncementKeyDown(e, announcement)">
                 <div style="display: flex; gap: 8px; align-items: center; justify-content: space-between;">
                     <div style="display: flex; gap: 8px; align-items: center;">
                         @if (isSys)
@@ -56,4 +60,13 @@ else
     [Parameter] public string CurrentLang { get; set; } = "pl-PL";
     [Parameter] public EventCallback<AnnouncementItem> OnSelectAnnouncement { get; set; }
     [Parameter] public EventCallback OnViewAll { get; set; }
+
+    private Task HandleAnnouncementKeyDown(KeyboardEventArgs e, AnnouncementItem item)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar")
+        {
+            return OnSelectAnnouncement.InvokeAsync(item);
+        }
+        return Task.CompletedTask;
+    }
 }

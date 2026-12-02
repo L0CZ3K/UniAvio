@@ -346,6 +346,33 @@ namespace PortalStudenta.Tests
             Assert.Equal("image/png", rawType);
         }
 
+        [Theory]
+        [InlineData("https://0.0.0.0/", true)]
+        [InlineData("https://0.0.0.0/notes", true)]
+        [InlineData("app://0.0.0.0/", true)]
+        [InlineData("app://0.0.0.0/index.html", true)]
+        [InlineData("HTTPS://0.0.0.0/", true)]
+        [InlineData("http://0.0.0.0/", false)]
+        [InlineData("https://127.0.0.1/", false)]
+        [InlineData("https://example.com/", false)]
+        [InlineData("https://0.0.0.0.evil.com/", false)]
+        [InlineData("", false)]
+        [InlineData(null, false)]
+        public void WebViewPermissionHelper_IsTrustedBlazorOrigin_AllowsOnlyLocalBlazorOrigin(string? url, bool expected)
+        {
+            Assert.Equal(expected, WebViewPermissionHelper.IsTrustedBlazorOrigin(url));
+        }
+
+        [Fact]
+        public void WebViewPermissionHelper_IsTrustedBlazorOrigin_SchemeAndHostOverload()
+        {
+            Assert.True(WebViewPermissionHelper.IsTrustedBlazorOrigin("https", "0.0.0.0"));
+            Assert.True(WebViewPermissionHelper.IsTrustedBlazorOrigin("app", "0.0.0.0"));
+            Assert.False(WebViewPermissionHelper.IsTrustedBlazorOrigin("http", "0.0.0.0"));
+            Assert.False(WebViewPermissionHelper.IsTrustedBlazorOrigin("https", "localhost"));
+            Assert.False(WebViewPermissionHelper.IsTrustedBlazorOrigin(null, "0.0.0.0"));
+        }
+
         private static string? FindRepositoryRoot()
         {
             var candidates = new[]

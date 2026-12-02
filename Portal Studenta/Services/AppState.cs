@@ -10,6 +10,7 @@ namespace Portal_Studenta.Services
         private string _academicTermStart = "";
         private string _groupCode = "";
         private string _language = "pl-PL";
+        private bool _isLightMode = false;
 
         public UserRole Role
         {
@@ -40,6 +41,20 @@ namespace Portal_Studenta.Services
                 {
                     _language = value;
                     Preferences.Default.Set("app_lang", value);
+                    NotifyStateChanged();
+                }
+            }
+        }
+
+        public bool IsLightMode
+        {
+            get => _isLightMode;
+            set
+            {
+                if (_isLightMode != value)
+                {
+                    _isLightMode = value;
+                    Preferences.Default.Set("app_lightmode", value);
                     NotifyStateChanged();
                 }
             }
@@ -126,6 +141,7 @@ namespace Portal_Studenta.Services
             _academicTermStart = Preferences.Default.Get("app_academic_term_start", "");
             _groupCode = Preferences.Default.Get("app_groupcode", "");
             _language = Preferences.Default.Get("app_lang", "pl-PL");
+            _isLightMode = Preferences.Default.Get("app_lightmode", false);
         }
 
         public bool IsWeekEven(DateTime weekDate)
@@ -146,6 +162,8 @@ namespace Portal_Studenta.Services
             }
             catch {}
         }
+
+        public void SetLightMode(bool isLight) => IsLightMode = isLight;
 
         public void SetUserRole(UserRole role)
         {

@@ -33,12 +33,12 @@
         </div>
 
         <div style="padding: 0 12px 10px;">
-            <button type="button" class="sidebar-item" style="width: 100%; justify-content: space-between; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);" @onclick="OpenGlobalSearch">
+            <button type="button" class="sidebar-item" style="width: 100%; justify-content: space-between; background: var(--input-bg); border: 1px solid var(--border-color);" @onclick="OpenGlobalSearch">
                 <span style="display: flex; align-items: center; gap: 10px;">
                     <span style="font-size: 0.95rem;">🔍</span>
                     <span class="sidebar-label">@AppState.T("Szukaj...", "Search...")</span>
                 </span>
-                <span style="font-size: 0.68rem; opacity: 0.6; border: 1px solid rgba(255,255,255,0.18); border-radius: 5px; padding: 1px 5px;">⌘K</span>
+                <span style="font-size: 0.68rem; color: var(--text-muted); border: 1px solid var(--border-color); border-radius: 5px; padding: 1px 5px;">⌘K</span>
             </button>
         </div>
 
@@ -253,6 +253,12 @@
         {
             try
             {
+                var savedLightMode = await JS.InvokeAsync<string?>("localStorage.getItem", "app_lightmode");
+                if (!string.IsNullOrEmpty(savedLightMode))
+                {
+                    AppState.SetLightMode(savedLightMode == "true");
+                }
+
                 _layoutDotNetRef = DotNetObjectReference.Create(this);
                 await JS.InvokeVoidAsync("registerGlobalSearchShortcut", _layoutDotNetRef);
             }

@@ -325,9 +325,10 @@ namespace Portal_Studenta.Services
             display: block;
             page-break-inside: avoid;
         }
-        .notes-code-card {
-            background: #0f172a;
-            color: #f8fafc;
+        .notes-code-card, .code-block-wrapper {
+            background: #f6f8fa;
+            color: #24292f;
+            border: 1px solid #d0d7de;
             border-radius: 8px;
             padding: 12px 16px;
             margin: 14px 0;
@@ -336,17 +337,24 @@ namespace Portal_Studenta.Services
             line-height: 1.5;
             page-break-inside: avoid;
         }
-        .notes-code-card pre {
+        .notes-code-card pre, .code-block-wrapper pre {
             margin: 0;
             white-space: pre-wrap;
             word-break: break-word;
         }
-        .notes-code-card code {
+        .notes-code-card code, .code-block-wrapper code {
             font-family: inherit;
         }
-        .code-header-actions, .code-lang-select {
+        .notes-code-header, .code-block-header, .code-header-actions, .code-lang-select {
             display: none !important;
         }
+        .tok-kw { color: #0000ff; font-weight: 600; }
+        .tok-type { color: #267f99; }
+        .tok-str { color: #a31515; }
+        .tok-com { color: #008000; font-style: italic; }
+        .tok-num { color: #098658; }
+        .tok-fn { color: #795e26; }
+        .tok-preproc { color: #af00db; }
         .notes-checklist-item {
             display: flex;
             align-items: center;
@@ -466,9 +474,10 @@ namespace Portal_Studenta.Services
             display: block;
             page-break-inside: avoid;
         }
-        .notes-code-card {
-            background: #0f172a;
-            color: #f8fafc;
+        .notes-code-card, .code-block-wrapper {
+            background: #f6f8fa;
+            color: #24292f;
+            border: 1px solid #d0d7de;
             border-radius: 8px;
             padding: 12px 16px;
             margin: 14px 0;
@@ -476,7 +485,14 @@ namespace Portal_Studenta.Services
             font-size: 12px;
             page-break-inside: avoid;
         }
-        .code-header-actions, .code-lang-select { display: none !important; }";
+        .notes-code-header, .code-block-header, .code-header-actions, .code-lang-select { display: none !important; }
+        .tok-kw { color: #0000ff; font-weight: 600; }
+        .tok-type { color: #267f99; }
+        .tok-str { color: #a31515; }
+        .tok-com { color: #008000; font-style: italic; }
+        .tok-num { color: #098658; }
+        .tok-fn { color: #795e26; }
+        .tok-preproc { color: #af00db; }";
 
         private static async Task<string> EmbedVerifiedAttachmentsAsync(
             string contentHtml,

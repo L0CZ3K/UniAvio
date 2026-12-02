@@ -1498,5 +1498,76 @@ namespace PortalStudenta.Tests
             Assert.True(longSnippet.Length <= 41);
             Assert.EndsWith("…", longSnippet);
         }
+
+        [Fact]
+        public void Sanitize_PreservesCodeSyntaxTokenSpans_AndStripsUnsafeTags()
+        {
+            var html =
+                "<div class=\"notes-code-card code-block-wrapper\" contenteditable=\"false\" data-lang=\"C#\">" +
+                "<div class=\"notes-code-header code-block-header\" contenteditable=\"false\">" +
+                "<div class=\"code-header-left\"><select class=\"code-lang-select\"><option value=\"C#\" selected>C#</option></select></div>" +
+                "<div class=\"code-header-actions\"><button type=\"button\" class=\"code-format-btn\" title=\"Koloruj\" aria-label=\"Koloruj\"></button></div>" +
+                "</div>" +
+                "<pre contenteditable=\"false\"><code contenteditable=\"true\" spellcheck=\"false\">" +
+                "<span class=\"tok-preproc\">#region Demo</span>\n" +
+                "<span class=\"tok-com\">// komentarz</span>\n" +
+                "<span class=\"tok-kw\">public</span> <span class=\"tok-type\">Task</span> <span class=\"tok-fn\">Run</span>() { <span class=\"tok-kw\">var</span> s = <span class=\"tok-str\">\"ok\"</span>; <span class=\"tok-kw\">return</span> <span class=\"tok-num\">42</span>; }" +
+                "</code></pre></div>" +
+                "<svg onload=\"alert(1)\"><script>evil()</script></svg>";
+
+            var sanitized = NoteHtmlSanitizer.Sanitize(html);
+
+            Assert.Contains("tok-kw", sanitized);
+            Assert.Contains("tok-type", sanitized);
+            Assert.Contains("tok-str", sanitized);
+            Assert.Contains("tok-com", sanitized);
+            Assert.Contains("tok-num", sanitized);
+            Assert.Contains("tok-fn", sanitized);
+            Assert.Contains("tok-preproc", sanitized);
+            Assert.Contains("aria-label=\"Koloruj\"", sanitized);
+            Assert.DoesNotContain("<svg", sanitized, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("<script", sanitized, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("onload=", sanitized, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public void CreatePlainTextSnippet_AndStripHtml_ExcludeCodeBlockHeadersAndLanguageOptions()
+        {
+            var noteHtml =
+                "<div class=\"notes-code-card code-block-wrapper\" contenteditable=\"false\" data-lang=\"C#\">" +
+                "<div class=\"notes-code-header code-block-header\" contenteditable=\"false\">" +
+                "<div class=\"code-header-left\" contenteditable=\"false\">" +
+                "<select class=\"code-lang-select\" contenteditable=\"false\">" +
+                "<option value=\"C#\" selected>C#</option>" +
+                "<option value=\"C++\">C / C++</option>" +
+                "<option value=\"Python\">Python</option>" +
+                "<option value=\"JavaScript\">JS / TS</option>" +
+                "<option value=\"SQL\">SQL</option>" +
+                "<option value=\"HTML\">HTML / CSS</option>" +
+                "<option value=\"JSON\">JSON</option>" +
+                "<option value=\"Bash\">Bash</option>" +
+                "</select></div>" +
+                "<div class=\"code-header-actions\" contenteditable=\"false\">" +
+                "<button type=\"button\" class=\"code-format-btn\" title=\"Koloruj\">Gotowe</button>" +
+                "<button type=\"button\" class=\"code-copy-btn\" title=\"Kopiuj\">Kopiuj</button>" +
+                "</div></div>" +
+                "<pre><code>Console.WriteLine(123);</code></pre>" +
+                "</div><p>Podsumowanie algorytmu BFS</p>";
+
+            var snippet = NoteHtmlSanitizer.CreatePlainTextSnippet(noteHtml, 120);
+            var stripped = NoteHtmlSanitizer.StripHtml(noteHtml);
+
+            Assert.DoesNotContain("Python", snippet);
+            Assert.DoesNotContain("SQL", snippet);
+            Assert.DoesNotContain("Bash", snippet);
+            Assert.DoesNotContain("Gotowe", snippet);
+            Assert.DoesNotContain("Kopiuj", snippet);
+            Assert.Contains("Console.WriteLine(123);", snippet);
+            Assert.Contains("Podsumowanie algorytmu BFS", snippet);
+
+            Assert.DoesNotContain("Python", stripped);
+            Assert.DoesNotContain("Kopiuj", stripped);
+            Assert.Contains("Podsumowanie algorytmu BFS", stripped);
+        }
     }
 }

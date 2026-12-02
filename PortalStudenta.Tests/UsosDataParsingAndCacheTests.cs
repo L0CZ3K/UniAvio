@@ -27,7 +27,18 @@ namespace PortalStudenta.Tests
         [InlineData("Lektorat", "LEKT")]
         [InlineData("Lektorat j. angielskiego", "LEKT")]
         [InlineData("Foreign language", "LEKT")]
-        [InlineData("Seminarium magisterskie", "Seminarium magisterskie")]
+        [InlineData("Seminarium magisterskie", "SEM")]
+        [InlineData("Seminar", "SEM")]
+        [InlineData("Konwersatorium", "KONW")]
+        [InlineData("Conversatory", "KONW")]
+        [InlineData("Wychowanie fizyczne", "WF")]
+        [InlineData("Physical education", "WF")]
+        [InlineData("WF", "WF")]
+        [InlineData("Egzamin", "EGZ")]
+        [InlineData("Exam", "EGZ")]
+        [InlineData("Kolokwium", "KOL")]
+        [InlineData("Colloquium", "KOL")]
+        [InlineData("Computer Networks", "Computer Networks")]
         [InlineData("", "INNE")]
         [InlineData("   ", "INNE")]
         [InlineData(null, "INNE")]
@@ -238,7 +249,15 @@ namespace PortalStudenta.Tests
         [InlineData("LAB", false, false, "#1b4d24", "#22c55e")]
         [InlineData("CW", false, false, "#24522a", "#4ade80")]
         [InlineData("LEKT", false, false, "#854d0e", "#f59e0b")]
-        [InlineData("PROJ", false, false, "#7c2d12", "#fb923c")]
+        [InlineData("PROJ", false, false, "#312e81", "#6366f1")]
+        [InlineData("SEM", false, false, "#164e63", "#06b6d4")]
+        [InlineData("Seminarium", false, false, "#164e63", "#06b6d4")]
+        [InlineData("KONW", false, false, "#831843", "#ec4899")]
+        [InlineData("Konwersatorium", false, false, "#831843", "#ec4899")]
+        [InlineData("WF", false, false, "#365314", "#84cc16")]
+        [InlineData("Wychowanie fizyczne", false, false, "#365314", "#84cc16")]
+        [InlineData("EGZ", false, false, "#7f1d1d", "#ef4444")]
+        [InlineData("KOL", false, false, "#7f1d1d", "#ef4444")]
         [InlineData("STAR", false, false, "#581c87", "#c084fc")]
         [InlineData("WŁASNE", false, false, "#1e3a8a", "#60a5fa")]
         [InlineData("WYK", true, false, "#7f1d1d", "#ef4444")]
@@ -336,6 +355,84 @@ namespace PortalStudenta.Tests
                 Thread.CurrentThread.CurrentCulture = originalCulture;
                 Thread.CurrentThread.CurrentUICulture = originalUiCulture;
             }
+        }
+
+        [Theory]
+        [InlineData("PROJ", "accent-proj", "type-pill proj", "cal-proj", "var(--color-proj, #6366f1)")]
+        [InlineData("Seminarium dyplomowe", "accent-sem", "type-pill sem", "cal-sem", "var(--color-sem, #06b6d4)")]
+        [InlineData("Konwersatorium", "accent-konw", "type-pill konw", "cal-konw", "var(--color-konw, #ec4899)")]
+        [InlineData("Wychowanie fizyczne", "accent-wf", "type-pill wf", "cal-wf", "var(--color-wf, #84cc16)")]
+        [InlineData("EGZ", "accent-egz", "type-pill egz", "cal-egz", "var(--color-egz, #ef4444)")]
+        [InlineData("Kolokwium", "accent-egz", "type-pill egz", "cal-egz", "var(--color-egz, #ef4444)")]
+        public void ScheduleTypeStylingHelpers_MapAllUsosTypesConsistently(
+            string rawType,
+            string expAccent,
+            string expPill,
+            string expCalClass,
+            string expBorder)
+        {
+            var lesson = new Lesson { Type = rawType };
+            Assert.Equal(expAccent, ScheduleLogic.GetLessonAccentClass(lesson));
+            Assert.Equal(expPill, ScheduleLogic.GetLessonTypePillClass(lesson.Type));
+            Assert.Equal(expCalClass, ScheduleLogic.GetCalendarEventCssClass(lesson.Type, isHighPriority: false, isPersonal: false));
+            Assert.Equal(expBorder, ScheduleLogic.GetLessonBorderColor(lesson));
+        }
+
+        [Fact]
+        public void ChangesModeGuard_LocksWithoutGroup_AndPreservesPersonalEventsOnly()
+        {
+            Assert.False(ScheduleLogic.IsChangesModeAvailable(null));
+            Assert.False(ScheduleLogic.IsChangesModeAvailable("   "));
+            Assert.False(ScheduleLogic.ResolveEffectiveShowModified(requestedShowModified: true, groupCode: ""));
+
+            Assert.True(ScheduleLogic.IsChangesModeAvailable("INF-2A"));
+            Assert.True(ScheduleLogic.ResolveEffectiveShowModified(requestedShowModified: true, groupCode: "INF-2A"));
+            Assert.False(ScheduleLogic.ResolveEffectiveShowModified(requestedShowModified: false, groupCode: "INF-2A"));
+
+            var usosLesson = new Lesson
+            {
+                Id = 1,
+                Title = "Algorytmy",
+                Type = "WYK",
+                Start = new DateTime(2026, 10, 15, 10, 0, 0),
+                End = new DateTime(2026, 10, 15, 11, 30, 0),
+                HasTask = true,
+                IsTaskOrExamGlobal = false
+            };
+            var personalEvent = new Lesson
+            {
+                Id = 2,
+                Title = "Konsultacje prywatne",
+                Type = "WŁASNE",
+                IsPersonal = true,
+                Start = new DateTime(2026, 10, 15, 12, 0, 0),
+                End = new DateTime(2026, 10, 15, 13, 0, 0)
+            };
+            var groupStarEvent = new Lesson
+            {
+                Id = 3,
+                Title = "Zebranie roku",
+                Type = "STAR",
+                IsPersonal = false,
+                Start = new DateTime(2026, 10, 15, 14, 0, 0),
+                End = new DateTime(2026, 10, 15, 15, 0, 0)
+            };
+
+            var customEvents = new List<Lesson> { personalEvent, groupStarEvent };
+
+            var withoutGroup = ScheduleLogic.SelectScheduleEvents(new[] { usosLesson }, customEvents, showModified: true, hasGroup: false);
+            Assert.Equal(2, withoutGroup.Count);
+            Assert.Contains(usosLesson, withoutGroup);
+            Assert.Contains(personalEvent, withoutGroup);
+            Assert.DoesNotContain(groupStarEvent, withoutGroup);
+
+            var withGroupChanges = ScheduleLogic.SelectScheduleEvents(new[] { usosLesson }, customEvents, showModified: true, hasGroup: true);
+            Assert.Equal(3, withGroupChanges.Count);
+            Assert.Contains(groupStarEvent, withGroupChanges);
+
+            var withGroupRawUsos = ScheduleLogic.SelectScheduleEvents(new[] { usosLesson }, customEvents, showModified: false, hasGroup: true);
+            Assert.Single(withGroupRawUsos);
+            Assert.Contains(usosLesson, withGroupRawUsos);
         }
     }
 }

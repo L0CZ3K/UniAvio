@@ -70,7 +70,7 @@
                         <div class="lesson-item-row @(isSelected ? "active" : "")" @onclick="() => SelectLesson(l)">
                             <div style="display: flex; flex-direction: column; gap: 3px; overflow: hidden; flex: 1; min-width: 0;">
                                 <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
-                                    <span class="lesson-type-badge badge-@l.Type" style="flex-shrink: 0;">@l.Type</span>
+                                    <span class="lesson-type-badge badge-@ScheduleLogic.ParseClassType(l.Type)" style="flex-shrink: 0;">@l.Type</span>
                                     <strong style="color: var(--text-main); font-size: 0.92rem; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; min-width: 0;">
                                         @l.Title
                                     </strong>
@@ -106,7 +106,7 @@
             <div class="selected-lesson-card highlight">
                 <div style="flex: 1; min-width: 0; overflow: hidden;">
                     <div class="lesson-meta-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                        <span class="lesson-type-badge badge-@selectedLesson.Type" style="flex-shrink: 0;">@selectedLesson.Type</span>
+                        <span class="lesson-type-badge badge-@ScheduleLogic.ParseClassType(selectedLesson.Type)" style="flex-shrink: 0;">@selectedLesson.Type</span>
                         <span style="overflow: hidden; text-overflow: ellipsis;">@selectedLesson.Title</span>
                         @if (selectedLesson.IsCanceled)
                         {

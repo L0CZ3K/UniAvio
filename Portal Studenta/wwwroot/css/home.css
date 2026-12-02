@@ -25,7 +25,7 @@
 
 .home-dashboard .schedule-flow-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
     gap: 14px;
 }
 
@@ -37,15 +37,25 @@
 
 /* Skeleton na Pulpicie */
 .home-dashboard .skeleton-card {
-    background: linear-gradient(90deg, var(--card-bg) 25%, var(--border-color) 50%, var(--card-bg) 75%);
-    background-size: 200% 100%;
-    animation: homeSkeletonPulse 1.5s infinite ease-in-out;
+    position: relative;
+    overflow: hidden;
+    background: var(--card-bg);
     border-radius: var(--radius);
     border: 1px solid var(--border-color);
     margin-bottom: 12px;
 }
 
-@keyframes homeSkeletonPulse {
-    0% { background-position: -200%; }
-    100% { background-position: 200%; }
+.home-dashboard .skeleton-card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, var(--hover-bg), transparent);
+    animation: homeSkeletonShimmer 1.5s infinite ease-in-out;
+    pointer-events: none;
+}
+
+@keyframes homeSkeletonShimmer {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
 }

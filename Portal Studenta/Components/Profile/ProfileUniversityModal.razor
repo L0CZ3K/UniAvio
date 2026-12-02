@@ -39,10 +39,14 @@
                 @foreach (var uni in FilteredUnis)
                 {
                     var isSelected = SelectedUni.Code.Equals(uni.Code, StringComparison.OrdinalIgnoreCase);
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-radius: 12px; background: var(--input-bg); border: 1px solid @(isSelected ? "var(--primary-color)" : "var(--border-color)"); cursor: @(uni.IsSupported ? "pointer" : "not-allowed"); opacity: @(uni.IsSupported ? "1" : "0.6"); transition: all 0.15s ease;"
-                         @onclick="() => HandleUniversityClickAsync(uni)">
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border-radius: 12px; background: var(--input-bg); border: 1px solid @(isSelected ? "var(--primary-color)" : "var(--border-color)"); cursor: @(uni.IsSupported ? "pointer" : "not-allowed"); opacity: @(uni.IsSupported ? "1" : "0.6"); transition: border-color 0.15s ease, background-color 0.15s ease;"
+                         role="button"
+                         tabindex="@(uni.IsSupported ? "0" : "-1")"
+                         aria-disabled="@(!uni.IsSupported)"
+                         @onclick="() => HandleUniversityClickAsync(uni)"
+                         @onkeydown="(e) => HandleUniversityKeyDown(e, uni)">
                         <div style="display: flex; flex-direction: column; gap: 2px;">
-                            <span style="font-weight: 600; color: var(--text-main); font-size: 0.95rem;">@uni.FullName</span>
+                            <span style="font-weight: 600; color: var(--text-main); font-size: 0.95rem;">@uni.GetLocalizedName(CurrentLang)</span>
                             <span style="font-size: 0.78rem; color: var(--text-muted);">@uni.Cities</span>
                         </div>
                         <div style="display: flex; align-items: center; gap: 8px;">
@@ -90,11 +94,21 @@
         return OnSelectUniversity.InvokeAsync(uni);
     }
 
+    private Task HandleUniversityKeyDown(KeyboardEventArgs e, UniversityInfo uni)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar")
+        {
+            return HandleUniversityClickAsync(uni);
+        }
+        return Task.CompletedTask;
+    }
+
     private IEnumerable<UniversityInfo> FilteredUnis =>
         string.IsNullOrWhiteSpace(uniSearchQuery)
             ? AvailableUnis
             : AvailableUnis.Where(u =>
                 (u.FullName?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (u.FullNameEn?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
                 (u.ShortName?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
                 (u.Code?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
                 (u.Cities?.Contains(uniSearchQuery, StringComparison.OrdinalIgnoreCase) ?? false));

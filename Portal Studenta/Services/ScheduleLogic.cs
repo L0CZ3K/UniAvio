@@ -337,19 +337,237 @@ namespace Portal_Studenta.Services
         }
 
         /// <summary>
-        /// Tłumaczy pełną nazwę typu zajęć z USOS na standaryzowany skrót (WYK, CW, LAB, PROJ, LEKT).
+        /// Określa, czy tryb "Zmiany" (współdzielone zmiany grupy Starosty) jest dostępny dla bieżącego użytkownika.
+        /// Wymaga przypisania do grupy (niepusty kod grupy).
+        /// </summary>
+        public static bool IsChangesModeAvailable(string? groupCode)
+            => !string.IsNullOrWhiteSpace(groupCode);
+
+        /// <summary>
+        /// Wylicza efektywny stan przełącznika "Zmiany" — gdy student nie należy do żadnej grupy, wymusza tryb USOS (<c>false</c>).
+        /// </summary>
+        public static bool ResolveEffectiveShowModified(bool requestedShowModified, string? groupCode)
+            => IsChangesModeAvailable(groupCode) && requestedShowModified;
+
+        /// <summary>
+        /// Wybiera właściwy zestaw zajęć i wydarzeń dla widoku Planu/Panelu w zależności od trybu oraz członkostwa w grupie:
+        /// z grupą i trybem Zmiany zwraca plan + wszystkie wydarzenia własne i grupowe;
+        /// bez grupy wymusza tryb USOS z zachowaniem prywatnych wydarzeń studenta (<see cref="Lesson.IsPersonal"/>), wykluczając grupowe <c>STAR</c>;
+        /// z grupą w trybie USOS zwraca czysty plan z USOS bez wydarzeń grupowych/własnych.
+        /// </summary>
+        public static List<Lesson> SelectScheduleEvents(
+            IEnumerable<Lesson>? usosLessons,
+            IEnumerable<Lesson>? customEvents,
+            bool showModified,
+            bool hasGroup)
+        {
+            var baseList = usosLessons != null
+                ? usosLessons.Where(l => l != null)
+                : Enumerable.Empty<Lesson>();
+
+            if (hasGroup && showModified)
+            {
+                var custom = customEvents != null ? customEvents.Where(c => c != null) : Enumerable.Empty<Lesson>();
+                return baseList.Concat(custom).OrderBy(l => l.Start).ToList();
+            }
+
+            if (!hasGroup)
+            {
+                var personalOnly = customEvents != null
+                    ? customEvents.Where(c => c != null && c.IsPersonal && !string.Equals(c.Type, "STAR", StringComparison.OrdinalIgnoreCase))
+                    : Enumerable.Empty<Lesson>();
+                return baseList.Concat(personalOnly).OrderBy(l => l.Start).ToList();
+            }
+
+            return baseList.ToList();
+        }
+
+        /// <summary>
+        /// Tłumaczy pełną nazwę typu zajęć z USOS na standaryzowany skrót
+        /// (<c>WYK</c>, <c>CW</c>, <c>LAB</c>, <c>PROJ</c>, <c>SEM</c>, <c>KONW</c>, <c>WF</c>, <c>LEKT</c>, <c>EGZ</c>, <c>KOL</c>).
         /// </summary>
         public static string ParseClassType(string? classtypeName)
         {
             if (string.IsNullOrWhiteSpace(classtypeName)) return "INNE";
 
-            if (classtypeName.Contains("Wykład", StringComparison.OrdinalIgnoreCase) || classtypeName.Contains("Lecture", StringComparison.OrdinalIgnoreCase)) return "WYK";
-            if (classtypeName.Contains("Ćwiczenia", StringComparison.OrdinalIgnoreCase) || classtypeName.Contains("Exercise", StringComparison.OrdinalIgnoreCase)) return "CW";
-            if (classtypeName.Contains("Laboratorium", StringComparison.OrdinalIgnoreCase) || classtypeName.Contains("Lab", StringComparison.OrdinalIgnoreCase)) return "LAB";
-            if (classtypeName.Contains("Projekt", StringComparison.OrdinalIgnoreCase) || classtypeName.Contains("Project", StringComparison.OrdinalIgnoreCase)) return "PROJ";
-            if (classtypeName.Contains("Lektorat", StringComparison.OrdinalIgnoreCase) || classtypeName.Contains("Foreign language", StringComparison.OrdinalIgnoreCase)) return "LEKT";
+            var raw = classtypeName.Trim();
+            if (raw.Equals("STAR", StringComparison.OrdinalIgnoreCase)) return "STAR";
+            if (raw.Equals("WŁASNE", StringComparison.OrdinalIgnoreCase) || raw.Equals("WLASNE", StringComparison.OrdinalIgnoreCase)) return "WŁASNE";
 
-            return classtypeName.Trim();
+            if (raw.Contains("Wykład", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Wyklad", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Lecture", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("WYK", StringComparison.OrdinalIgnoreCase))
+            {
+                return "WYK";
+            }
+
+            if (raw.Contains("Ćwiczenia", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Cwiczenia", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Exercise", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Tutorial", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Practical", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("CW", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("ĆW", StringComparison.OrdinalIgnoreCase))
+            {
+                return "CW";
+            }
+
+            if (raw.Contains("Laboratorium", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Laboratory", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Lab", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("LAB", StringComparison.OrdinalIgnoreCase))
+            {
+                return "LAB";
+            }
+
+            if (raw.Contains("Projekt", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Project", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("PROJ", StringComparison.OrdinalIgnoreCase))
+            {
+                return "PROJ";
+            }
+
+            if (raw.Contains("Seminarium", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Proseminarium", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Seminar", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Proseminar", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("SEM", StringComparison.OrdinalIgnoreCase))
+            {
+                return "SEM";
+            }
+
+            if (raw.Contains("Konwersatorium", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Conversatory", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Discussion", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("KONW", StringComparison.OrdinalIgnoreCase))
+            {
+                return "KONW";
+            }
+
+            if (raw.Contains("Wychowanie fizyczne", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Physical education", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Zajęcia sportowe", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Zajecia sportowe", StringComparison.OrdinalIgnoreCase)
+                || Regex.IsMatch(raw, @"\b(?:WF|PE|Sport|Sports)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                return "WF";
+            }
+
+            if (raw.Contains("Lektorat", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Foreign language", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Language course", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Język obcy", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("LEKT", StringComparison.OrdinalIgnoreCase))
+            {
+                return "LEKT";
+            }
+
+            if (raw.Contains("Egzamin", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Exam", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("EGZ", StringComparison.OrdinalIgnoreCase))
+            {
+                return "EGZ";
+            }
+
+            if (raw.Contains("Kolokwium", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("Colloquium", StringComparison.OrdinalIgnoreCase)
+                || raw.Equals("KOL", StringComparison.OrdinalIgnoreCase))
+            {
+                return "KOL";
+            }
+
+            return raw;
+        }
+
+        /// <summary>
+        /// Zwraca spójny identyfikator klasy CSS dla typu zajęć
+        /// (<c>wyklad</c>, <c>cw</c>, <c>lab</c>, <c>proj</c>, <c>sem</c>, <c>konw</c>, <c>wf</c>, <c>lekt</c>, <c>egz</c>, <c>star</c>, <c>personal</c>, <c>other</c>).
+        /// </summary>
+        public static string GetLessonTypeSlug(string? type)
+        {
+            var code = ParseClassType(type).ToUpperInvariant();
+            return code switch
+            {
+                "WYK" => "wyklad",
+                "CW" => "cw",
+                "LAB" => "lab",
+                "PROJ" => "proj",
+                "SEM" => "sem",
+                "KONW" => "konw",
+                "WF" => "wf",
+                "LEKT" => "lekt",
+                "EGZ" or "KOL" => "egz",
+                "STAR" => "star",
+                "WŁASNE" or "WLASNE" => "personal",
+                _ => "other"
+            };
+        }
+
+        /// <summary>
+        /// Zwraca klasę CSS paska akcentu dla karty zajęć (<c>.event-widget.accent-*</c>).
+        /// </summary>
+        public static string GetLessonAccentClass(Lesson? lesson)
+        {
+            if (lesson == null) return string.Empty;
+            if (lesson.IsHighPriority || lesson.HasExam) return "accent-danger";
+
+            var slug = GetLessonTypeSlug(lesson.Type);
+            if (slug == "other")
+            {
+                return lesson.IsPersonal ? "accent-personal" : string.Empty;
+            }
+            return $"accent-{slug}";
+        }
+
+        /// <summary>
+        /// Zwraca klasy CSS dla pigułki typu zajęć (<c>type-pill *</c>).
+        /// </summary>
+        public static string GetLessonTypePillClass(string? type)
+        {
+            var slug = GetLessonTypeSlug(type);
+            return slug == "other" ? "type-pill" : $"type-pill {slug}";
+        }
+
+        /// <summary>
+        /// Zwraca zmienną CSS koloru obramowania/akcentu przypisaną do typu zajęć.
+        /// </summary>
+        public static string GetLessonBorderColor(Lesson? lesson)
+        {
+            if (lesson == null) return "var(--border-color, #334155)";
+            if (lesson.IsHighPriority || lesson.HasExam) return "var(--danger-color)";
+
+            var slug = GetLessonTypeSlug(lesson.Type);
+            return slug switch
+            {
+                "wyklad" => "var(--color-wyklad, #0A84FF)",
+                "cw" => "var(--color-cwiczenia, #FF9F0A)",
+                "lab" => "var(--color-lab, #30D158)",
+                "proj" => "var(--color-proj, #6366f1)",
+                "sem" => "var(--color-sem, #06b6d4)",
+                "konw" => "var(--color-konw, #ec4899)",
+                "wf" => "var(--color-wf, #84cc16)",
+                "lekt" => "var(--color-lekt, #FF375F)",
+                "egz" => "var(--color-egz, #ef4444)",
+                "star" => "var(--color-starosta, #f97316)",
+                "personal" => "var(--primary-color)",
+                _ => lesson.IsPersonal ? "var(--primary-color)" : "var(--border-color, #334155)"
+            };
+        }
+
+        /// <summary>
+        /// Zwraca klasę CSS kafelka w siatce tygodniowej kalendarza (<c>cal-*</c>) dla trybów Dark i Light.
+        /// </summary>
+        public static string GetCalendarEventCssClass(string? type, bool isHighPriority, bool isPersonal)
+        {
+            if (isHighPriority) return "cal-danger";
+
+            var slug = GetLessonTypeSlug(type);
+            if (slug == "other" && isPersonal)
+            {
+                return "cal-personal";
+            }
+            return $"cal-{slug}";
         }
 
         /// <summary>
@@ -560,14 +778,23 @@ namespace Portal_Studenta.Services
                 return ("#7f1d1d", "#ef4444", "rgba(239, 68, 68, 0.45)");
             }
 
-            var t = (type ?? "").Trim().ToUpperInvariant();
+            var t = ParseClassType(type).ToUpperInvariant();
+            if (t == "INNE" && isPersonal)
+            {
+                t = "WŁASNE";
+            }
+
             return t switch
             {
                 "WYK" => ("#1c3d73", "#3b82f6", "rgba(59, 130, 246, 0.35)"),
                 "LAB" => ("#1b4d24", "#22c55e", "rgba(34, 197, 94, 0.35)"),
                 "CW" => ("#24522a", "#4ade80", "rgba(74, 222, 128, 0.35)"),
                 "LEKT" => ("#854d0e", "#f59e0b", "rgba(245, 158, 11, 0.35)"),
-                "PROJ" => ("#7c2d12", "#fb923c", "rgba(251, 146, 60, 0.35)"),
+                "PROJ" => ("#312e81", "#6366f1", "rgba(99, 102, 241, 0.38)"),
+                "SEM" => ("#164e63", "#06b6d4", "rgba(6, 182, 212, 0.35)"),
+                "KONW" => ("#831843", "#ec4899", "rgba(236, 72, 153, 0.35)"),
+                "WF" => ("#365314", "#84cc16", "rgba(132, 204, 22, 0.35)"),
+                "EGZ" or "KOL" => ("#7f1d1d", "#ef4444", "rgba(239, 68, 68, 0.40)"),
                 "STAR" => ("#581c87", "#c084fc", "rgba(192, 132, 252, 0.35)"),
                 "WŁASNE" => ("#1e3a8a", "#60a5fa", "rgba(96, 165, 250, 0.35)"),
                 _ => ("#1f2937", "#4b5563", "rgba(75, 85, 99, 0.35)")

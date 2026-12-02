@@ -393,5 +393,18 @@ namespace Portal_Studenta.Services
                 return baseList.Concat(CustomEvents).OrderBy(l => l.Start).ToList();
             }
         }
+
+        /// <summary>
+        /// Zwraca plan USOS połączony wyłącznie z prywatnymi wydarzeniami osobistymi studenta
+        /// (używane w wymuszonym trybie USOS, gdy student nie należy do żadnej grupy Starosty).
+        /// </summary>
+        public List<Lesson> GetUsosWithPersonalEvents(bool godMode = false)
+        {
+            lock (_collectionsLock)
+            {
+                var baseList = (godMode && _godModeLessons.Any()) ? _godModeLessons : _lessons;
+                return ScheduleLogic.SelectScheduleEvents(baseList, CustomEvents, showModified: false, hasGroup: false);
+            }
+        }
     }
 }

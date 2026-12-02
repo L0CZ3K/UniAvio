@@ -49,7 +49,7 @@
             </label>
         </div>
 
-        <div class="inset-row" style="flex-direction: column; align-items: flex-start; gap: 10px;">
+        <div class="inset-row inset-row-stacked">
             <div class="inset-label">
                 <span class="inset-title">@(CurrentLang == "en-US" ? "Accent Color" : "Kolor akcentu")</span>
                 <span class="inset-subtext">@(CurrentLang == "en-US" ? "Accent for buttons, links and highlights" : "Akcent dla przycisków, linków i kafelków")</span>
@@ -88,7 +88,7 @@
                 <span class="inset-title">@(CurrentLang == "en-US" ? "Interface Language" : "Język interfejsu")</span>
                 <span class="inset-subtext">@(CurrentLang == "en-US" ? "Choose display language" : "Wybierz język napisów w aplikacji")</span>
             </div>
-            <select class="form-control" style="width: auto; min-width: 130px; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 7px 12px; border-radius: 8px; font-weight: 600;" @onchange="ChangeLanguage">
+            <select class="form-control" style="width: auto; min-width: 0; max-width: 100%; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 7px 12px; border-radius: 8px; font-weight: 600;" @onchange="ChangeLanguage">
                 <option value="pl-PL" selected="@(CurrentLang == "pl-PL")">Polski</option>
                 <option value="en-US" selected="@(CurrentLang == "en-US")">English</option>
             </select>
@@ -101,7 +101,7 @@
 
         <div class="inset-row">
             <div class="inset-label">
-                <span class="inset-title">@SelectedUni.FullName</span>
+                <span class="inset-title">@SelectedUni.GetLocalizedName(CurrentLang)</span>
                 <span class="inset-subtext">@(SelectedUni.IsSupported ? (CurrentLang == "en-US" ? "Active USOS API integration" : "Aktywna integracja USOS API") : (CurrentLang == "en-US" ? "Support in preparation" : "Wsparcie w przygotowaniu")) • @SelectedUni.Cities</span>
             </div>
             <button class="uni-chip" style="cursor: pointer; border: 1px solid rgba(10, 132, 255, 0.3); background: rgba(10, 132, 255, 0.12);" @onclick="OpenUniModal">
@@ -117,7 +117,7 @@
 
         @if (!string.IsNullOrEmpty(AppState.GroupCode))
         {
-            <div class="inset-row" style="flex-direction: column; align-items: flex-start; gap: 12px;">
+            <div class="inset-row inset-row-stacked">
                 <div class="inset-label">
                     <span class="inset-title" style="color: #30D158;">@(CurrentLang == "en-US" ? $"Group {AppState.GroupCode}" : $"Grupa {AppState.GroupCode}")</span>
                     <span class="inset-subtext">
@@ -143,12 +143,12 @@
         }
         else
         {
-            <div class="inset-row" style="flex-direction: column; align-items: stretch; gap: 12px;">
+            <div class="inset-row inset-row-stacked inset-row-stretch">
                 <div class="inset-label">
                     <span class="inset-title">@(CurrentLang == "en-US" ? "Join Starosta Group" : "Dołącz do grupy Starosty")</span>
                     <span class="inset-subtext">@(CurrentLang == "en-US" ? "Receive cancelled classes and room changes instantly" : "Otrzymuj natychmiast odwołane zajęcia i zmiany sal")</span>
                 </div>
-                <div style="display: flex; gap: 8px;">
+                <div style="display: flex; gap: 10px; align-items: center;">
                     <input type="text" class="form-control" style="flex: 1; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 8px 12px; border-radius: 8px;" placeholder='@(CurrentLang == "en-US" ? "Enter 6-digit code..." : "Wpisz 6-znakowy kod...")' @bind="inputGroupCode" />
                     <button class="btn" style="background-color: var(--primary-color); color: white; font-weight: 600; border-radius: 8px; padding: 8px 16px;" @onclick="JoinGroup">
                         @(CurrentLang == "en-US" ? "Join" : "Dołącz")
@@ -156,7 +156,7 @@
                 </div>
             </div>
 
-            <div class="inset-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+            <div class="inset-row inset-row-stacked inset-row-stretch">
                 <div class="inset-label">
                     <span class="inset-title">@(CurrentLang == "en-US" ? "Are you a Starosta?" : "Jesteś Starostą?")</span>
                     <span class="inset-subtext">@(CurrentLang == "en-US" ? "Create a group for your year to edit and share schedule" : "Utwórz grupę dla swojego rocznika, aby edytować i udostępniać plan")</span>
@@ -317,7 +317,7 @@
                     })
                 </span>
             </div>
-            <select class="form-control" style="width: auto; min-width: 175px; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 7px 12px; border-radius: 8px; font-weight: 600;" value="@((int)AppState.WeekParity)" @onchange="OnWeekParityChanged">
+            <select class="form-control" style="width: auto; min-width: 0; max-width: 100%; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 7px 12px; border-radius: 8px; font-weight: 600;" value="@((int)AppState.WeekParity)" @onchange="OnWeekParityChanged">
                 <option value="0">@(CurrentLang == "en-US" ? "⚡ Auto (USOS / ISO)" : "⚡ Auto (USOS / Kalendarz)")</option>
                 <option value="1">@(CurrentLang == "en-US" ? "🔵 Always Even" : "🔵 Zawsze parzysty")</option>
                 <option value="2">@(CurrentLang == "en-US" ? "🟠 Always Odd" : "🟠 Zawsze nieparzysty")</option>
@@ -325,7 +325,7 @@
             </select>
         </div>
 
-        <div class="inset-row" style="flex-direction: column; align-items: flex-start; gap: 10px;">
+        <div class="inset-row inset-row-stacked">
             <div class="inset-label">
                 <span class="inset-title">@(CurrentLang == "en-US" ? "Academic Term & USOS Info" : "Pobierz info z USOS (Semestr & Kalendarz)")</span>
                 <span class="inset-subtext">
@@ -357,7 +357,7 @@
     <!-- Grupa: Kalendarz i Eksport -->
     <div class="inset-group">
         <div class="inset-header">@(CurrentLang == "en-US" ? "Calendar & Export" : "Kalendarz i Eksport")</div>
-        <div class="inset-row" style="flex-direction: column; align-items: flex-start; gap: 12px;">
+        <div class="inset-row inset-row-stacked inset-row-stretch">
             <div class="inset-label">
                 <span class="inset-title">📅 @(CurrentLang == "en-US" ? "System Calendar (.ics)" : "Kalendarz systemowy (.ics)")</span>
                 <span class="inset-subtext">@(CurrentLang == "en-US" ? "Export your full timetable directly to your device calendar or share as an .ics file" : "Dodaj cały semestr z USOS do kalendarza w telefonie lub udostępnij plik .ics")</span>
@@ -408,7 +408,7 @@
         <div>
             @(CurrentLang == "en-US" ? "Version" : "Wersja") @AppVersionInfo
         </div>
-        <div style="font-size: 0.74rem; opacity: 0.8;">
+        <div style="font-size: 0.74rem;">
             © @DateTime.Now.Year UniAvio • @(CurrentLang == "en-US" ? "All rights reserved" : "Wszelkie prawa zastrzeżone")
         </div>
     </div>

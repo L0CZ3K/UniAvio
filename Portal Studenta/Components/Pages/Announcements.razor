@@ -6,7 +6,7 @@
 @implements IDisposable
 
 <div>
-    <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 25px;">
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 25px;">
         <div>
             <h1 style="margin-bottom: 5px; color: var(--primary-color);">
                 @(CurrentLang == "en-US" ? "Announcements" : "Ogłoszenia") 📣
@@ -24,7 +24,7 @@
 
     @if (string.IsNullOrEmpty(AppState.GroupCode))
     {
-        <div style="background: rgba(var(--primary-rgb), 0.1); border-left: 4px solid var(--primary-color); padding: 15px; border-radius: 8px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center;">
+        <div style="background: rgba(var(--primary-rgb), 0.1); border-left: 4px solid var(--primary-color); padding: 15px; border-radius: 8px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
             <div>
                 <strong style="color: var(--primary-color);">@(CurrentLang == "en-US" ? "No group assigned" : "Nie masz przypisanej grupy")</strong>
                 <p style="margin: 0; font-size: 0.9rem; color: var(--text-muted);">@(CurrentLang == "en-US" ? "Join a group to receive announcements from your cohort representative." : "Dołącz do grupy, aby widzieć komunikaty od Starosty.")</p>
@@ -33,47 +33,52 @@
         </div>
     }
 
-    <div class="schedule-list">
-            @if (News.Count == 0)
+    <div class="announcements-list">
+        @if (News.Count == 0)
+        {
+            <div class="empty-state-card">
+                <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                <h3 class="empty-state-title">@(CurrentLang == "en-US" ? "Quiet on the board" : "Cisza na tablicy")</h3>
+                <p class="empty-state-subtitle">@(CurrentLang == "en-US" ? "All quiet here! No pending announcements. Take a break." : "Pusto tu! Nikt nic od Ciebie nie chce. Odpoczywaj.")</p>
+            </div>
+        }
+        else
+        {
+            @foreach (var item in News)
             {
-                <div style="text-align: center; padding: 30px; color: var(--text-muted);">
-                    <p style="font-size: 2rem;">🕊️</p>
-                    <p>@(CurrentLang == "en-US" ? "All quiet here! No pending announcements. Take a break." : "Pusto tu! Nikt nic od Ciebie nie chce. Odpoczywaj.")</p>
+                var isSys = item.IsSystem;
+                var leftBorderColor = isSys ? "#BF5AF2" : (item.IsPriority ? "var(--danger-color)" : "var(--color-starosta)");
+
+                <div class="news-widget"
+                     style="border-left: 4px solid @leftBorderColor; @(isSys ? "background: rgba(191, 90, 242, 0.04);" : "")"
+                     role="button"
+                     tabindex="0"
+                     @onclick="() => OpenDetailsModal(item)"
+                     @onkeydown="(e) => HandleAnnouncementKeyDown(e, item)">
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                            @if (isSys)
+                            {
+                                <span class="type-pill news-badge-system">🛠️ @(string.IsNullOrWhiteSpace(item.Author) ? "DEV" : item.Author.ToUpper())</span>
+                            }
+                            else if (item.IsPriority)
+                            {
+                                <span class="type-pill news-badge-important">@(CurrentLang == "en-US" ? "IMPORTANT" : "WAŻNE")</span>
+                                <span class="type-pill" style="background: rgba(249, 115, 22, 0.15); color: var(--color-starosta);">@item.Author</span>
+                            }
+                            else
+                            {
+                                <span class="type-pill" style="background: rgba(249, 115, 22, 0.15); color: var(--color-starosta);">@item.Author</span>
+                            }
+                        </div>
+                        <span style="font-size: 0.78rem; color: var(--text-muted); font-weight: 500;">@item.DisplayTime</span>
+                    </div>
+                    <h3 class="news-widget-title" style="margin-top: 4px;">@item.Title</h3>
+                    <p class="news-widget-desc">@item.ShortContent</p>
                 </div>
             }
-            else
-            {
-                @foreach (var item in News)
-                {
-                    var isSys = item.IsSystem;
-                    var leftBorderColor = isSys ? "#BF5AF2" : (item.IsPriority ? "var(--danger-color)" : "var(--color-starosta)");
-                    var emoji = isSys ? "🛠️" : (item.IsPriority ? "🚨" : "📣");
-
-                    <div class="card" style="border-left-color: @leftBorderColor; cursor: pointer; margin-bottom: 15px; @(isSys ? "background: rgba(191, 90, 242, 0.04);" : "")" @onclick="() => OpenDetailsModal(item)">
-                        <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px;">
-                            <div style="display: flex; gap: 10px; align-items: center;">
-                                @if (isSys)
-                                {
-                                    <span class="type-pill news-badge-system">🛠️ @(string.IsNullOrWhiteSpace(item.Author) ? "DEV" : item.Author.ToUpper())</span>
-                                }
-                                else if (item.IsPriority)
-                                {
-                                    <span class="badge danger">@(CurrentLang == "en-US" ? "IMPORTANT" : "WAŻNE")</span>
-                                    <span class="badge starosta">@item.Author</span>
-                                }
-                                else
-                                {
-                                    <span class="badge starosta">@item.Author</span>
-                                }
-                                <h3 style="margin: 0; font-size: 1.15rem;">@emoji @item.Title</h3>
-                            </div>
-                            <small style="color: var(--text-muted); font-weight: 500;">@item.DisplayTime</small>
-                        </div>
-                        <p style="margin-top: 10px; margin-bottom: 0; color: var(--text-muted); line-height: 1.4;">@item.ShortContent</p>
-                    </div>
-                }
-            }
-        </div>
+        }
+    </div>
 </div>
 
 @* Modal szczegółów *@
@@ -108,7 +113,7 @@
             
             <h2 class="modal-title">@SelectedAnnouncement.Title</h2>
             
-            <div style="background: rgba(255,255,255,0.04); border-left: 3px solid @(isSys ? "#BF5AF2" : "var(--color-starosta)"); padding: 14px; border-radius: 10px; margin-bottom: 18px;">
+            <div style="background: var(--input-bg); border-left: 3px solid @(isSys ? "#BF5AF2" : "var(--color-starosta)"); padding: 14px; border-radius: 10px; margin-bottom: 18px;">
                 <p style="margin: 0; color: var(--text-main); font-size: 0.95rem; line-height: 1.6; white-space: pre-wrap;">@SelectedAnnouncement.Content</p>
             </div>
             
@@ -161,10 +166,10 @@
                 <textarea class="form-control" rows="4" placeholder='@(CurrentLang == "en-US" ? "Detailed information..." : "Szczegółowe informacje...")' @bind="newContent"></textarea>
             </div>
             
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px;">
+            <div class="announcement-expire-grid">
                 <div class="form-group" style="margin-bottom: 0;">
                     <label style="color: var(--text-main); font-weight: 600;">@(CurrentLang == "en-US" ? "Expires on (Date)" : "Wygasa (data)")</label>
-                    <input type="date" class="form-control" style="color-scheme: dark;" @bind="newExpireDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+                    <input type="date" class="form-control" @bind="newExpireDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                     <label style="color: var(--text-main); font-weight: 600;">@(CurrentLang == "en-US" ? "Expires at (Time)" : "Wygasa (godzina)")</label>
@@ -258,6 +263,14 @@
     }
 
     private void OpenDetailsModal(Portal_Studenta.Services.AnnouncementItem item) { SelectedAnnouncement = item; IsDetailsModalOpen = true; }
+
+    private void HandleAnnouncementKeyDown(KeyboardEventArgs e, Portal_Studenta.Services.AnnouncementItem item)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar")
+        {
+            OpenDetailsModal(item);
+        }
+    }
     private void OpenAddModal()
     {
         newTitle = ""; newShort = ""; newContent = ""; newPriority = false;

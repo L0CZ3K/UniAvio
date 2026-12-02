@@ -114,5 +114,25 @@ namespace PortalStudenta.Tests
             Assert.Equal(ConnectionHealth.ServerError, health);
             Assert.Equal("Błąd 503 Service Unavailable", msg);
         }
+
+        [Fact]
+        public void UniversityInfo_GetLocalizedName_ReturnsEnglishOrPolishAppropriately()
+        {
+            var polsl = UniversityHealthLogic.AvailableUniversities.Find(u => u.Code == "POLSL");
+            Assert.NotNull(polsl);
+
+            Assert.Equal("Silesian University of Technology", polsl!.GetLocalizedName("en-US"));
+            Assert.Equal("Silesian University of Technology", polsl.GetLocalizedName("en"));
+            Assert.Equal("Politechnika Śląska", polsl.GetLocalizedName("pl-PL"));
+            Assert.Equal("Politechnika Śląska", polsl.GetLocalizedName(null));
+
+            var fallbackUni = new UniversityInfo
+            {
+                Code = "TEST",
+                FullName = "Politechnika Testowa",
+                FullNameEn = ""
+            };
+            Assert.Equal("Politechnika Testowa", fallbackUni.GetLocalizedName("en-US"));
+        }
     }
 }

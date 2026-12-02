@@ -132,7 +132,11 @@ public partial class Home : ComponentBase, IDisposable
         {
             _ = BackgroundSyncService.RefreshPollsNowAsync();
         }
-        InvokeAsync(StateHasChanged);
+        InvokeAsync(() =>
+        {
+            RecalculateScheduleView();
+            StateHasChanged();
+        });
     }
 
     private async Task LoadDataAsync()
@@ -214,7 +218,9 @@ public partial class Home : ComponentBase, IDisposable
 
     private void RecalculateScheduleView()
     {
-        var allEvents = ScheduleService.GetAllEvents();
+        var allEvents = ScheduleLogic.IsChangesModeAvailable(AppState.GroupCode)
+            ? ScheduleService.GetAllEvents()
+            : ScheduleService.GetUsosWithPersonalEvents();
         var now = DateTime.Now;
 
         OngoingEvent = allEvents.FirstOrDefault(e => !e.IsCanceled && e.Start <= now && e.End > now);
@@ -247,30 +253,19 @@ public partial class Home : ComponentBase, IDisposable
         return CurrentLang == "en-US" ? $"In {Math.Max(1, diff.Minutes)}m" : $"Za {Math.Max(1, diff.Minutes)}m";
     }
 
-    private string GetAccentClass(Lesson l)
-    {
-        if (l.IsHighPriority || l.HasExam) return "accent-danger";
-        var type = (l.Type ?? "").ToUpperInvariant();
-        if (type == "WYK") return "accent-wyklad";
-        if (type == "CW") return "accent-cw";
-        if (type == "LAB") return "accent-lab";
-        if (type == "LEKT") return "accent-lekt";
-        if (type == "STAR") return "accent-star";
-        return "";
-    }
+    private string GetAccentClass(Lesson l) => ScheduleLogic.GetLessonAccentClass(l);
 
-    private string GetTypePillClass(Lesson l)
-    {
-        var type = (l.Type ?? "").ToUpperInvariant();
-        if (type == "WYK") return "type-pill wyklad";
-        if (type == "CW") return "type-pill cw";
-        if (type == "LAB") return "type-pill lab";
-        if (type == "LEKT") return "type-pill lekt";
-        if (type == "STAR") return "type-pill star";
-        return "type-pill";
-    }
+    private string GetTypePillClass(Lesson l) => ScheduleLogic.GetLessonTypePillClass(l.Type);
 
     private void NavigateToAnnouncements() => NavigationManager.NavigateTo("announcements");
+
+    private void HandleNewsKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e, AnnouncementItem news)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar")
+        {
+            OpenNewsModal(news);
+        }
+    }
 
     private void OpenLessonModal(Lesson lesson) { SelectedLesson = lesson; IsLessonModalOpen = true; }
     private void OpenNewsModal(AnnouncementItem item) { SelectedAnnouncement = item; IsNewsModalOpen = true; }

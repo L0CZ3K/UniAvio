@@ -45,28 +45,36 @@
     display: flex;
     gap: 8px;
     align-items: center;
-}
-
-.profile-pill {
-    font-size: 0.76rem;
-    font-weight: 600;
-    padding: 3px 9px;
-    border-radius: 6px;
-    background: var(--input-bg);
-    border: 1px solid var(--border-color);
-    color: var(--text-muted);
-}
-
-.profile-pill.pill-uni {
-    background: rgba(10, 132, 255, 0.14);
-    color: var(--primary-color);
-    border-color: rgba(10, 132, 255, 0.25);
+    flex-wrap: wrap;
 }
 
 .inset-label {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
+    min-width: 0;
+    flex: 1 1 180px;
+}
+
+.inset-row-stacked {
+    flex-direction: column;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: 10px;
+}
+
+.inset-row-stacked.inset-row-stretch {
+    align-items: stretch;
+}
+
+.inset-row-stacked .inset-label,
+.inset-row[style*="flex-direction: column"] .inset-label {
+    flex: 0 0 auto;
+    width: 100%;
+}
+
+.inset-row-stacked .color-swatches {
+    margin-top: 2px;
 }
 
 .inset-title {

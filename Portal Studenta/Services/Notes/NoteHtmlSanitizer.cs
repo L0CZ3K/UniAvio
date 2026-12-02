@@ -44,6 +44,68 @@ namespace Portal_Studenta.Services
         [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant, 1000)]
         private static partial Regex MultiWhitespaceRegex();
 
+        [GeneratedRegex(@"<\s*select\b[^>]*>[\s\S]*?<\s*/\s*select\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+        private static partial Regex SelectTagRegex();
+
+        [GeneratedRegex(@"<\s*div\b[^>]*\bclass\s*=\s*(?:""[^""]*\b(?:notes-code-header|code-block-header)\b[^""]*""|'[^']*\b(?:notes-code-header|code-block-header)\b[^']*'|[^\s>]*\b(?:notes-code-header|code-block-header)\b[^\s>]*)[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+        private static partial Regex CodeHeaderOpenTagRegex();
+
+        [GeneratedRegex(@"<\s*(?<close>/?)\s*div\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 1000)]
+        private static partial Regex AnyDivTagRegex();
+
+        /// <summary>
+        /// Usuwa nagłówki bloków kodu (<c>.notes-code-header</c>, <c>.code-block-header</c>) oraz osierocone listy wyboru języka (<c>&lt;select&gt;</c>),
+        /// aby nazwy języków i etykiety przycisków nie wyciekały do podglądu tekstowego notatki.
+        /// </summary>
+        public static string StripCodeBlockHeaders(string? html)
+        {
+            if (string.IsNullOrEmpty(html)) return string.Empty;
+
+            var result = html;
+            for (int guard = 0; guard < 100; guard++)
+            {
+                var openMatch = CodeHeaderOpenTagRegex().Match(result);
+                if (!openMatch.Success) break;
+
+                int start = openMatch.Index;
+                int searchFrom = openMatch.Index + openMatch.Length;
+                int depth = 1;
+                int end = -1;
+
+                var divMatch = AnyDivTagRegex().Match(result, searchFrom);
+                while (divMatch.Success)
+                {
+                    if (divMatch.Groups["close"].Length > 0)
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            end = divMatch.Index + divMatch.Length;
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        depth++;
+                    }
+                    divMatch = divMatch.NextMatch();
+                }
+
+                if (end < 0)
+                {
+                    // Niedomknięty nagłówek — usuń przynajmniej sam znacznik otwierający, a osierocony <select> wytnie krok poniżej
+                    result = result.Remove(start, openMatch.Length);
+                }
+                else
+                {
+                    result = string.Concat(result.AsSpan(0, start), " ", result.AsSpan(end));
+                }
+            }
+
+            result = SelectTagRegex().Replace(result, " ");
+            return result;
+        }
+
         /// <summary>
         /// Usuwa znaczniki HTML z tekstu notatki, opcjonalnie zamieniając tagi <c>&lt;img&gt;</c> na wskazany symbol zastępczy.
         /// </summary>
@@ -51,7 +113,8 @@ namespace Portal_Studenta.Services
         {
             if (string.IsNullOrWhiteSpace(html)) return string.Empty;
 
-            var noImg = ImgTagRegex().Replace(html, imagePlaceholder ?? " ");
+            var withoutHeaders = StripCodeBlockHeaders(html);
+            var noImg = ImgTagRegex().Replace(withoutHeaders, imagePlaceholder ?? " ");
             var plain = AnyHtmlTagRegex().Replace(noImg, " ");
             var decoded = WebUtility.HtmlDecode(plain);
             return MultiWhitespaceRegex().Replace(decoded, " ").Trim();
@@ -69,8 +132,10 @@ namespace Portal_Studenta.Services
         {
             if (string.IsNullOrWhiteSpace(html)) return emptyHtmlFallback;
 
-            // Najpierw podmień <img>, aby duże obrazy base64 nie zajmowały bufora przed właściwym tekstem
-            var stripped = ImgTagRegex().Replace(html, imagePlaceholder ?? " ");
+            // Najpierw usuń nagłówki bloków kodu (<select>/<option>) oraz podmień <img>,
+            // aby nazwy języków ani duże obrazy base64 nie zajmowały bufora przed właściwym tekstem
+            var stripped = StripCodeBlockHeaders(html);
+            stripped = ImgTagRegex().Replace(stripped, imagePlaceholder ?? " ");
             int windowLength = maxLength > 0 ? Math.Max(500, maxLength * 6) : 500;
             if (stripped.Length > windowLength)
             {

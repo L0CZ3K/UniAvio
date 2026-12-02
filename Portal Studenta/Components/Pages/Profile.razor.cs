@@ -74,8 +74,16 @@ public partial class Profile : ComponentBase, IDisposable
     {
         if (firstRender)
         {
-            var savedMode = await JS.InvokeAsync<string>("localStorage.getItem", "app_lightmode");
-            IsLightMode = savedMode == "true";
+            var savedMode = await JS.InvokeAsync<string?>("localStorage.getItem", "app_lightmode");
+            if (!string.IsNullOrEmpty(savedMode))
+            {
+                IsLightMode = savedMode == "true";
+                AppState.SetLightMode(IsLightMode);
+            }
+            else
+            {
+                IsLightMode = AppState.IsLightMode;
+            }
 
             var savedTheme = await JS.InvokeAsync<string>("localStorage.getItem", "app_theme_name");
             if (!string.IsNullOrEmpty(savedTheme)) CurrentTheme = savedTheme;
@@ -334,6 +342,7 @@ public partial class Profile : ComponentBase, IDisposable
     private async Task ToggleThemeMode(ChangeEventArgs e)
     {
         IsLightMode = (bool)e.Value!;
+        AppState.SetLightMode(IsLightMode);
         await JS.InvokeVoidAsync("settingsManager.applyLightMode", IsLightMode ? "true" : "false");
         await JS.InvokeVoidAsync("localStorage.setItem", "app_lightmode", IsLightMode.ToString().ToLower());
         Layout?.ShowToast(IsLightMode

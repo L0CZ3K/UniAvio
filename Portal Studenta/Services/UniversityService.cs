@@ -2,18 +2,6 @@ using System.Diagnostics;
 
 namespace Portal_Studenta.Services
 {
-    public class UniversityInfo
-    {
-        public string Code { get; set; } = "";
-        public string ShortName { get; set; } = "";
-        public string FullName { get; set; } = "";
-        public string ApiBaseUrl { get; set; } = "";
-        public string Cities { get; set; } = "";
-        public bool IsActive { get; set; } = false;
-        public bool IsSupported { get; set; } = true;
-    }
-
-
     public class UniversityService : IDisposable
     {
         private readonly HttpClient _httpClient;
@@ -103,18 +91,7 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public static readonly List<UniversityInfo> AvailableUniversities = new()
-        {
-            new UniversityInfo
-            {
-                Code = "POLSL",
-                ShortName = "POLSL",
-                FullName = "Politechnika Śląska",
-                ApiBaseUrl = "https://usosapi.polsl.pl",
-                Cities = "Gliwice • Katowice • Zabrze",
-                IsSupported = true
-            },
-        };
+        public static readonly List<UniversityInfo> AvailableUniversities = UniversityHealthLogic.AvailableUniversities;
 
         public UniversityInfo GetSelectedUniversity()
         {

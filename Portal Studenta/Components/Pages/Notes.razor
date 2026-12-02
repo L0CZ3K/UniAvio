@@ -272,55 +272,62 @@
         else
         {
             <div class="empty-editor-placeholder">
-                <span class="empty-editor-icon">📝</span>
-                <h3 style="margin: 0; font-size: 1.2rem; font-weight: 700;">@(CurrentLang == "en-US" ? "No Note Selected" : "Nie wybrano notatki")</h3>
-                <p style="margin: 0; max-width: 320px; font-size: 0.88rem;">
-                    @(CurrentLang == "en-US"
-                        ? "Select a note from the list or create a new one in the current folder."
-                        : "Wybierz notatkę z listy lub utwórz nową w wybranym folderze.")
-                </p>
-                @if (selectedFolder?.FolderType != NoteFolderType.Trash)
-                {
-                    <button class="btn btn-primary" @onclick="CreateNewNoteInSelectedFolder" style="border-radius: 9px; font-weight: 600; padding: 6px 16px; margin-top: 8px;">
-                        + @(CurrentLang == "en-US" ? "Create Note" : "Utwórz notatkę")
-                    </button>
-                }
+                <div class="empty-state-card" style="max-width: 380px; width: 100%;">
+                    <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                        <polyline points="14 2 14 8 20 8"/>
+                        <line x1="16" y1="13" x2="8" y2="13"/>
+                        <line x1="16" y1="17" x2="8" y2="17"/>
+                    </svg>
+                    <h3 class="empty-state-title">@(CurrentLang == "en-US" ? "No Note Selected" : "Nie wybrano notatki")</h3>
+                    <p class="empty-state-subtitle">
+                        @(CurrentLang == "en-US"
+                            ? "Select a note from the list or create a new one in the current folder."
+                            : "Wybierz notatkę z listy lub utwórz nową w wybranym folderze.")
+                    </p>
+                    @if (selectedFolder?.FolderType != NoteFolderType.Trash)
+                    {
+                        <button class="btn btn-primary" @onclick="CreateNewNoteInSelectedFolder" style="border-radius: 9px; font-weight: 600; padding: 8px 18px; margin-top: 6px;">
+                            + @(CurrentLang == "en-US" ? "Create Note" : "Utwórz notatkę")
+                        </button>
+                    }
+                </div>
             </div>
         }
     </div>
-
-    <NotesLightboxModal Attachment="activeLightboxAttachment"
-                        ImageUri="@lightboxImageUri"
-                        CurrentLang="@CurrentLang"
-                        OnClose="CloseLightbox"
-                        OnOpenInSystem="OpenAttachmentInSystem" />
-
-    <NotesRemoteCameraModal IsOpen="showRemoteCameraModal"
-                            EndpointUrl="@wifiServer?.EndpointUrl"
-                            IsWaiting="isCameraWaiting"
-                            OnClose="CloseRemoteCameraModal"
-                            OnPickLocalFile="CaptureWhiteboardPhotoAsync" />
-
-    <NotesDesktopCameraModal IsOpen="showDesktopCameraModal"
-                             CurrentLang="@CurrentLang"
-                             IsInitializing="isWebcamInitializing"
-                             HasError="webcamError"
-                             OnClose="CloseDesktopCameraModal"
-                             OnChooseFile="PickWhiteboardPhotoFromDesktopDialogAsync"
-                             OnCapturePhoto="CaptureDesktopWebcamPhotoAsync" />
-
-    <NotesPhoneTransmitModal IsOpen="showPhoneTransmitModal"
-                             IsCheckingPcStatus="isCheckingPcStatus"
-                             IsTargetPcOnline="isTargetPcOnline"
-                             IsTargetPcListening="isTargetPcListening"
-                             TargetPcConnectionMode="@targetPcConnectionMode"
-                             RemoteTargetNoteTitle="@remoteTargetNoteTitle"
-                             TransmitStatusMessage="@transmitStatusMessage"
-                             IsTransmittingPhoto="isTransmittingPhoto"
-                             IsCameraPermissionDenied="isCameraPermissionDenied"
-                             OnClose="ClosePhoneTransmitModal"
-                             OnCheckPcStatus="CheckPcStatusAsync"
-                             OnOpenDeviceSettings="OpenDeviceSettings"
-                             OnPickFromGallery="PickAndTransmitFromGalleryAsync"
-                             OnTransmitPhoto="TransmitPhotoFromCurrentDeviceAsync" />
 </div>
+
+<NotesLightboxModal Attachment="activeLightboxAttachment"
+                    ImageUri="@lightboxImageUri"
+                    CurrentLang="@CurrentLang"
+                    OnClose="CloseLightbox"
+                    OnOpenInSystem="OpenAttachmentInSystem" />
+
+<NotesRemoteCameraModal IsOpen="showRemoteCameraModal"
+                        EndpointUrl="@wifiServer?.EndpointUrl"
+                        IsWaiting="isCameraWaiting"
+                        OnClose="CloseRemoteCameraModal"
+                        OnPickLocalFile="CaptureWhiteboardPhotoAsync" />
+
+<NotesDesktopCameraModal IsOpen="showDesktopCameraModal"
+                         CurrentLang="@CurrentLang"
+                         IsInitializing="isWebcamInitializing"
+                         HasError="webcamError"
+                         OnClose="CloseDesktopCameraModal"
+                         OnChooseFile="PickWhiteboardPhotoFromDesktopDialogAsync"
+                         OnCapturePhoto="CaptureDesktopWebcamPhotoAsync" />
+
+<NotesPhoneTransmitModal IsOpen="showPhoneTransmitModal"
+                         IsCheckingPcStatus="isCheckingPcStatus"
+                         IsTargetPcOnline="isTargetPcOnline"
+                         IsTargetPcListening="isTargetPcListening"
+                         TargetPcConnectionMode="@targetPcConnectionMode"
+                         RemoteTargetNoteTitle="@remoteTargetNoteTitle"
+                         TransmitStatusMessage="@transmitStatusMessage"
+                         IsTransmittingPhoto="isTransmittingPhoto"
+                         IsCameraPermissionDenied="isCameraPermissionDenied"
+                         OnClose="ClosePhoneTransmitModal"
+                         OnCheckPcStatus="CheckPcStatusAsync"
+                         OnOpenDeviceSettings="OpenDeviceSettings"
+                         OnPickFromGallery="PickAndTransmitFromGalleryAsync"
+                         OnTransmitPhoto="TransmitPhotoFromCurrentDeviceAsync" />

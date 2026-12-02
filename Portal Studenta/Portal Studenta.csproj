@@ -56,6 +56,10 @@
         <Registrar>dynamic</Registrar>
     </PropertyGroup>
 
+    <PropertyGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">
+        <CodesignEntitlements>Platforms\MacCatalyst\Entitlements.plist</CodesignEntitlements>
+    </PropertyGroup>
+
     <PropertyGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">
         <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
         <AndroidEnableFastDeployment>false</AndroidEnableFastDeployment>
@@ -92,6 +96,11 @@
 
     <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">
         <None Update="Platforms\MacCatalyst\Info.plist" LogicalName="Info.plist" />
+    </ItemGroup>
+
+    <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">
+        <ProguardConfiguration Include="Platforms\Android\proguard.cfg" />
+        <TrimmerRootDescriptor Include="Platforms\Android\Linker.xml" />
     </ItemGroup>
 
     <ItemGroup>

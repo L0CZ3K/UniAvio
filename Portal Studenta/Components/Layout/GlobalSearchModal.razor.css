@@ -1,0 +1,187 @@
+.global-search-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 4000;
+    background: rgba(8, 12, 24, 0.65);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: max(10dvh, calc(16px + env(safe-area-inset-top, 0px))) max(16px, env(safe-area-inset-right, 0px)) max(24px, calc(16px + env(safe-area-inset-bottom, 0px))) max(16px, env(safe-area-inset-left, 0px));
+    overflow: hidden;
+    overscroll-behavior: contain;
+}
+
+.global-search-dialog {
+    width: 100%;
+    max-width: 640px;
+    background: var(--card-bg-elevated, #161c2e);
+    border: 1px solid var(--border-color);
+    border-radius: 18px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    max-height: min(76dvh, calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
+}
+
+.global-search-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.global-search-icon {
+    font-size: 1.15rem;
+    opacity: 0.75;
+}
+
+.global-search-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    color: var(--text-main, #f8fafc);
+    font-size: 1rem;
+    font-weight: 500;
+}
+
+.global-search-input:focus:not(:focus-visible) {
+    outline: none;
+}
+
+.global-search-clear-btn {
+    background: var(--hover-bg);
+    border: none;
+    color: var(--text-muted, #94a3b8);
+    border-radius: 50%;
+    width: 24px;
+    height: 24px;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.global-search-esc-badge {
+    background: var(--input-bg);
+    border: 1px solid var(--border-color);
+    color: var(--text-muted, #94a3b8);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.global-search-body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.global-search-empty {
+    text-align: center;
+    padding: 32px 20px;
+}
+
+.global-search-section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.global-search-section-title {
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted, #94a3b8);
+    padding: 4px 8px;
+}
+
+.global-search-result-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: var(--input-bg);
+    color: var(--text-main, #f8fafc);
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.global-search-result-item:hover {
+    background: rgba(59, 130, 246, 0.12);
+    border-color: rgba(59, 130, 246, 0.35);
+}
+
+.global-search-result-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+
+.global-search-result-title {
+    font-size: 0.92rem;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.global-search-result-snippet {
+    font-size: 0.78rem;
+    color: var(--text-muted, #94a3b8);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.global-search-result-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.global-search-badge {
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(59, 130, 246, 0.16);
+    color: #60a5fa;
+    max-width: 130px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.global-search-date {
+    font-size: 0.72rem;
+    color: var(--text-muted, #94a3b8);
+}
+
+@media (max-width: 767px) {
+    .global-search-clear-btn {
+        width: 44px;
+        height: 44px;
+        min-width: 44px;
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.95rem;
+    }
+}

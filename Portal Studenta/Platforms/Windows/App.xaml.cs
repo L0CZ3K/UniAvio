@@ -16,6 +16,20 @@ namespace Portal_Studenta.WinUI
         /// </summary>
         public App()
         {
+            try
+            {
+                var userDataFolder = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "UniAvio",
+                    "WebView2");
+                Directory.CreateDirectory(userDataFolder);
+                Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", userDataFolder);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[WinUI.App] WEBVIEW2_USER_DATA_FOLDER setup error: {ex.Message}");
+            }
+
             this.InitializeComponent();
         }
 

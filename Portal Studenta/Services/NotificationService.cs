@@ -168,7 +168,8 @@ namespace Portal_Studenta.Services
             {
                 if (OperatingSystem.IsAndroidVersionAtLeast(33))
                 {
-                    var status = await Permissions.CheckStatusAsync<Permissions.PostNotifications>();
+                    var status = await MainThread.InvokeOnMainThreadAsync(async () =>
+                        await Permissions.CheckStatusAsync<Permissions.PostNotifications>());
                     if (status != PermissionStatus.Granted)
                     {
                         return await RequestPermissionAsync();
@@ -221,7 +222,8 @@ namespace Portal_Studenta.Services
             {
                 if (OperatingSystem.IsAndroidVersionAtLeast(33))
                 {
-                    var status = await Permissions.RequestAsync<Permissions.PostNotifications>();
+                    var status = await MainThread.InvokeOnMainThreadAsync(async () =>
+                        await Permissions.RequestAsync<Permissions.PostNotifications>());
                     bool granted = status == PermissionStatus.Granted;
                     IsEnabled = granted;
                     return granted;

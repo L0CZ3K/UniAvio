@@ -28,7 +28,11 @@
     {
         @if (OngoingEvent != null)
         {
-            <div class="event-widget @GetAccentClass(OngoingEvent)" @onclick="() => OnSelectLesson.InvokeAsync(OngoingEvent)">
+            <div class="event-widget @GetAccentClass(OngoingEvent)"
+                 role="button"
+                 tabindex="0"
+                 @onclick="() => OnSelectLesson.InvokeAsync(OngoingEvent)"
+                 @onkeydown="(e) => HandleLessonKeyDown(e, OngoingEvent)">
                 <div>
                     <div class="event-top-bar">
                         <div class="event-badges-group">
@@ -82,13 +86,17 @@
 
         @if (UpcomingEvent != null)
         {
-            <div class="event-widget @GetAccentClass(UpcomingEvent)" @onclick="() => OnSelectLesson.InvokeAsync(UpcomingEvent)">
+            <div class="event-widget @GetAccentClass(UpcomingEvent)"
+                 role="button"
+                 tabindex="0"
+                 @onclick="() => OnSelectLesson.InvokeAsync(UpcomingEvent)"
+                 @onkeydown="(e) => HandleLessonKeyDown(e, UpcomingEvent)">
                 <div>
                     <div class="event-top-bar">
                         <div class="event-badges-group">
                             <span class="@GetTypePillClass(UpcomingEvent)">@UpcomingEvent.Type</span>
                             <span class="status-pill countdown">
-                                <svg class="meta-svg" style="stroke: #5ac8fa;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                                <svg class="meta-svg" style="stroke: currentColor;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                                 @CountdownText
                             </span>
                             @if (UpcomingEvent.HasExam)
@@ -149,7 +157,11 @@
         {
             var evLecturers = ScheduleLogic.GetLessonLecturers(ev);
             var evCardLecturer = ScheduleLogic.FormatPrimaryLecturerForCard(evLecturers);
-            <div class="event-widget @GetAccentClass(ev)" @onclick="() => OnSelectLesson.InvokeAsync(ev)">
+            <div class="event-widget @GetAccentClass(ev)"
+                 role="button"
+                 tabindex="0"
+                 @onclick="() => OnSelectLesson.InvokeAsync(ev)"
+                 @onkeydown="(e) => HandleLessonKeyDown(e, ev)">
                 <div>
                     <div class="event-top-bar">
                         <div class="event-badges-group">
@@ -203,4 +215,13 @@
     [Parameter] public Func<Lesson, string> GetAccentClass { get; set; } = _ => "";
     [Parameter] public Func<Lesson, string> GetTypePillClass { get; set; } = _ => "type-pill";
     [Parameter] public EventCallback<Lesson> OnSelectLesson { get; set; }
+
+    private Task HandleLessonKeyDown(KeyboardEventArgs e, Lesson lesson)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar")
+        {
+            return OnSelectLesson.InvokeAsync(lesson);
+        }
+        return Task.CompletedTask;
+    }
 }

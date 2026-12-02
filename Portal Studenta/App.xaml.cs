@@ -26,7 +26,12 @@ namespace Portal_Studenta
 
         protected override Window CreateWindow(IActivationState? activationState)
         {
-            return new Window(new MainPage()) { Title = "UniAvio" };
+            var window = new Window(new MainPage()) { Title = "UniAvio" };
+#if WINDOWS || MACCATALYST
+            window.MinimumWidth = 900;
+            window.MinimumHeight = 600;
+#endif
+            return window;
         }
     }
 }

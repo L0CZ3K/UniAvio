@@ -15,7 +15,7 @@
             <button class="close-modal" @onclick="OnClose">&times;</button>
 
             <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
-                <span class="type-pill" style="background-color: @BorderColor; color: @(Lesson.Type.ToUpper() == "CW" ? "#000" : "#fff"); font-weight: 600;">@Lesson.Type</span>
+                <span class="type-pill" style="background-color: @BorderColor; color: @((Lesson.Type.ToUpperInvariant() is "CW" or "WF") ? "#0b0e14" : "#fff"); font-weight: 600;">@Lesson.Type</span>
                 @if (Lesson.IsCanceled && ShowModified)
                 {
                     <span class="type-pill" style="background: rgba(255, 69, 58, 0.15); color: var(--danger-color); font-weight: 600;">
@@ -65,7 +65,7 @@
 
             @if (!string.IsNullOrEmpty(Lesson.Desc))
             {
-                <div style="background: rgba(255,255,255,0.04); padding: 12px 14px; border-radius: 10px; margin-bottom: 16px; border-left: 3px solid var(--border-color);">
+                <div style="background: var(--input-bg); padding: 12px 14px; border-radius: 10px; margin-bottom: 16px; border-left: 3px solid var(--border-color);">
                     <p style="color: var(--text-muted); font-size: 0.9rem; margin: 0; line-height: 1.5; white-space: pre-wrap;">@Lesson.Desc</p>
                 </div>
             }
@@ -153,7 +153,7 @@
                         }
                         else if (isPastLesson)
                         {
-                            <div style="background: rgba(255, 255, 255, 0.05); border: 1px dashed var(--border-color); border-radius: 8px; padding: 12px; text-align: center; color: var(--text-muted); font-size: 0.84rem; line-height: 1.4;">
+                            <div style="background: var(--input-bg); border: 1px dashed var(--border-color); border-radius: 8px; padding: 12px; text-align: center; color: var(--text-muted); font-size: 0.84rem; line-height: 1.4;">
                                 ⏳ @(CurrentLang == "en-US" ? "This class has already taken place. Modifications are locked." : "Te zajęcia już się odbyły. Modyfikacja w chmurze została zablokowana.")
                             </div>
                         }

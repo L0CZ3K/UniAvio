@@ -13,12 +13,39 @@
 
 window.notesEditor = {
     debounceTimer: null,
+    _codeHighlightTimer: null,
+    _isComposing: false,
     currentDotNetHelper: null,
     editorEl: null,
     currentNoteId: null,
     savedRange: null,
     hasDirtyChanges: false,
     _selectionChangeHandler: null,
+
+    CODE_LANGUAGES: [
+        { value: 'C#', label: 'C#' },
+        { value: 'C++', label: 'C / C++' },
+        { value: 'Python', label: 'Python' },
+        { value: 'JavaScript', label: 'JS / TS' },
+        { value: 'SQL', label: 'SQL' },
+        { value: 'HTML', label: 'HTML / CSS' },
+        { value: 'JSON', label: 'JSON' },
+        { value: 'Bash', label: 'Bash' }
+    ],
+
+    normalizeCodeLang: function (lang) {
+        var raw = (lang || '').trim();
+        var lower = raw.toLowerCase();
+        if (!lower || lower === 'cs' || lower === 'csharp' || lower === 'c#' || lower === 'java') return 'C#';
+        if (lower === 'c' || lower === 'cpp' || lower === 'c++' || lower === 'c / c++') return 'C++';
+        if (lower === 'py' || lower === 'python') return 'Python';
+        if (lower === 'js' || lower === 'ts' || lower === 'javascript' || lower === 'typescript' || lower === 'js / ts') return 'JavaScript';
+        if (lower === 'sql') return 'SQL';
+        if (lower === 'html' || lower === 'css' || lower === 'xml' || lower === 'html / css' || lower === 'html/xml') return 'HTML';
+        if (lower === 'json') return 'JSON';
+        if (lower === 'bash' || lower === 'sh' || lower === 'shell' || lower === 'zsh') return 'Bash';
+        return 'C#';
+    },
 
     /**
      * Saves the current active selection range inside the editor.
@@ -113,6 +140,9 @@ window.notesEditor = {
     detach: function () {
         clearTimeout(this.debounceTimer);
         this.debounceTimer = null;
+        clearTimeout(this._codeHighlightTimer);
+        this._codeHighlightTimer = null;
+        this._isComposing = false;
         this.hasDirtyChanges = false;
         if (this._selectionChangeHandler) {
             document.removeEventListener('selectionchange', this._selectionChangeHandler);
@@ -152,9 +182,27 @@ window.notesEditor = {
         }
         editorEl.__notesBound = true;
 
-        // Nasłuchiwanie zmian w treści z debouncem 500ms (ochrona przed lagowaniem UI przy pisaniu)
+        editorEl.addEventListener('compositionstart', function () {
+            self._isComposing = true;
+        });
+        editorEl.addEventListener('compositionend', function () {
+            self._isComposing = false;
+            var activeCode = self.getActiveCodeElement();
+            if (activeCode) {
+                self.rehighlightCodePreservingCaret(activeCode);
+            }
+        });
+
+        // Nasłuchiwanie zmian w treści z debouncem 500ms + płynne podświetlanie składni na żywo
         editorEl.oninput = function () {
             self.hasDirtyChanges = true;
+            var activeCode = self.getActiveCodeElement();
+            if (activeCode && !self._isComposing) {
+                clearTimeout(self._codeHighlightTimer);
+                self._codeHighlightTimer = setTimeout(function () {
+                    self.rehighlightCodePreservingCaret(activeCode);
+                }, 45);
+            }
             clearTimeout(self.debounceTimer);
             self.debounceTimer = setTimeout(function () {
                 self.notifyContentChanged();
@@ -173,6 +221,18 @@ window.notesEditor = {
         editorEl.addEventListener('paste', function (e) {
             var clipboardData = e.clipboardData || window.clipboardData;
             if (!clipboardData) return;
+
+            // Wewnątrz bloku kodu zawsze wklejaj czysty tekst i odświeżaj kolorowanie składni
+            var activeCode = self.getActiveCodeElement();
+            if (activeCode) {
+                e.preventDefault();
+                var codePlain = (clipboardData.getData('text/plain') || '').replace(/\r\n?/g, '\n');
+                if (codePlain) {
+                    self.insertPlainTextInCode(activeCode, codePlain);
+                    self.notifyContentChanged();
+                }
+                return;
+            }
 
             var MAX_PASTED_IMAGE_BYTES = 15 * 1024 * 1024;
             var ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
@@ -221,7 +281,7 @@ window.notesEditor = {
             }
         });
 
-        // Obsługa klawiszy (Enter w checklistach, Tab w blokach kodu, skróty Cmd/Ctrl)
+        // Obsługa klawiszy (Enter/Tab w blokach kodu, Enter w checklistach, skróty Cmd/Ctrl)
         editorEl.onkeydown = function (e) {
             var isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
             var modKey = isMac ? e.metaKey : e.ctrlKey;
@@ -234,6 +294,38 @@ window.notesEditor = {
                     self.currentDotNetHelper.invokeMethodAsync('TriggerRemoteCameraShortcut');
                 }
                 return;
+            }
+
+            // Obsługa Tab oraz Enter (z automatycznym wcięciem) wewnątrz <code>
+            var activeCode = self.getActiveCodeElement();
+            if (activeCode) {
+                if (e.key === 'Tab') {
+                    e.preventDefault();
+                    self.insertPlainTextInCode(activeCode, '    ');
+                    self.scheduleSave();
+                    return;
+                }
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (modKey) {
+                        var card = self.closest(activeCode, '.notes-code-card, .code-block-wrapper');
+                        if (card) {
+                            self.moveCaretOutsideCodeBlock(card);
+                            self.notifyContentChanged();
+                        }
+                        return;
+                    }
+                    var bounds = self.getCaretSelectionOffsetsWithin(activeCode);
+                    var currentText = self.getCodePlainText(activeCode);
+                    var offset = bounds ? bounds.start : currentText.length;
+                    var lastNewline = currentText.lastIndexOf('\n', Math.max(0, offset - 1));
+                    var lineBeforeCaret = currentText.slice(lastNewline + 1, offset);
+                    var indentMatch = lineBeforeCaret.match(/^[ \t]*/);
+                    var indent = indentMatch ? indentMatch[0] : '';
+                    self.insertPlainTextInCode(activeCode, '\n' + indent);
+                    self.scheduleSave();
+                    return;
+                }
             }
 
             // Klawisze skrótów formatowania (Cmd+B, Cmd+I, Cmd+U)
@@ -252,19 +344,6 @@ window.notesEditor = {
                     e.preventDefault();
                     self.exec('underline');
                     return;
-                }
-            }
-
-            // Tab w bloku kodu (wstawia 4 spacje zamiast gubić fokus)
-            if (e.key === 'Tab') {
-                var sel = window.getSelection();
-                if (sel && sel.anchorNode) {
-                    var codeNode = self.closest(sel.anchorNode, 'code');
-                    if (codeNode) {
-                        e.preventDefault();
-                        document.execCommand('insertText', false, '    ');
-                        return;
-                    }
                 }
             }
 
@@ -546,15 +625,6 @@ window.notesEditor = {
                     }
                 }
             }, true);
-
-            window.addEventListener('keydown', function (e) {
-                if (e.key === 'Escape') {
-                    var lightboxClose = document.querySelector('.image-lightbox-overlay .lightbox-close-btn');
-                    if (lightboxClose) {
-                        lightboxClose.click();
-                    }
-                }
-            });
         }
 
         // Pokoloruj składnię istniejących bloków kodu po zainicjowaniu
@@ -586,6 +656,8 @@ window.notesEditor = {
                 'class': true,
                 'data-attachment-id': true,
                 'data-lang': true,
+                'data-placeholder': true,
+                'data-eol': true,
                 'contenteditable': true,
                 'spellcheck': true,
                 'type': true,
@@ -593,6 +665,7 @@ window.notesEditor = {
                 'value': true,
                 'selected': true,
                 'title': true,
+                'aria-label': true,
                 'alt': true,
                 'src': true
             };
@@ -695,6 +768,9 @@ window.notesEditor = {
         }
         clearTimeout(this.debounceTimer);
         this.debounceTimer = null;
+        clearTimeout(this._codeHighlightTimer);
+        this._codeHighlightTimer = null;
+        this._isComposing = false;
         this.editorEl = editorEl;
         if (noteId !== undefined && noteId !== null) {
             this.currentNoteId = noteId;
@@ -841,46 +917,412 @@ window.notesEditor = {
         this.notifyContentChanged();
     },
 
+    scheduleSave: function () {
+        var self = this;
+        this.hasDirtyChanges = true;
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = setTimeout(function () {
+            self.notifyContentChanged();
+        }, 500);
+    },
+
+    getActiveCodeElement: function () {
+        if (!this.editorEl) return null;
+        var sel = window.getSelection();
+        if (!sel || !sel.anchorNode) return null;
+        var codeEl = this.closest(sel.anchorNode, 'code');
+        if (!codeEl || !this.editorEl.contains(codeEl)) return null;
+        if (!this.closest(codeEl, '.notes-code-card, .code-block-wrapper')) return null;
+        return codeEl;
+    },
+
+    escapeHtml: function (str) {
+        return (str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    },
+
+    getCodePlainText: function (codeEl) {
+        if (!codeEl) return '';
+        var out = '';
+        function walk(node) {
+            if (!node) return;
+            if (node.nodeType === 3) {
+                out += (node.nodeValue || '').replace(/\u00A0/g, ' ');
+                return;
+            }
+            if (node.nodeType !== 1) return;
+            var tag = (node.tagName || '').toUpperCase();
+            if (tag === 'BR') {
+                if (node.getAttribute('data-eol') !== '1') {
+                    out += '\n';
+                }
+                return;
+            }
+            var children = node.childNodes;
+            for (var i = 0; i < children.length; i++) {
+                walk(children[i]);
+            }
+            if ((tag === 'DIV' || tag === 'P') && node !== codeEl && node.nextSibling) {
+                out += '\n';
+            }
+        }
+        walk(codeEl);
+        return out.replace(/\r\n?/g, '\n');
+    },
+
+    _countCharsInNode: function (node) {
+        if (!node) return 0;
+        if (node.nodeType === 3) return (node.nodeValue || '').length;
+        if (node.nodeType !== 1) return 0;
+        var tag = (node.tagName || '').toUpperCase();
+        if (tag === 'BR') return node.getAttribute('data-eol') === '1' ? 0 : 1;
+        var sum = 0;
+        for (var i = 0; i < node.childNodes.length; i++) {
+            sum += this._countCharsInNode(node.childNodes[i]);
+        }
+        if ((tag === 'DIV' || tag === 'P') && node.nextSibling) sum += 1;
+        return sum;
+    },
+
+    _offsetToBoundary: function (codeEl, container, offset) {
+        if (!codeEl || !container || !codeEl.contains(container)) return null;
+        if (container === codeEl) {
+            var total = 0;
+            var limit = Math.min(offset, codeEl.childNodes.length);
+            for (var i = 0; i < limit; i++) {
+                total += this._countCharsInNode(codeEl.childNodes[i]);
+            }
+            return total;
+        }
+
+        var count = 0;
+        var found = false;
+        var self = this;
+
+        function walk(node) {
+            if (found || !node) return;
+            if (node === container) {
+                if (node.nodeType === 3) {
+                    count += Math.min(offset, (node.nodeValue || '').length);
+                } else {
+                    var lim = Math.min(offset, node.childNodes.length);
+                    for (var c = 0; c < lim; c++) {
+                        count += self._countCharsInNode(node.childNodes[c]);
+                    }
+                }
+                found = true;
+                return;
+            }
+            if (node.nodeType === 3) {
+                count += (node.nodeValue || '').length;
+                return;
+            }
+            if (node.nodeType !== 1) return;
+            var tag = (node.tagName || '').toUpperCase();
+            if (tag === 'BR') {
+                if (node.getAttribute('data-eol') !== '1') count += 1;
+                return;
+            }
+            for (var i = 0; i < node.childNodes.length; i++) {
+                walk(node.childNodes[i]);
+                if (found) return;
+            }
+            if ((tag === 'DIV' || tag === 'P') && node !== codeEl && node.nextSibling) {
+                count += 1;
+            }
+        }
+
+        walk(codeEl);
+        return found ? count : null;
+    },
+
+    getCaretCharacterOffsetWithin: function (codeEl) {
+        var sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0) return null;
+        var range = sel.getRangeAt(0);
+        return this._offsetToBoundary(codeEl, range.endContainer, range.endOffset);
+    },
+
+    getCaretSelectionOffsetsWithin: function (codeEl) {
+        var sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0) return null;
+        var range = sel.getRangeAt(0);
+        var start = this._offsetToBoundary(codeEl, range.startContainer, range.startOffset);
+        var end = this._offsetToBoundary(codeEl, range.endContainer, range.endOffset);
+        if (start === null || end === null) return null;
+        return start <= end ? { start: start, end: end } : { start: end, end: start };
+    },
+
+    setCaretCharacterOffsetWithin: function (codeEl, targetOffset) {
+        if (!codeEl) return;
+        var sel = window.getSelection();
+        if (!sel) return;
+
+        var offset = Math.max(0, targetOffset || 0);
+        var current = 0;
+        var placed = false;
+
+        var walker = document.createTreeWalker(codeEl, NodeFilter.SHOW_TEXT, null, false);
+        var textNode = walker.nextNode();
+        while (textNode) {
+            var len = (textNode.nodeValue || '').length;
+            if (offset <= current + len) {
+                var r = document.createRange();
+                r.setStart(textNode, offset - current);
+                r.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(r);
+                this.savedRange = r.cloneRange();
+                placed = true;
+                break;
+            }
+            current += len;
+            textNode = walker.nextNode();
+        }
+
+        if (!placed) {
+            var rFallback = document.createRange();
+            var eolBr = codeEl.querySelector('br[data-eol="1"]');
+            if (eolBr && eolBr.parentNode === codeEl) {
+                rFallback.setStartBefore(eolBr);
+            } else {
+                rFallback.selectNodeContents(codeEl);
+            }
+            rFallback.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(rFallback);
+            this.savedRange = rFallback.cloneRange();
+        }
+    },
+
+    insertPlainTextInCode: function (codeEl, textToInsert) {
+        if (!codeEl) return;
+        var card = this.closest(codeEl, '.notes-code-card, .code-block-wrapper');
+        var lang = card ? (card.getAttribute('data-lang') || 'C#') : 'C#';
+        var fullText = this.getCodePlainText(codeEl);
+        var bounds = this.getCaretSelectionOffsetsWithin(codeEl);
+        var start = bounds ? bounds.start : fullText.length;
+        var end = bounds ? bounds.end : fullText.length;
+
+        var cleanInsert = (textToInsert || '').replace(/\r\n?/g, '\n');
+        var nextText = fullText.slice(0, start) + cleanInsert + fullText.slice(end);
+        var nextCaret = start + cleanInsert.length;
+
+        this.highlightCodeFromText(codeEl, nextText, lang);
+        this.setCaretCharacterOffsetWithin(codeEl, nextCaret);
+        this.hasDirtyChanges = true;
+    },
+
+    rehighlightCodePreservingCaret: function (codeEl) {
+        if (!codeEl) return;
+        var card = this.closest(codeEl, '.notes-code-card, .code-block-wrapper');
+        var lang = card ? (card.getAttribute('data-lang') || 'C#') : 'C#';
+        var offset = this.getCaretCharacterOffsetWithin(codeEl);
+        this.highlightCodeElement(codeEl, lang);
+        if (offset !== null) {
+            this.setCaretCharacterOffsetWithin(codeEl, offset);
+        }
+    },
+
+    ensureTrailingParagraph: function (card) {
+        if (!card || !card.parentNode) return null;
+        var next = card.nextElementSibling;
+        if (next) {
+            return next;
+        }
+        var p = document.createElement('p');
+        p.innerHTML = '<br>';
+        if (card.nextSibling) {
+            card.parentNode.insertBefore(p, card.nextSibling);
+        } else {
+            card.parentNode.appendChild(p);
+        }
+        return p;
+    },
+
+    moveCaretOutsideCodeBlock: function (card) {
+        if (!card) return;
+        var p = this.ensureTrailingParagraph(card);
+        if (!p) return;
+        if (this.editorEl) {
+            try { this.editorEl.focus(); } catch (e) {}
+        }
+        var sel = window.getSelection();
+        if (sel) {
+            var r = document.createRange();
+            r.selectNodeContents(p);
+            r.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(r);
+            this.savedRange = r.cloneRange();
+        }
+    },
+
+    _buildLangSelect: function (selectedLang) {
+        var normalized = this.normalizeCodeLang(selectedLang);
+        var select = document.createElement('select');
+        select.className = 'code-lang-select';
+        select.setAttribute('contenteditable', 'false');
+        select.setAttribute('aria-label', 'Język programowania');
+        for (var i = 0; i < this.CODE_LANGUAGES.length; i++) {
+            var opt = document.createElement('option');
+            opt.value = this.CODE_LANGUAGES[i].value;
+            opt.textContent = this.CODE_LANGUAGES[i].label;
+            if (opt.value === normalized) {
+                opt.selected = true;
+            }
+            select.appendChild(opt);
+        }
+        return select;
+    },
+
+    _createCodeCardElement: function (lang) {
+        var normalized = this.normalizeCodeLang(lang);
+
+        var card = document.createElement('div');
+        card.className = 'notes-code-card code-block-wrapper';
+        card.setAttribute('contenteditable', 'false');
+        card.setAttribute('data-lang', normalized);
+
+        var header = document.createElement('div');
+        header.className = 'notes-code-header code-block-header';
+        header.setAttribute('contenteditable', 'false');
+
+        var left = document.createElement('div');
+        left.className = 'code-header-left';
+        left.setAttribute('contenteditable', 'false');
+        left.appendChild(this._buildLangSelect(normalized));
+
+        var actions = document.createElement('div');
+        actions.className = 'code-header-actions';
+        actions.setAttribute('contenteditable', 'false');
+
+        var formatBtn = document.createElement('button');
+        formatBtn.type = 'button';
+        formatBtn.className = 'code-format-btn';
+        formatBtn.setAttribute('contenteditable', 'false');
+        formatBtn.setAttribute('title', 'Zatwierdź i wyjdź z bloku kodu');
+        formatBtn.setAttribute('aria-label', 'Zatwierdź i koloruj kod');
+
+        var copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'code-copy-btn';
+        copyBtn.setAttribute('contenteditable', 'false');
+        copyBtn.setAttribute('title', 'Kopiuj kod');
+        copyBtn.setAttribute('aria-label', 'Kopiuj kod');
+
+        actions.appendChild(formatBtn);
+        actions.appendChild(copyBtn);
+
+        header.appendChild(left);
+        header.appendChild(actions);
+
+        var pre = document.createElement('pre');
+        pre.setAttribute('contenteditable', 'false');
+
+        var code = document.createElement('code');
+        code.setAttribute('contenteditable', 'true');
+        code.setAttribute('spellcheck', 'false');
+        code.setAttribute('data-placeholder', '// Wpisz lub wklej kod...');
+
+        pre.appendChild(code);
+        card.appendChild(header);
+        card.appendChild(pre);
+        return card;
+    },
+
     /**
-     * Inserts an interactive code card block with language selection and copy button.
+     * Inserts an interactive code card block at a valid selection inside the editor
+     * (or appends at the end), guarantees a trailing <p><br></p>, and places focus in <code>.
      */
     insertCodeBlock: function (language) {
-        var lang = language || 'C#';
-        var placeholder = '// Napisz lub wklej swój kod ' + lang + ' tutaj...\n';
-        if (lang === 'Python') placeholder = '# Napisz lub wklej swój kod Python tutaj...\n';
-        if (lang === 'SQL') placeholder = '-- Napisz lub wklej swoje zapytanie SQL tutaj...\nSELECT * FROM studenci;\n';
+        if (!this.editorEl || !this.editorEl.isConnected) {
+            this.editorEl = document.querySelector('.notes-rich-editor, .note-editor');
+        }
+        if (!this.editorEl) return false;
 
-        var html = '<div class="notes-code-card" contenteditable="false" data-lang="' + lang + '">' +
-            '<div class="notes-code-header" contenteditable="false">' +
-            '<div class="code-header-left" contenteditable="false">' +
-            '<span class="code-lang-badge" contenteditable="false">💻</span>' +
-            '<select class="code-lang-select" contenteditable="false">' +
-            '<option value="C#"' + (lang === 'C#' ? ' selected' : '') + '>C#</option>' +
-            '<option value="Python"' + (lang === 'Python' ? ' selected' : '') + '>Python</option>' +
-            '<option value="SQL"' + (lang === 'SQL' ? ' selected' : '') + '>SQL</option>' +
-            '<option value="JavaScript"' + (lang === 'JavaScript' ? ' selected' : '') + '>JavaScript</option>' +
-            '<option value="C++"' + (lang === 'C++' ? ' selected' : '') + '>C++</option>' +
-            '<option value="Java"' + (lang === 'Java' ? ' selected' : '') + '>Java</option>' +
-            '<option value="HTML"' + (lang === 'HTML' ? ' selected' : '') + '>HTML/XML</option>' +
-            '</select>' +
-            '</div>' +
-            '<div class="code-header-actions" contenteditable="false">' +
-            '<button type="button" class="code-format-btn" contenteditable="false" title="Podświetl składnię kodu">🎨 Koloruj</button>' +
-            '<button type="button" class="code-copy-btn" contenteditable="false" title="Kopiuj do schowka">Kopiuj</button>' +
-            '</div>' +
-            '</div>' +
-            '<pre contenteditable="false"><code contenteditable="true" spellcheck="false">' + placeholder + '</code></pre>' +
-            '</div><p><br></p>';
+        try {
+            this.editorEl.focus();
+        } catch (e) {}
 
-        document.execCommand('insertHTML', false, html);
+        var sel = window.getSelection();
+        var activeRange = null;
+
+        if (sel && sel.rangeCount > 0 && sel.getRangeAt(0).commonAncestorContainer && this.editorEl.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+            activeRange = sel.getRangeAt(0);
+        } else if (this.savedRange && this.savedRange.commonAncestorContainer && this.editorEl.contains(this.savedRange.commonAncestorContainer)) {
+            activeRange = this.savedRange;
+        } else {
+            activeRange = document.createRange();
+            activeRange.selectNodeContents(this.editorEl);
+            activeRange.collapse(false);
+            if (sel) {
+                sel.removeAllRanges();
+                sel.addRange(activeRange);
+            }
+        }
+
+        var card = this._createCodeCardElement(language || 'C#');
+        var pSpacing = document.createElement('p');
+        pSpacing.innerHTML = '<br>';
+
+        var existingCard = this.closest(activeRange.commonAncestorContainer, '.notes-code-card, .code-block-wrapper');
+        if (existingCard && existingCard.parentNode) {
+            existingCard.parentNode.insertBefore(card, existingCard.nextSibling);
+            card.parentNode.insertBefore(pSpacing, card.nextSibling);
+        } else {
+            // Znajdź najwyższy blok bezpośrednio w edytorze, aby nie zagnieżdżać bloku kodu w <p>
+            var topChild = activeRange.startContainer;
+            while (topChild && topChild.parentNode && topChild.parentNode !== this.editorEl) {
+                topChild = topChild.parentNode;
+            }
+
+            if (topChild && topChild.parentNode === this.editorEl) {
+                var isEmptyPara = topChild.nodeType === 1 &&
+                    (topChild.tagName === 'P' || topChild.tagName === 'DIV') &&
+                    (topChild.innerText || '').trim() === '' &&
+                    !topChild.querySelector('img, input, .notes-code-card, .code-block-wrapper');
+                if (isEmptyPara) {
+                    this.editorEl.replaceChild(card, topChild);
+                    if (card.nextSibling) {
+                        this.editorEl.insertBefore(pSpacing, card.nextSibling);
+                    } else {
+                        this.editorEl.appendChild(pSpacing);
+                    }
+                } else if (topChild.nextSibling) {
+                    this.editorEl.insertBefore(card, topChild.nextSibling);
+                    this.editorEl.insertBefore(pSpacing, card.nextSibling);
+                } else {
+                    this.editorEl.appendChild(card);
+                    this.editorEl.appendChild(pSpacing);
+                }
+            } else {
+                this.editorEl.appendChild(card);
+                this.editorEl.appendChild(pSpacing);
+            }
+        }
+
+        var codeEl = card.querySelector('code');
+        if (codeEl) {
+            try { codeEl.focus(); } catch (e) {}
+            this.setCaretCharacterOffsetWithin(codeEl, 0);
+        }
+
+        try {
+            card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (e) {}
+
         this.notifyContentChanged();
+        return true;
     },
 
     onCodeLangSelect: function (selectEl) {
         if (!selectEl) return;
-        var card = this.closest(selectEl, '.notes-code-card');
+        var card = this.closest(selectEl, '.notes-code-card, .code-block-wrapper');
         if (!card) return;
-        var lang = selectEl.value;
+        var lang = this.normalizeCodeLang(selectEl.value);
         card.setAttribute('data-lang', lang);
         var codeEl = card.querySelector('code');
         if (codeEl) {
@@ -891,106 +1333,211 @@ window.notesEditor = {
 
     onCodeBlur: function (codeEl) {
         if (!codeEl) return;
-        var card = this.closest(codeEl, '.notes-code-card');
-        var lang = card ? card.getAttribute('data-lang') || 'C#' : 'C#';
+        var card = this.closest(codeEl, '.notes-code-card, .code-block-wrapper');
+        var lang = card ? (card.getAttribute('data-lang') || 'C#') : 'C#';
         this.highlightCodeElement(codeEl, lang);
         this.notifyContentChanged();
     },
 
     highlightBlock: function (buttonEl) {
         if (!buttonEl) return;
-        var card = this.closest(buttonEl, '.notes-code-card');
+        var card = this.closest(buttonEl, '.notes-code-card, .code-block-wrapper');
         if (!card) return;
         var codeEl = card.querySelector('code');
         var lang = card.getAttribute('data-lang') || 'C#';
         if (codeEl) {
             this.highlightCodeElement(codeEl, lang);
-            var orig = buttonEl.innerText;
-            buttonEl.innerText = 'Gotowe! ✓';
-            buttonEl.style.color = '#34d399';
-            setTimeout(function () {
-                buttonEl.innerText = orig;
-                buttonEl.style.color = '';
-            }, 1400);
         }
+        buttonEl.classList.add('is-done');
+        setTimeout(function () {
+            buttonEl.classList.remove('is-done');
+        }, 1400);
+        this.moveCaretOutsideCodeBlock(card);
+        this.notifyContentChanged();
     },
 
     highlightAllCodeBlocks: function () {
         if (!this.editorEl) return;
-        var cards = this.editorEl.querySelectorAll('.notes-code-card');
+        var cards = this.editorEl.querySelectorAll('.notes-code-card, .code-block-wrapper');
         for (var i = 0; i < cards.length; i++) {
             var card = cards[i];
-            var lang = card.getAttribute('data-lang') || 'C#';
+            if (!card.classList.contains('notes-code-card')) card.classList.add('notes-code-card');
+            if (!card.classList.contains('code-block-wrapper')) card.classList.add('code-block-wrapper');
+
+            var header = card.querySelector('.notes-code-header, .code-block-header');
+            if (header) {
+                if (!header.classList.contains('notes-code-header')) header.classList.add('notes-code-header');
+                if (!header.classList.contains('code-block-header')) header.classList.add('code-block-header');
+            }
+
+            var rawLang = card.getAttribute('data-lang') || 'C#';
+            var lang = this.normalizeCodeLang(rawLang);
+            card.setAttribute('data-lang', lang);
+
+            var selectEl = card.querySelector('.code-lang-select');
+            if (selectEl) {
+                var newSelect = this._buildLangSelect(lang);
+                selectEl.parentNode.replaceChild(newSelect, selectEl);
+            }
+
+            var fmtBtn = card.querySelector('.code-format-btn');
+            if (fmtBtn) {
+                fmtBtn.textContent = '';
+                fmtBtn.setAttribute('title', 'Zatwierdź i wyjdź z bloku kodu');
+                fmtBtn.setAttribute('aria-label', 'Zatwierdź i koloruj kod');
+            }
+
+            var copyBtn = card.querySelector('.code-copy-btn');
+            if (copyBtn) {
+                copyBtn.textContent = '';
+                copyBtn.setAttribute('title', 'Kopiuj kod');
+                copyBtn.setAttribute('aria-label', 'Kopiuj kod');
+            }
+
             var codeEl = card.querySelector('code');
             if (codeEl) {
+                if (!codeEl.getAttribute('data-placeholder')) {
+                    codeEl.setAttribute('data-placeholder', '// Wpisz lub wklej kod...');
+                }
                 this.highlightCodeElement(codeEl, lang);
             }
+
+            this.ensureTrailingParagraph(card);
         }
     },
 
+    _LANG_SPECS: {
+        'C#': {
+            regex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(\B#[ \t]*(?:if|elif|else|endif|region|endregion|define|undef|pragma|nullable)[^\n]*)|(\$@"(?:""|[^"])*"|@"(?:""|[^"])*"|\$"(?:\\.|[^"\\])*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[fFdDmMuUlL]+)?)\b|(\b[A-Za-z_]\w*\b)/g,
+            keywords: /^(?:abstract|as|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|false|finally|fixed|float|for|foreach|goto|if|implicit|in|int|interface|internal|is|lock|long|namespace|new|null|object|operator|out|override|params|private|protected|public|readonly|record|ref|return|sbyte|sealed|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|var|virtual|void|volatile|while|async|await|get|set|init|value|yield|where|select|from|partial|required|nameof|global|extends|implements|super|final|throws|package|import)$/,
+            types: /^(?:String|Int32|Int64|Boolean|Double|Decimal|DateTime|TimeSpan|Task|ValueTask|List|Dictionary|HashSet|IEnumerable|IReadOnlyList|CancellationToken|Exception|Console|Math|Object|Action|Func|Span|JsonSerializer|Regex|StringBuilder|Integer|ArrayList|HashMap|System)$/
+        },
+        'C++': {
+            regex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(^[ \t]*#[ \t]*[a-zA-Z_]\w*[^\n]*)|((?:u8|u|U|L)?"(?:\\.|[^"\\])*"|(?:u8|u|U|L)?'(?:\\.|[^'\\])*')|\b(0x[0-9a-fA-F']+|0b[01']+|\d[\d']*(?:\.\d[\d']*)?(?:[eE][+-]?\d+)?[uUlLfF]*)\b|(\b[A-Za-z_]\w*\b)/gm,
+            keywords: /^(?:alignas|alignof|and|asm|auto|bool|break|case|catch|char|char8_t|char16_t|char32_t|class|const|consteval|constexpr|constinit|const_cast|continue|co_await|co_return|co_yield|decltype|default|delete|do|double|dynamic_cast|else|enum|explicit|export|extern|false|float|for|friend|goto|if|inline|int|long|mutable|namespace|new|noexcept|not|nullptr|operator|or|private|protected|public|register|reinterpret_cast|requires|return|short|signed|sizeof|static|static_assert|static_cast|struct|switch|template|this|throw|true|try|typedef|typeid|typename|union|unsigned|using|virtual|void|volatile|wchar_t|while|override|final)$/,
+            types: /^(?:std|string|string_view|vector|map|unordered_map|set|unordered_set|array|pair|tuple|unique_ptr|shared_ptr|weak_ptr|size_t|ptrdiff_t|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|FILE|ostream|istream|cout|cin|endl)$/
+        },
+        'Python': {
+            regex: /(#[^\n]*)|(@[A-Za-z_][\w.]*)|((?:[fFrRbBuU]{0,2})(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))|\b(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?j?)\b|(\b[A-Za-z_]\w*\b)/g,
+            keywords: /^(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|match|case|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield|self|cls)$/,
+            types: /^(?:int|float|str|bool|list|dict|set|tuple|bytes|bytearray|object|Exception|ValueError|TypeError|KeyError|Optional|List|Dict|Tuple|Any|Callable|Sequence)$/
+        },
+        'JavaScript': {
+            regex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(@[A-Za-z_]\w*)|(`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?n?)\b|(\b[A-Za-z_$][\w$]*\b)/g,
+            keywords: /^(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|from|function|get|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|readonly|return|set|static|super|switch|this|throw|true|try|type|typeof|undefined|var|void|while|with|yield|as|satisfies|keyof)$/,
+            types: /^(?:string|number|boolean|any|unknown|never|object|symbol|bigint|Array|Promise|Record|Partial|Required|Readonly|Map|Set|WeakMap|WeakSet|Date|RegExp|Error|Math|JSON|Object|console|window|document)$/
+        },
+        'SQL': {
+            regex: /(--[^\n]*|\/\*[\s\S]*?\*\/)|(\B:\w+|\B@\w+)|('(?:''|[^'])*'|"(?:\\.|[^"\\])*")|\b(\d+(?:\.\d+)?)\b|(\b[A-Za-z_]\w*\b)/g,
+            keywords: /^(?:SELECT|DISTINCT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|ALTER|DROP|TABLE|VIEW|INDEX|PRIMARY|KEY|FOREIGN|REFERENCES|CONSTRAINT|DEFAULT|CHECK|UNIQUE|NOT|NULL|AND|OR|IN|IS|LIKE|ILIKE|BETWEEN|EXISTS|CASE|WHEN|THEN|ELSE|END|AS|JOIN|INNER|LEFT|RIGHT|FULL|OUTER|CROSS|ON|GROUP|BY|HAVING|ORDER|ASC|DESC|LIMIT|OFFSET|FETCH|UNION|ALL|EXCEPT|INTERSECT|WITH|OVER|PARTITION|BEGIN|COMMIT|ROLLBACK|TRANSACTION|PRAGMA)$/i,
+            types: /^(?:INT|INTEGER|BIGINT|SMALLINT|TINYINT|DECIMAL|NUMERIC|FLOAT|REAL|DOUBLE|BOOLEAN|BOOL|BIT|CHAR|VARCHAR|NVARCHAR|TEXT|NTEXT|DATE|TIME|DATETIME|TIMESTAMP|UUID|BLOB|JSON|JSONB|SERIAL|BIGSERIAL|COUNT|SUM|AVG|MIN|MAX|COALESCE|NOW)$/i
+        },
+        'HTML': {
+            regex: /(<!--[\s\S]*?-->|\/\*[\s\S]*?\*\/)|(<!DOCTYPE\b[^>]*>|@[a-zA-Z-]+|--[a-zA-Z0-9-]+)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|dvh|fr|deg|s|ms)?\b)|(<\/?[A-Za-z][A-Za-z0-9:-]*|\/?>|\b[A-Za-z_][A-Za-z0-9_-]*\b)/g,
+            keywords: /^(?:!important|html|head|body|div|span|section|article|header|footer|nav|main|aside|button|input|select|option|textarea|form|label|script|style|link|meta|img|svg|path|table|thead|tbody|tr|th|td|ul|ol|li|a|p|h1|h2|h3|h4|code|pre)$/i,
+            types: /^(?:class|id|style|href|src|type|value|name|placeholder|title|aria-label|role|tabindex|contenteditable|color|background|background-color|display|position|flex|grid|padding|margin|border|border-radius|width|height|font-size|font-weight|z-index|opacity|transition|transform)$/i
+        },
+        'JSON': {
+            regex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(\b(?:true|false|null)\b)|("(?:\\.|[^"\\])*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(\b[A-Za-z_]\w*\b)/g,
+            keywords: /^(?:true|false|null)$/,
+            types: null
+        },
+        'Bash': {
+            regex: /(#[^\n]*)|(\$\{[^}]+\}|\$[A-Za-z_]\w*|\$[0-9@#?*!$])|("(?:\\.|[^"\\])*"|'[^']*')|\b(\d+(?:\.\d+)?)\b|(\b[A-Za-z_][\w-]*\b)/g,
+            keywords: /^(?:if|then|elif|else|fi|for|in|do|done|while|until|case|esac|function|return|local|export|unset|readonly|declare|source|alias|exit|break|continue|true|false)$/,
+            types: /^(?:echo|printf|cd|pwd|ls|ll|mkdir|rmdir|rm|cp|mv|touch|cat|head|tail|less|grep|egrep|fgrep|find|sed|awk|cut|sort|uniq|wc|xargs|curl|wget|git|dotnet|npm|npx|node|python|python3|pip|docker|sudo|chmod|chown|ps|kill|tar|zip|unzip|ssh|scp|which|env|export)$/
+        }
+    },
+
+    tokenizeCode: function (rawText, lang) {
+        if (!rawText) return '';
+        var normalized = this.normalizeCodeLang(lang);
+        var spec = this._LANG_SPECS[normalized] || this._LANG_SPECS['C#'];
+        var regex = new RegExp(spec.regex.source, spec.regex.flags);
+        var out = '';
+        var lastIdx = 0;
+        var m;
+
+        while ((m = regex.exec(rawText)) !== null) {
+            if (m.index > lastIdx) {
+                out += this.escapeHtml(rawText.slice(lastIdx, m.index));
+            }
+            var token = m[0];
+            var escaped = this.escapeHtml(token);
+            var cls = null;
+
+            if (m[1]) {
+                cls = 'tok-com';
+            } else if (m[2]) {
+                cls = normalized === 'JSON' ? 'tok-kw' : 'tok-preproc';
+            } else if (m[3]) {
+                if (normalized === 'JSON') {
+                    var rest = rawText.slice(regex.lastIndex);
+                    cls = /^\s*:/.test(rest) ? 'tok-type' : 'tok-str';
+                } else {
+                    cls = 'tok-str';
+                }
+            } else if (m[4]) {
+                cls = 'tok-num';
+            } else if (m[5]) {
+                if (normalized === 'HTML' && token.charAt(0) === '<') {
+                    cls = 'tok-kw';
+                } else if (normalized === 'HTML' && (token === '>' || token === '/>')) {
+                    cls = 'tok-kw';
+                } else {
+                    var after = rawText.slice(regex.lastIndex);
+                    if (spec.keywords && spec.keywords.test(token)) {
+                        cls = 'tok-kw';
+                    } else if (/^\s*\(/.test(after)) {
+                        cls = 'tok-fn';
+                    } else if (normalized === 'HTML' && /^\s*[:=]/.test(after)) {
+                        cls = 'tok-type';
+                    } else if ((spec.types && spec.types.test(token)) || (/^[A-Z][a-zA-Z0-9_]*$/.test(token) && normalized !== 'SQL')) {
+                        cls = 'tok-type';
+                    }
+                }
+            }
+
+            if (cls) {
+                out += '<span class="' + cls + '">' + escaped + '</span>';
+            } else {
+                out += escaped;
+            }
+
+            lastIdx = regex.lastIndex;
+            if (token.length === 0) {
+                regex.lastIndex++;
+            }
+        }
+
+        if (lastIdx < rawText.length) {
+            out += this.escapeHtml(rawText.slice(lastIdx));
+        }
+
+        return out;
+    },
+
+    highlightCodeFromText: function (codeEl, rawText, lang) {
+        if (!codeEl) return;
+        var clean = (rawText || '').replace(/\r\n?/g, '\n');
+        if (clean.length === 0) {
+            codeEl.innerHTML = '';
+            return;
+        }
+        var html = this.tokenizeCode(clean, lang);
+        if (clean.charAt(clean.length - 1) === '\n') {
+            html += '<br data-eol="1">';
+        }
+        codeEl.innerHTML = html;
+    },
+
     /**
-     * Tokenizer and syntax highlighter supporting keywords, strings, comments, numbers, and functions.
+     * Tokenizer and syntax highlighter supporting VS Code Dark+ and Light+ token classes.
      */
     highlightCodeElement: function (codeEl, lang) {
         if (!codeEl) return;
-        var rawText = codeEl.innerText;
-        if (!rawText || rawText.trim() === '') return;
-
-        var tokens = [];
-        var placeholderIndex = 0;
-
-        function saveToken(content, cssClass) {
-            var key = '___TOK_' + (placeholderIndex++) + '___';
-            tokens.push({ key: key, html: '<span class="' + cssClass + '">' + content + '</span>' });
-            return key;
-        }
-
-        // Krok 1: Bezpieczne kodowanie HTML znaków specjalnych
-        var safe = rawText
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
-
-        // Krok 2: Komentarze i łańcuchy znaków (chronione przed zamianą słów kluczowych)
-        if (lang === 'Python') {
-            safe = safe.replace(/(#[^\n]*)/g, function (m) { return saveToken(m, 'tok-com'); });
-            safe = safe.replace(/("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g, function (m) { return saveToken(m, 'tok-str'); });
-        } else if (lang === 'SQL') {
-            safe = safe.replace(/(--[^\n]*|\/\*[\s\S]*?\*\/)/g, function (m) { return saveToken(m, 'tok-com'); });
-            safe = safe.replace(/('(?:''|[^'])*')/g, function (m) { return saveToken(m, 'tok-str'); });
-        } else {
-            // C#, Java, JS, C++
-            safe = safe.replace(/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)/g, function (m) { return saveToken(m, 'tok-com'); });
-            safe = safe.replace(/(@?"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g, function (m) { return saveToken(m, 'tok-str'); });
-        }
-
-        // Krok 3: Słowa kluczowe (Keywords)
-        var kwRegex;
-        if (lang === 'Python') {
-            kwRegex = /\b(and|as|assert|async|await|break|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield|self)\b/g;
-        } else if (lang === 'SQL') {
-            kwRegex = /\b(SELECT|FROM|WHERE|INSERT|INTO|UPDATE|DELETE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP|BY|ORDER|HAVING|LIMIT|CREATE|TABLE|DROP|ALTER|PRIMARY|KEY|FOREIGN|REFERENCES|AND|OR|NOT|IN|IS|NULL|AS|UNION|ALL|DISTINCT|VALUES|SET|COUNT|SUM|AVG|MAX|MIN|CASE|WHEN|THEN|ELSE|END)\b/gi;
-        } else if (lang === 'JavaScript') {
-            kwRegex = /\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|default|import|from|export|class|extends|new|this|super|async|await|try|catch|finally|throw|typeof|instanceof|void|delete|in|of|null|undefined|true|false)\b/g;
-        } else {
-            // C# domyślnie
-            kwRegex = /\b(abstract|as|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|false|finally|fixed|float|for|foreach|goto|if|implicit|in|int|interface|internal|is|lock|long|namespace|new|null|object|operator|out|override|params|private|protected|public|readonly|ref|return|sbyte|sealed|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|virtual|void|volatile|while|async|await|var|record|init|get|set|value|yield|Task|List|Dictionary)\b/g;
-        }
-
-        safe = safe.replace(kwRegex, function (m) { return saveToken(m, 'tok-kw'); });
-
-        // Krok 4: Liczby
-        safe = safe.replace(/\b(\d+(?:\.\d+)?)\b/g, function (m) { return saveToken(m, 'tok-num'); });
-
-        // Krok 5: Nazwy funkcji wywoływanych
-        safe = safe.replace(/\b([a-zA-Z_]\w*)(?=\s*\()/g, function (m) { return saveToken(m, 'tok-fn'); });
-
-        // Krok 6: Przywrócenie wszystkich stokenizowanych fragmentów
-        for (var t = 0; t < tokens.length; t++) {
-            safe = safe.replace(tokens[t].key, tokens[t].html);
-        }
-
-        codeEl.innerHTML = safe;
+        var rawText = this.getCodePlainText(codeEl);
+        this.highlightCodeFromText(codeEl, rawText, lang);
     },
 
     onChecklistToggle: function (checkbox) {
@@ -1008,21 +1555,18 @@ window.notesEditor = {
 
     copyCode: function (button) {
         if (!button) return;
-        var card = this.closest(button, '.notes-code-card');
+        var card = this.closest(button, '.notes-code-card, .code-block-wrapper');
         if (!card) return;
         var code = card.querySelector('code');
         if (!code) return;
 
-        var text = code.innerText;
+        var text = this.getCodePlainText(code);
         var self = this;
         function showSuccess() {
-            var orig = button.innerText;
-            button.innerText = 'Skopiowano! ✓';
-            button.style.color = '#34d399';
+            button.classList.add('is-copied');
             setTimeout(function () {
-                button.innerText = orig;
-                button.style.color = '';
-            }, 2000);
+                button.classList.remove('is-copied');
+            }, 1800);
         }
 
         if (navigator.clipboard && navigator.clipboard.writeText) {

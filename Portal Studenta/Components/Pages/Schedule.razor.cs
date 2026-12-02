@@ -30,7 +30,14 @@ public partial class Schedule : ComponentBase, IDisposable
 
     private bool IsEvenWeek => AppState.IsWeekEven(CurrentWeekStart);
 
+    private bool _hadGroup = false;
     private bool ShowModified = true;
+    private bool HasGroup => ScheduleLogic.IsChangesModeAvailable(AppState.GroupCode);
+    private bool EffectiveShowModified => ScheduleLogic.ResolveEffectiveShowModified(ShowModified, AppState.GroupCode);
+
+    private bool ShouldDisplayTaskOrExamBadges(Lesson ev)
+        => EffectiveShowModified || (!HasGroup && !ev.IsTaskOrExamGlobal);
+
     private string CurrentView = "List";
 
     private const int CalendarHeaderHeight = 38;
@@ -187,6 +194,8 @@ public partial class Schedule : ComponentBase, IDisposable
     protected override async Task OnInitializedAsync()
     {
         CurrentLang = AppState.Language;
+        _hadGroup = HasGroup;
+        ShowModified = _hadGroup;
         CurrentWeekStart = ScheduleLogic.GetMondayOfWeek(DateTime.Today);
         CurrentView = "List";
         RecalculateWeekMetrics();
@@ -238,7 +247,22 @@ public partial class Schedule : ComponentBase, IDisposable
     private void OnAppStateChanged()
     {
         CurrentLang = AppState.Language;
-        InvokeAsync(StateHasChanged);
+        bool nowHasGroup = HasGroup;
+        if (!nowHasGroup)
+        {
+            ShowModified = false;
+        }
+        else if (!_hadGroup && nowHasGroup)
+        {
+            ShowModified = true;
+        }
+        _hadGroup = nowHasGroup;
+
+        InvokeAsync(() =>
+        {
+            RecalculateWeekMetrics();
+            StateHasChanged();
+        });
     }
 
     private async Task OnGodModeToggled()
@@ -365,43 +389,73 @@ public partial class Schedule : ComponentBase, IDisposable
         await LoadWeekDataAsync();
     }
 
+    private string GetLockedChangesTooltip() => CurrentLang == "en-US"
+        ? "Join a Starosta group in Profile to view group changes"
+        : "Dołącz do grupy Starosty w Profilu, aby widzieć zmiany grupowe";
+
+    private void HandleLockedChangesClick()
+    {
+        if (!HasGroup)
+        {
+            Layout?.ShowToast(GetLockedChangesTooltip(), MainLayout.ToastType.Info);
+        }
+    }
+
     private void SetShowModified(bool show)
     {
+        if (show && !HasGroup)
+        {
+            ShowModified = false;
+            Layout?.ShowToast(GetLockedChangesTooltip(), MainLayout.ToastType.Info);
+            return;
+        }
         if (ShowModified == show) return;
         ShowModified = show;
         RecalculateWeekMetrics();
         StateHasChanged();
     }
 
+    private List<Lesson> GetActiveSourceLessons()
+    {
+        if (EffectiveShowModified)
+        {
+            return ScheduleService.GetAllEvents(IsGodMode);
+        }
+        if (!HasGroup)
+        {
+            return ScheduleService.GetUsosWithPersonalEvents(IsGodMode);
+        }
+        return ScheduleService.GetPreparedData(IsGodMode);
+    }
+
     private void RecalculateWeekMetrics()
     {
-        var allData = ShowModified
-            ? ScheduleService.GetAllEvents(IsGodMode)
-            : ScheduleService.GetPreparedData(IsGodMode);
+        bool effModified = EffectiveShowModified;
+        var allData = GetActiveSourceLessons();
         LessonsInWeek = allData.Where(l =>
         {
-            var effStart = ShowModified ? l.Start : (l.OriginalStart != default ? l.OriginalStart : l.Start);
-            var effEnd = ShowModified ? l.End : (l.OriginalEnd != default ? l.OriginalEnd : l.End);
+            var effStart = effModified ? l.Start : (l.OriginalStart != default ? l.OriginalStart : l.Start);
+            var effEnd = effModified ? l.End : (l.OriginalEnd != default ? l.OriginalEnd : l.End);
             return effEnd >= CurrentWeekStart && effStart < CurrentWeekStart.AddDays(7);
         }).ToList();
 
-        VisibleDayIndices = ScheduleLogic.GetVisibleWeekDayIndices(LessonsInWeek, CurrentWeekStart, ShowModified);
+        VisibleDayIndices = ScheduleLogic.GetVisibleWeekDayIndices(LessonsInWeek, CurrentWeekStart, effModified);
         DaysToDisplay = VisibleDayIndices.Count > 0 ? VisibleDayIndices[^1] + 1 : 5;
         SelectedMobileDayIndex = ScheduleLogic.ResolveSelectedDayIndex(
             SelectedMobileDayIndex,
             VisibleDayIndices,
             LessonsInWeek,
             CurrentWeekStart,
-            ShowModified);
+            effModified);
 
         if (LessonsInWeek.Any())
         {
-            var minH = LessonsInWeek.Min(l => ShowModified ? l.Start.Hour : (l.OriginalStart != default ? l.OriginalStart.Hour : l.Start.Hour));
+            var minH = LessonsInWeek.Min(l => effModified ? l.Start.Hour : (l.OriginalStart != default ? l.OriginalStart.Hour : l.Start.Hour));
 
             var maxH = LessonsInWeek.Max(l =>
             {
-                var s = ShowModified ? l.Start : (l.OriginalStart != default ? l.OriginalStart : l.Start);
-                var e = ShowModified ? l.End : (l.OriginalEnd != default ? l.OriginalEnd : l.End);
+                var s = effModified ? l.Start : (l.OriginalStart != default ? l.OriginalStart : l.Start);
+                var e = effModified ? l.End : (l.OriginalEnd != default ? l.OriginalEnd : l.End);
                 if (e.Date > s.Date || e.Hour == 0 || e.Hour < s.Hour) return 18;
                 int endH = e.Minute > 0 ? e.Hour + 1 : e.Hour;
                 return Math.Max(s.Hour, endH);
@@ -419,23 +473,26 @@ public partial class Schedule : ComponentBase, IDisposable
 
     private IEnumerable<Lesson> GetLessonsForDay(DateTime date)
     {
-        if (!ShowModified)
+        bool effModified = EffectiveShowModified;
+        var source = GetActiveSourceLessons();
+        if (!effModified)
         {
-            return ScheduleService.GetPreparedData(IsGodMode)
+            return source
                 .Where(l => ((l.OriginalStart != default ? l.OriginalStart.Date : l.Start.Date) <= date.Date &&
                              (l.OriginalEnd != default ? l.OriginalEnd.Date : l.End.Date) >= date.Date))
                 .OrderBy(l => l.OriginalStart != default ? l.OriginalStart : l.Start);
         }
-        return ScheduleService.GetAllEvents(IsGodMode)
+        return source
             .Where(l => l.Start.Date <= date.Date && l.End.Date >= date.Date)
             .OrderBy(l => l.Start);
     }
 
     private List<ScheduleLogic.CalendarEventSlice> GetCalendarEvents(DateTime date)
     {
+        bool effModified = EffectiveShowModified;
         var lessons = GetLessonsForDay(date);
         var slices = lessons
-            .Select(l => ScheduleLogic.SliceLessonForDay(l, date, StartHour, EndHour, ShowModified))
+            .Select(l => ScheduleLogic.SliceLessonForDay(l, date, StartHour, EndHour, effModified))
             .Where(s => s != null)
             .Select(s => s!)
             .ToList();
@@ -443,18 +500,14 @@ public partial class Schedule : ComponentBase, IDisposable
         return ScheduleLogic.CalculateEventLayout(slices);
     }
 
-    private string GetBorderColor(Lesson l)
-    {
-        if (l.IsHighPriority) return "var(--danger-color)";
-        var type = l.Type.ToUpper();
-        if (type == "WYK") return "var(--color-wyklad, #10b981)";
-        if (type == "CW") return "var(--color-cwiczenia, #f59e0b)";
-        if (type == "LAB") return "var(--color-lab, #3b82f6)";
-        if (type == "LEKT") return "var(--color-lekt, #ec4899)";
-        if (type == "STAR") return "var(--color-starosta, #f97316)";
-        if (type == "WŁASNE") return "var(--primary-color)";
-        return "var(--border-color, #334155)";
-    }
+    private string GetAccentClass(Lesson l) => ScheduleLogic.GetLessonAccentClass(l);
+
+    private string GetTypePillClass(Lesson l) => ScheduleLogic.GetLessonTypePillClass(l.Type);
+
+    private string GetCalendarEventCssClass(Lesson l, bool isHighPriority)
+        => ScheduleLogic.GetCalendarEventCssClass(l.Type, isHighPriority, l.IsPersonal);
+
+    private string GetBorderColor(Lesson l) => ScheduleLogic.GetLessonBorderColor(l);
 
     private string GetDayName(DayOfWeek day) => CurrentLang == "en-US" ? day switch
     {

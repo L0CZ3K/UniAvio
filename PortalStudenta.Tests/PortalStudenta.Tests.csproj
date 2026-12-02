@@ -41,6 +41,7 @@
     <Compile Include="..\Portal Studenta\Services\UsosAuthService.Http.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\BackgroundSyncScheduler.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\LocalNetworkCameraServer.cs" LinkBase="Services" />
+    <Compile Include="..\Portal Studenta\Services\WebViewPermissionHelper.cs" LinkBase="Services" />
   </ItemGroup>
 
 </Project>

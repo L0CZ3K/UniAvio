@@ -44,7 +44,12 @@
             <div class="schedule-flow-list" style="margin-bottom: 22px;">
                 @foreach (var news in PriorityNews)
                 {
-                    <div class="news-widget" style="border-left: 4px solid #BF5AF2; background: rgba(191, 90, 242, 0.05);" @onclick="() => OpenNewsModal(news)">
+                    <div class="news-widget"
+                         style="border-left: 4px solid #BF5AF2; background: rgba(191, 90, 242, 0.05);"
+                         role="button"
+                         tabindex="0"
+                         @onclick="() => OpenNewsModal(news)"
+                         @onkeydown="(e) => HandleNewsKeyDown(e, news)">
                         <div style="display: flex; gap: 8px; align-items: center; justify-content: space-between;">
                             <div style="display: flex; gap: 8px; align-items: center;">
                                 <span class="type-pill news-badge-system">🛠️ @(string.IsNullOrWhiteSpace(news.Author) ? "DEV / SYSTEM" : news.Author.ToUpper())</span>

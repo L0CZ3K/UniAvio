@@ -4,22 +4,22 @@
 @using Portal_Studenta.Services
 
 <div class="schedule-page-wrapper">
-    <div class="schedule-header-row" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; flex-wrap: wrap; gap: 12px;">
+    <div class="schedule-header-row" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; flex-wrap: wrap; gap: 12px; width: 100%; max-width: 100%; min-width: 0;">
         <div>
             <h1 style="margin: 0; color: var(--text-main); font-size: 1.75rem; font-weight: 700; letter-spacing: -0.025em;">
                 @(CurrentLang == "en-US" ? "Timetable" : "Plan Zajęć")
             </h1>
         </div>
-        <div class="schedule-controls" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-            <button class="btn btn-primary" style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 9px; font-weight: 600; font-size: 0.85rem; height: 34px; box-shadow: 0 2px 6px rgba(10, 132, 255, 0.25);" @onclick="OpenAddEventModal" title='@(CurrentLang == "en-US" ? "Add personal or group event" : "Dodaj wydarzenie osobiste lub grupy")'>
+        <div class="schedule-controls" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; max-width: 100%; min-width: 0;">
+            <button class="btn btn-primary schedule-header-btn" style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 9px; font-weight: 600; font-size: 0.85rem; box-shadow: 0 2px 6px rgba(10, 132, 255, 0.25);" @onclick="OpenAddEventModal" title='@(CurrentLang == "en-US" ? "Add personal or group event" : "Dodaj wydarzenie osobiste lub grupy")'>
                 <span style="font-size: 1.15rem; font-weight: bold; line-height: 1;">+</span>
                 <span>@(CurrentLang == "en-US" ? "Event" : "Wydarzenie")</span>
             </button>
-            <button class="btn" style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 9px; font-weight: 600; font-size: 0.85rem; height: 34px; background: rgba(255, 255, 255, 0.08); border: 1px solid var(--border-color); color: var(--text-main);" @onclick="OpenExportModal" title='@(CurrentLang == "en-US" ? "Export to Calendar (.ics)" : "Eksportuj do Kalendarza (.ics)")'>
+            <button class="btn schedule-header-btn" style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 9px; font-weight: 600; font-size: 0.85rem; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main);" @onclick="OpenExportModal" title='@(CurrentLang == "en-US" ? "Export to Calendar (.ics)" : "Eksportuj do Kalendarza (.ics)")'>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
                 <span>@(CurrentLang == "en-US" ? "Export" : "Eksportuj")</span>
             </button>
-            <button class="btn" style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 9px; font-weight: 600; font-size: 0.85rem; height: 34px; background: rgba(255, 255, 255, 0.08); border: 1px solid var(--border-color); color: var(--text-main);" @onclick="ForceRefreshScheduleAsync" disabled="@isLoading" title='@(CurrentLang == "en-US" ? "Refresh timetable from USOS" : "Odśwież plan z USOS")'>
+            <button class="btn schedule-header-btn" style="display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 9px; font-weight: 600; font-size: 0.85rem; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main);" @onclick="ForceRefreshScheduleAsync" disabled="@isLoading" title='@(CurrentLang == "en-US" ? "Refresh timetable from USOS" : "Odśwież plan z USOS")'>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="@(isLoading ? "spin" : "")" style="width: 14px; height: 14px;"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
                 <span>@(CurrentLang == "en-US" ? "Refresh" : "Odśwież")</span>
             </button>
@@ -32,8 +32,25 @@
                 </label>
             }
             <div class="segmented-control">
-                <button class="@(!ShowModified ? "active" : "")" @onclick="() => SetShowModified(false)">USOS</button>
-                <button class="@(ShowModified ? "active" : "")" @onclick="() => SetShowModified(true)">@(CurrentLang == "en-US" ? "Changes" : "Zmiany")</button>
+                <button type="button" class="@(!EffectiveShowModified ? "active" : "")" @onclick="() => SetShowModified(false)">USOS</button>
+                <span class="seg-lock-wrap @(HasGroup ? "" : "is-locked")"
+                      title="@(HasGroup ? (CurrentLang == "en-US" ? "Show group and personal changes" : "Pokaż zmiany grupowe i osobiste") : GetLockedChangesTooltip())"
+                      @onclick="HandleLockedChangesClick">
+                    <button type="button"
+                            class="@(EffectiveShowModified ? "active" : "") @(HasGroup ? "" : "seg-locked")"
+                            disabled="@(!HasGroup)"
+                            aria-disabled="@(!HasGroup)"
+                            @onclick="() => SetShowModified(true)">
+                        @if (!HasGroup)
+                        {
+                            <svg class="seg-lock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                            </svg>
+                        }
+                        <span>@(CurrentLang == "en-US" ? "Changes" : "Zmiany")</span>
+                    </button>
+                </span>
             </div>
             <div class="segmented-control">
                 <button class="@(CurrentView == "List" ? "active" : "")" @onclick="SwitchToList">@(CurrentLang == "en-US" ? "List" : "Lista")</button>
@@ -260,7 +277,7 @@
                 {
                     var currentDate = CurrentWeekStart.AddDays(i);
                     bool isToday = currentDate.Date == DateTime.Today;
-                    bool isCompactWeekend = ScheduleLogic.ShouldCollapseCalendarDay(LessonsInWeek, currentDate, ShowModified);
+                    bool isCompactWeekend = ScheduleLogic.ShouldCollapseCalendarDay(LessonsInWeek, currentDate, EffectiveShowModified);
                     var calendarEvents = GetCalendarEvents(currentDate);
 
                     <div class="calendar-day-col @(isCompactWeekend ? "compact-weekend-col" : "")">
@@ -295,21 +312,23 @@
                         @foreach (var r in calendarEvents)
                         {
                             var ev = r.Lesson;
-                            var actPlace = ShowModified ? ev.Place : (!string.IsNullOrEmpty(ev.OriginalPlace) ? ev.OriginalPlace : ev.Place);
-                            var isCanceled = ShowModified && ev.IsCanceled;
-                            var actStart = ShowModified ? ev.Start : (ev.OriginalStart != default ? ev.OriginalStart : ev.Start);
-                            var actEnd = ShowModified ? ev.End : (ev.OriginalEnd != default ? ev.OriginalEnd : ev.End);
+                            var actPlace = EffectiveShowModified ? ev.Place : (!string.IsNullOrEmpty(ev.OriginalPlace) ? ev.OriginalPlace : ev.Place);
+                            var isCanceled = EffectiveShowModified && ev.IsCanceled;
+                            var showTaskOrExam = ShouldDisplayTaskOrExamBadges(ev);
+                            var actStart = EffectiveShowModified ? ev.Start : (ev.OriginalStart != default ? ev.OriginalStart : ev.Start);
+                            var actEnd = EffectiveShowModified ? ev.End : (ev.OriginalEnd != default ? ev.OriginalEnd : ev.End);
 
                             var topPx = CalendarHeaderHeight + (r.EffectiveStart.Hour - StartHour) * CalendarHourHeight + (int)(r.EffectiveStart.Minute * CalendarHourHeight / 60.0);
                             var heightPx = Math.Max(26, (int)((r.EffectiveEnd - r.EffectiveStart).TotalMinutes * (CalendarHourHeight / 60.0)));
                             var colorTuple = ScheduleLogic.GetCalendarEventColor(ev.Type, ev.IsHighPriority, ev.IsPersonal);
+                            var calCssClass = GetCalendarEventCssClass(ev, ev.IsHighPriority || (ev.HasExam && showTaskOrExam));
                             var compactRoom = ScheduleLogic.GetCompactRoom(actPlace);
 
                             var widthPct = 100.0 / r.TotalColumns;
                             var leftPct = r.Column * widthPct;
 
-                            <div class="calendar-event @(isCanceled ? "canceled" : "")"
-                                 style="top: @(topPx)px; height: @(heightPx)px; left: calc(@(leftPct)% + 1px); width: calc(@(widthPct)% - 2px); background-color: @(isCanceled ? "var(--bg-color)" : colorTuple.Background); border: 1px solid @(isCanceled ? "var(--danger-color)" : colorTuple.Border);"
+                            <div class="calendar-event @(isCanceled ? "canceled" : calCssClass)"
+                                 style="top: @(topPx)px; height: @(heightPx)px; left: calc(@(leftPct)% + 1px); width: calc(@(widthPct)% - 2px); --cal-dark-bg: @colorTuple.Background; --cal-dark-border: @colorTuple.Border; --cal-dark-room-bg: @colorTuple.RoomBadgeBg;"
                                  @onclick="() => OpenLessonModal(ev)"
                                  title="@ev.Title (@ev.Type) @actStart.ToString("HH:mm")–@actEnd.ToString("HH:mm") @actPlace">
                                 <div class="calendar-event-title">
@@ -319,13 +338,13 @@
                                     {
                                         <span class="usos-event-group-badge">(@ev.Group)</span>
                                     }
-                                    @if (ev.HasExam && ShowModified) { <span title="KOLOKWIUM">🚨</span> }
-                                    @if (ev.HasTask && ShowModified) { <span title="ZADANIE">📝</span> }
-                                    @if (ev.IsHighPriority && !ev.HasExam && ShowModified) { <span title="WAŻNE">❗</span> }
+                                    @if (ev.HasExam && showTaskOrExam) { <span title="KOLOKWIUM">🚨</span> }
+                                    @if (ev.HasTask && showTaskOrExam) { <span title="ZADANIE">📝</span> }
+                                    @if (ev.IsHighPriority && !ev.HasExam && showTaskOrExam) { <span title="WAŻNE">❗</span> }
                                 </div>
                                 @if (!string.IsNullOrEmpty(compactRoom))
                                 {
-                                    <div class="usos-event-room" style="background: @colorTuple.RoomBadgeBg;">
+                                    <div class="usos-event-room">
                                         @compactRoom
                                     </div>
                                 }
@@ -387,29 +406,29 @@
                             <div class="@(CurrentView == "Grid" ? "schedule-flow-grid" : "schedule-flow-list")">
                                 @foreach (var ev in dailyLessons)
                                 {
-                                    var actStart = ShowModified ? ev.Start : (ev.OriginalStart != default ? ev.OriginalStart : ev.Start);
-                                    var actEnd = ShowModified ? ev.End : (ev.OriginalEnd != default ? ev.OriginalEnd : ev.End);
-                                    var actPlace = ShowModified ? ev.Place : (!string.IsNullOrEmpty(ev.OriginalPlace) ? ev.OriginalPlace : ev.Place);
-                                    var isCanceled = ShowModified && ev.IsCanceled;
-                                    var bColor = GetBorderColor(ev);
-
-                                    <div class="event-widget" style="border-left-color: @(isCanceled ? "var(--danger-color)" : bColor); opacity: @(isCanceled ? "0.65" : "1");"
+                                    var actStart = EffectiveShowModified ? ev.Start : (ev.OriginalStart != default ? ev.OriginalStart : ev.Start);
+                                    var actEnd = EffectiveShowModified ? ev.End : (ev.OriginalEnd != default ? ev.OriginalEnd : ev.End);
+                                    var actPlace = EffectiveShowModified ? ev.Place : (!string.IsNullOrEmpty(ev.OriginalPlace) ? ev.OriginalPlace : ev.Place);
+                                    var isCanceled = EffectiveShowModified && ev.IsCanceled;
+                                    var showTaskOrExam = ShouldDisplayTaskOrExamBadges(ev);
+                                    <div class="event-widget @(isCanceled ? "accent-danger" : GetAccentClass(ev))"
+                                         style="opacity: @(isCanceled ? "0.65" : "1");"
                                          @onclick="() => OpenLessonModal(ev)">
                                         <div>
                                             <div class="event-top-bar">
                                                 <div class="event-badges-group">
-                                                    <span class="type-pill" style="background-color: @(isCanceled ? "rgba(255, 69, 58, 0.15)" : "rgba(10, 132, 255, 0.15)"); color: @(isCanceled ? "var(--danger-color)" : bColor);">
+                                                    <span class="@(isCanceled ? "type-pill canceled" : GetTypePillClass(ev))">
                                                         @(isCanceled ? (CurrentLang == "en-US" ? "CANCELLED" : "ODWOŁANE") : ev.Type)
                                                     </span>
                                                     @if (!string.IsNullOrWhiteSpace(ev.Group))
                                                     {
-                                                        <span class="type-pill" style="background: rgba(255, 255, 255, 0.08); color: var(--text-secondary); font-weight: 600;">
+                                                        <span class="type-pill group-pill">
                                                             Gr. @ev.Group
                                                         </span>
                                                     }
-                                                    @if(ev.HasExam && ShowModified) { <span class="status-pill" style="background: rgba(255, 69, 58, 0.15); color: var(--danger-color);">🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolos")</span> }
-                                                    @if(ev.HasTask && ShowModified) { <span class="status-pill" style="background: rgba(255, 159, 10, 0.15); color: var(--warning-color);">📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")</span> }
-                                                    @if(ev.IsHighPriority && !ev.HasExam && ShowModified) { <span class="status-pill" style="background: rgba(255, 69, 58, 0.15); color: var(--danger-color);">@(CurrentLang == "en-US" ? "Important" : "Ważne")</span> }
+                                                    @if(ev.HasExam && showTaskOrExam) { <span class="status-pill exam">🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolos")</span> }
+                                                    @if(ev.HasTask && showTaskOrExam) { <span class="status-pill task">📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")</span> }
+                                                    @if(ev.IsHighPriority && !ev.HasExam && showTaskOrExam) { <span class="status-pill important">@(CurrentLang == "en-US" ? "Important" : "Ważne")</span> }
                                                 </div>
                                                 @if (actEnd.Date > actStart.Date)
                                                 {
@@ -492,7 +511,7 @@
 {
     <ScheduleLessonDetailsModal Lesson="SelectedLesson"
                                 CurrentLang="@CurrentLang"
-                                ShowModified="ShowModified"
+                                ShowModified="@(EffectiveShowModified || (!HasGroup && !SelectedLesson.IsTaskOrExamGlobal))"
                                 BorderColor="@GetBorderColor(SelectedLesson)"
                                 IsBusy="isModalActionInProgress"
                                 HasManagementPrivileges="AppState.HasManagementPrivileges"

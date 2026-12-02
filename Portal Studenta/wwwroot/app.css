@@ -3,8 +3,11 @@
    ========================================= */
 
 :root {
+    color-scheme: dark;
+
     /* Akcenty i Kolory Systemowe */
     --primary-color: #0A84FF;
+    --primary-rgb: 10, 132, 255;
     --primary-glow: rgba(10, 132, 255, 0.25);
     --danger-color: #FF453A;
     --warning-color: #FF9F0A;
@@ -14,19 +17,27 @@
     --color-wyklad: #0A84FF;
     --color-cwiczenia: #FF9F0A;
     --color-lab: #30D158;
+    --color-proj: #6366f1;
+    --color-sem: #06b6d4;
+    --color-konw: #ec4899;
+    --color-wf: #84cc16;
     --color-lekt: #FF375F;
+    --color-egz: #ef4444;
     --color-event: #BF5AF2;
     --color-starosta: #FF9F0A;
     --color-dev: #64D2FF;
 
     /* Tła i Powierzchnie (OLED Dark Mode) */
     --bg-color: #0b0e14;
+    --bg-main: var(--bg-color);
     --card-bg: rgba(22, 27, 38, 0.78);
     --card-bg-elevated: rgba(30, 36, 50, 0.9);
     --card-border: rgba(255, 255, 255, 0.08);
     --card-border-hover: rgba(255, 255, 255, 0.16);
     --input-bg: rgba(255, 255, 255, 0.05);
     --hover-bg: rgba(255, 255, 255, 0.06);
+    --sheet-handle-bg: rgba(255, 255, 255, 0.25);
+    --canceled-event-bg: #201111;
 
     /* Ramki i Tekst (Ciemne) */
     --border-color: rgba(255, 255, 255, 0.08);
@@ -42,20 +53,43 @@
 }
 
 body.light-mode {
+    color-scheme: light;
+    background-color: var(--bg-color);
+    color: var(--text-main);
+
+    /* Akcenty (Jasne — wyższy kontrast WCAG AA na białej powierzchni) */
+    --primary-rgb: 10, 132, 255;
+    --danger-color: #dc2626;
+    --warning-color: #d97706;
+    --success-color: #16a34a;
+    --color-wyklad: #0066cc;
+    --color-cwiczenia: #d97706;
+    --color-lab: #16a34a;
+    --color-proj: #4f46e5;
+    --color-sem: #0891b2;
+    --color-konw: #db2777;
+    --color-wf: #65a30d;
+    --color-lekt: #e11d48;
+    --color-egz: #dc2626;
+    --color-starosta: #ea580c;
+
     /* Tła i Powierzchnie (Jasne) */
     --bg-color: #f2f2f7;
-    --card-bg: rgba(255, 255, 255, 0.85);
+    --bg-main: var(--bg-color);
+    --card-bg: rgba(255, 255, 255, 0.92);
     --card-bg-elevated: #ffffff;
-    --card-border: rgba(0, 0, 0, 0.06);
-    --card-border-hover: rgba(0, 0, 0, 0.12);
-    --input-bg: rgba(0, 0, 0, 0.04);
-    --hover-bg: rgba(0, 0, 0, 0.05);
+    --card-border: rgba(15, 23, 42, 0.08);
+    --card-border-hover: rgba(15, 23, 42, 0.16);
+    --input-bg: rgba(15, 23, 42, 0.05);
+    --hover-bg: rgba(15, 23, 42, 0.06);
+    --sheet-handle-bg: rgba(15, 23, 42, 0.22);
+    --canceled-event-bg: #feeceb;
 
     /* Ramki i Tekst (Jasne) */
-    --border-color: rgba(0, 0, 0, 0.08);
-    --text-main: #1d1d1f;
-    --text-secondary: #515154;
-    --text-muted: #86868b;
+    --border-color: rgba(15, 23, 42, 0.10);
+    --text-main: #111827;
+    --text-secondary: #374151;
+    --text-muted: #4b5563;
 }
 
 /* =========================================
@@ -65,7 +99,7 @@ body.light-mode {
     position: fixed;
     bottom: 20px;
     right: 20px;
-    z-index: 99999 !important; /* Nad wszystkim, nawet nad menu */
+    z-index: 9999; /* Nad wszystkimi nakładkami */
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -90,24 +124,27 @@ body.light-mode {
 
     /* Kolorystyka zależna od typu */
     .toast-item.success {
-        background: #10b981;
-        border-left: 5px solid #047857;
+        background: #047857;
+        border-left: 5px solid #065f46;
+        color: #ffffff;
     }
 
     .toast-item.info {
-        background: #3b82f6;
-        border-left: 5px solid #1d4ed8;
+        background: #1d4ed8;
+        border-left: 5px solid #1e40af;
+        color: #ffffff;
     }
 
     .toast-item.warning {
         background: #f59e0b;
         border-left: 5px solid #b45309;
-        color: #1a1a1a;
+        color: #0b0e14;
     }
 
     .toast-item.error {
-        background: #ef4444;
-        border-left: 5px solid #b91c1c;
+        background: #b91c1c;
+        border-left: 5px solid #991b1b;
+        color: #ffffff;
     }
 
 .toast-icon {
@@ -138,6 +175,11 @@ body.light-mode {
         bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
     }
 
+    body:has(.modal-overlay.active, .image-lightbox-overlay, .remote-cam-overlay, .global-search-backdrop) .toast-container {
+        top: calc(12px + env(safe-area-inset-top, 0px));
+        bottom: auto !important;
+    }
+
     .toast-item {
         min-width: 0;
         width: 100%;
@@ -156,14 +198,31 @@ body.light-mode {
     -moz-osx-font-smoothing: grayscale;
 }
 
+html, body {
+    width: 100%;
+    max-width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+}
+
 body {
     background-color: var(--bg-color);
     color: var(--text-main);
     display: flex;
     flex-direction: column;
-    min-height: 100vh;
-    min-height: 100dvh;
     transition: background-color var(--transition), color var(--transition);
+}
+
+#app {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: 100%;
+    height: 100%;
+    overflow: hidden;
 }
 
 h1, h2, h3, h4, h5, h6 {
@@ -173,8 +232,13 @@ h1, h2, h3, h4, h5, h6 {
     font-weight: 700;
 }
 
-small, .text-muted {
+small {
     color: var(--text-secondary);
+}
+
+:where(a:any-link, button, input, select, textarea, [tabindex]:not([tabindex="-1"])):not([contenteditable="true"].notes-rich-editor):not([contenteditable="true"].note-editor):focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: 2px;
 }
 
 @keyframes fadeIn {
@@ -187,108 +251,24 @@ small, .text-muted {
     }
 }
 
-/* Animacja pulsowania dla Skeletonów */
-.skeleton {
-    background: linear-gradient(90deg, var(--card-bg) 25%, var(--border-color) 50%, var(--card-bg) 75%);
-    background-size: 200% 100%;
-    animation: skeletonPulse 1.5s infinite;
-    border-radius: 8px;
-    color: transparent !important;
-}
-
-@keyframes skeletonPulse {
-    0% {
-        background-position: 200% 0;
-    }
-
-    100% {
-        background-position: -200% 0;
-    }
-}
-/* Styl dla kwadransa dziekańskiego */
-.badge-quarter-blink {
-    background-color: #facc15; /* Żółty (Yellow-400) */
-    color: #1a1a1a; /* Ciemny tekst dla lepszego kontrastu */
-    padding: 4px 8px;
-    border-radius: 6px;
-    font-size: 0.8rem;
-    font-weight: bold;
-    animation: yellowPulse 1.5s infinite;
-    display: inline-flex;
-    align-items: center;
-}
-
-/* Animacja mrugania dla żółtego koloru */
-@keyframes yellowPulse {
-    0% {
-        opacity: 1;
-    }
-
-    50% {
-        opacity: 0.6;
-    }
-
-    100% {
-        opacity: 1;
-    }
-}
-
-/* Upewnij się, że Twoja klasa 'danger' ma czerwony kolor */
-.badge.danger {
-    background-color: #ef4444; /* Czerwony */
-    color: white;
-}
-
 /* =========================================
    4. KARTY I ELEMENTY WSPÓLNE
    ========================================= */
-.card, .settings-card, .folder-card, .note-list-card, .admin-box {
+.card {
     background-color: var(--card-bg);
     border-radius: var(--radius);
     padding: 20px;
     margin-bottom: 15px;
     border: 1px solid var(--border-color);
+    border-left: 4px solid var(--border-color);
     box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
     transition: var(--transition);
 }
 
-    .card:hover, .folder-card:hover {
+    .card:hover {
         transform: translateY(-2px);
         box-shadow: 0 6px 10px -1px rgba(0, 0, 0, 0.1);
     }
-
-/* Kolorowe lewe ramki (Przywrócone!) */
-.card {
-    border-left: 4px solid var(--border-color);
-}
-
-.color-wyklad {
-    border-left-color: var(--color-wyklad) !important;
-}
-
-.color-cwiczenia {
-    border-left-color: var(--color-cwiczenia) !important;
-}
-
-.color-lab {
-    border-left-color: var(--color-lab) !important;
-}
-
-.color-lekt {
-    border-left-color: var(--color-lekt) !important;
-}
-
-.color-event {
-    border-left-color: var(--color-event) !important;
-}
-
-.color-starosta {
-    border-left-color: var(--color-starosta) !important;
-}
-
-.color-dev {
-    border-left-color: var(--color-dev) !important;
-}
 
 .card.canceled {
     border-left-color: var(--danger-color) !important;
@@ -334,10 +314,42 @@ small, .text-muted {
     /* Żółte tło = czarny tekst */
     .badge.lab {
         background-color: var(--color-lab);
+        color: #0b0e14;
     }
 
     .badge.lekt {
         background-color: var(--color-lekt);
+    }
+
+    .badge.proj {
+        background-color: var(--color-proj);
+        color: #ffffff;
+    }
+
+    .badge.sem {
+        background-color: var(--color-sem);
+        color: #0b0e14;
+    }
+
+    .badge.konw {
+        background-color: var(--color-konw);
+        color: #ffffff;
+    }
+
+    .badge.wf {
+        background-color: var(--color-wf);
+        color: #0b0e14;
+    }
+
+    .badge.egz,
+    .badge.kol {
+        background-color: var(--color-egz);
+        color: #ffffff;
+    }
+
+    .badge.personal {
+        background-color: var(--primary-color);
+        color: #ffffff;
     }
 
     .badge.event {
@@ -346,7 +358,7 @@ small, .text-muted {
 
     .badge.starosta {
         background-color: var(--color-starosta);
-        color: #fff;
+        color: #0b0e14;
     }
 
     .badge.danger {
@@ -385,26 +397,8 @@ small, .text-muted {
     font-size: 1.1rem;
 }
 
-.date-label {
-    font-size: 0.85rem;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    margin-bottom: 10px;
-    display: block;
-    font-weight: 600;
-}
-
-.day-group-header {
-    font-size: 1.1rem;
-    color: var(--text-muted);
-    margin: 25px 0 10px 0;
-    border-bottom: 1px solid var(--border-color);
-    padding-bottom: 5px;
-}
-
 /* Formularze i Przyciski */
-.form-group label, .form-row label {
+.form-group label {
     display: block;
     margin-bottom: 5px;
     font-weight: bold;
@@ -461,31 +455,6 @@ input[readonly].form-control {
     background-color: var(--border-color);
     color: var(--text-main);
 }
-
-/* Przełączniki Widoku (Lista/Siatka) */
-.view-btns, .view-toggle {
-    display: flex;
-    background: var(--border-color);
-    border-radius: 8px;
-    padding: 4px;
-}
-
-    .view-btn, .view-toggle button {
-        border: none;
-        padding: 5px 12px;
-        border-radius: 6px;
-        cursor: pointer;
-        background: transparent;
-        font-weight: bold;
-        color: var(--text-muted);
-        transition: 0.2s;
-    }
-
-        .view-btn.active, .view-toggle button.active {
-            background: var(--card-bg);
-            color: var(--primary-color);
-            box-shadow: 0 1px 4px rgba(0,0,0,0.1);
-        }
 
 /* Przełącznik (Switch) */
 .switch {
@@ -546,7 +515,9 @@ input:checked + .slider {
     z-index: 2000;
     align-items: center;
     justify-content: center;
-    padding: 20px;
+    padding: max(20px, env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) max(20px, env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 0px));
+    overflow: hidden;
+    overscroll-behavior: contain;
     animation: fadeInOverlay 0.2s ease-out;
 }
 
@@ -570,7 +541,9 @@ input:checked + .slider {
     border: 1px solid var(--border-color);
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 1px rgba(255, 255, 255, 0.15);
     max-height: 88vh;
+    max-height: 88dvh;
     overflow-y: auto;
+    overscroll-behavior: contain;
     z-index: 2001;
     animation: scaleUpModal 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     animation-fill-mode: none;
@@ -592,7 +565,7 @@ input:checked + .slider {
     width: 36px;
     height: 5px;
     border-radius: 3px;
-    background: rgba(255, 255, 255, 0.25);
+    background: var(--sheet-handle-bg);
     margin: -4px auto 16px auto;
 }
 
@@ -612,8 +585,8 @@ input:checked + .slider {
     font-size: 1.15rem;
     line-height: 1;
     cursor: pointer;
-    transition: all 0.15s ease;
-    z-index: 5;
+    transition: background-color 0.15s ease, color 0.15s ease;
+    z-index: 2010;
 }
 
 .close-modal:hover {
@@ -627,6 +600,10 @@ input:checked + .slider {
     color: var(--text-main);
     letter-spacing: -0.02em;
     margin: 10px 0 14px 0;
+    min-width: 0;
+    padding-right: 40px;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 .modal-info-box {
@@ -736,6 +713,8 @@ input:checked + .slider {
     .modal-overlay {
         align-items: flex-end !important;
         padding: 0 !important;
+        height: 100vh;
+        height: 100dvh;
         z-index: 2000 !important;
     }
 
@@ -747,17 +726,12 @@ input:checked + .slider {
         max-height: 85vh !important;
         max-height: 85dvh !important;
         overflow-y: auto !important;
-        padding: 16px 20px calc(34px + env(safe-area-inset-bottom, 16px)) 20px !important;
+        overscroll-behavior: contain;
+        padding: 16px max(20px, env(safe-area-inset-right, 0px)) calc(34px + env(safe-area-inset-bottom, 16px)) max(20px, env(safe-area-inset-left, 0px)) !important;
         margin-bottom: 0 !important;
         z-index: 2001 !important;
         animation: slideUpSheet 0.3s cubic-bezier(0.16, 1, 0.3, 1) !important;
         animation-fill-mode: none !important;
-    }
-
-    .modal-content.lesson-details-sheet {
-        max-height: 85dvh !important;
-        overflow-y: auto !important;
-        padding-bottom: calc(24px + env(safe-area-inset-bottom)) !important;
     }
 
     .modal-sheet-handle {
@@ -765,9 +739,14 @@ input:checked + .slider {
     }
 
     .close-modal {
-        top: 14px !important;
-        right: 16px !important;
-        z-index: 2005 !important;
+        width: 44px;
+        height: 44px;
+        min-width: 44px;
+        min-height: 44px;
+        top: 10px;
+        right: 12px;
+        font-size: 1.3rem;
+        z-index: 2010;
     }
 
     .desktop-only {
@@ -791,314 +770,7 @@ input:checked + .slider {
 }
 
 /* =========================================
-   6. PLAN ZAJĘĆ (KALENDARZ)
-   ========================================= */
-.schedule-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 15px;
-}
-
-.schedule-list-view {
-    display: flex;
-    flex-direction: column;
-    gap: 15px;
-}
-
-.schedule-calendar-wrapper {
-    display: flex;
-    background: var(--card-bg);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius);
-    overflow-x: auto;
-    position: relative;
-}
-
-.cal-time-col {
-    width: 60px;
-    flex-shrink: 0;
-    border-right: 1px solid var(--border-color);
-    background: var(--card-bg);
-    position: sticky;
-    left: 0;
-    z-index: 20;
-}
-
-.cal-hour-label {
-    height: 60px;
-    text-align: right;
-    padding-right: 10px;
-    font-size: 0.75rem;
-    color: var(--text-muted);
-    position: relative;
-}
-
-    .cal-hour-label span {
-        position: absolute;
-        top: -8px;
-        right: 10px;
-    }
-
-.cal-days-container {
-    display: flex;
-    flex: 1;
-    min-width: 800px;
-    position: relative;
-}
-
-.cal-day-col {
-    flex: 1;
-    border-right: 1px solid var(--border-color);
-    position: relative;
-}
-
-.cal-day-header {
-    text-align: center;
-    padding: 10px 5px;
-    background: var(--bg-color);
-    border-bottom: 1px solid var(--border-color);
-    font-weight: bold;
-    font-size: 0.9rem;
-    position: sticky;
-    top: 0;
-    z-index: 10;
-    height: 60px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    color: var(--text-main);
-}
-
-.cal-grid-lines {
-    position: absolute;
-    top: 60px;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    pointer-events: none;
-}
-
-.cal-grid-line {
-    height: 60px;
-    border-bottom: 1px solid var(--border-color);
-    opacity: 0.5;
-}
-
-.cal-event {
-    position: absolute;
-    border-radius: 6px;
-    padding: 6px;
-    font-size: 0.75rem;
-    overflow: hidden;
-    cursor: pointer;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.2);
-    transition: 0.2s;
-    color: #ffffff; /* Tekst na kolorowych kafelkach kalendarza zmuszony do bieli */
-}
-
-    .cal-event:hover {
-        z-index: 18 !important;
-        filter: brightness(1.1);
-    }
-
-    .cal-event.type-wyklad {
-        background-color: var(--color-wyklad);
-        border-left: 3px solid rgba(255,255,255,0.4);
-    }
-
-    .cal-event.type-cwiczenia {
-        background-color: var(--color-cwiczenia);
-        color: #000;
-        border-left: 3px solid rgba(0,0,0,0.3);
-    }
-
-    .cal-event.type-lab {
-        background-color: var(--color-lab);
-        border-left: 3px solid rgba(255,255,255,0.4);
-    }
-
-    .cal-event.type-lekt {
-        background-color: var(--color-lekt);
-        border-left: 3px solid rgba(255,255,255,0.4);
-    }
-
-    .cal-event.type-event {
-        background-color: var(--color-event);
-        border-left: 3px solid rgba(255,255,255,0.4);
-    }
-
-    .cal-event.type-starosta {
-        background-color: var(--color-starosta);
-        border-left: 3px solid rgba(255,255,255,0.4);
-    }
-
-/* =========================================
-   7. WYBÓR UCZELNI I FOLDERY NOTATEK
-   ========================================= */
-.folder-name {
-    font-weight: bold;
-    font-size: 1.1rem;
-    color: var(--text-main);
-    margin-bottom: 5px;
-}
-
-.university-selector {
-    display: flex;
-    gap: 20px;
-    padding: 10px 0;
-    overflow-x: auto;
-}
-
-.uni-item {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
-    transition: 0.3s;
-}
-
-.uni-circle {
-    width: 60px;
-    height: 60px;
-    border-radius: 50%;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    color: white;
-    font-weight: bold;
-    font-size: 1.2rem;
-    border: 3px solid transparent;
-    transition: 0.2s;
-}
-
-.uni-item:hover .uni-circle, .uni-item.active .uni-circle {
-    transform: scale(1.1);
-}
-
-.uni-item.active .uni-circle {
-    border-color: var(--primary-color);
-}
-
-.uni-item.active .uni-label {
-    color: var(--primary-color);
-    font-weight: bold;
-}
-
-.uni-label {
-    font-size: 0.8rem;
-    color: var(--text-muted);
-}
-
-/* =========================================
-   8. IPHONE NOTATKI (EDITOR)
-   ========================================= */
-.iphone-editor-container {
-    display: flex;
-    flex-direction: column;
-    height: calc(100vh - 120px);
-    background: var(--card-bg);
-    border-radius: 16px;
-    border: 1px solid var(--border-color);
-    overflow: hidden;
-    position: relative;
-}
-
-.iphone-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 15px 20px;
-    border-bottom: 1px solid var(--border-color);
-    background: var(--input-bg);
-}
-
-.iphone-title-input {
-    width: 100%;
-    background: transparent;
-    border: none;
-    color: var(--text-main);
-    font-size: 1.5rem;
-    font-weight: bold;
-    padding: 15px 20px 0 20px;
-    outline: none;
-}
-
-.iphone-content {
-    flex: 1;
-    padding: 15px 20px;
-    color: var(--text-main);
-    font-size: 1.1rem;
-    line-height: 1.6;
-    outline: none;
-    overflow-y: auto;
-}
-
-.iphone-toolbar {
-    display: flex;
-    justify-content: space-around;
-    align-items: center;
-    padding: 10px;
-    background: var(--input-bg);
-    border-top: 1px solid var(--border-color);
-    flex-wrap: wrap;
-    gap: 5px;
-}
-
-    .iphone-toolbar button, .iphone-toolbar label {
-        background: transparent;
-        border: none;
-        color: var(--text-muted);
-        font-size: 1.2rem;
-        cursor: pointer;
-        padding: 8px 12px;
-        transition: 0.2s;
-        border-radius: 8px;
-    }
-
-        .iphone-toolbar button:hover, .iphone-toolbar label:hover {
-            color: var(--primary-color);
-            background: var(--hover-bg);
-        }
-
-        .iphone-toolbar button.active {
-            color: var(--primary-color);
-            background: rgba(99, 102, 241, 0.15);
-        }
-
-    .iphone-toolbar .divider {
-        width: 1px;
-        height: 24px;
-        background: var(--border-color);
-        margin: 0 5px;
-    }
-/* =========================================
-   1. BAZOWY STYL HAMBURGERA (PC - Ukryty)
-   ========================================= */
-.hamburger-btn {
-    display: none; /* Domyślnie ukryty na dużych ekranach */
-    flex-direction: column;
-    justify-content: space-around;
-    width: 30px;
-    height: 25px;
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    padding: 0;
-    z-index: 100;
-}
-
-    .hamburger-btn .bar {
-        width: 30px;
-        height: 3px;
-        background-color: var(--primary-color);
-        border-radius: 10px;
-        transition: 0.3s;
-    }
-
-/* =========================================
    WIDOK MOBILNY – poprawki komponentów
-   (layout zarządza MainLayout.razor.css)
    ========================================= */
 @media (max-width: 767px) {
     /* --- Plan Zajęć --- */
@@ -1107,168 +779,41 @@ input:checked + .slider {
         flex-direction: column !important;
         align-items: center !important;
         gap: 10px !important;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
     }
 
     .schedule-controls {
         display: flex;
         flex-wrap: wrap !important;
         justify-content: center !important;
-        gap: 8px !important;
+        gap: 6px !important;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
     }
 
-    .week-picker {
-        padding: 5px 10px !important;
-        justify-content: space-between !important;
-    }
-
-    .btn-add {
-        width: 100% !important;
-        margin-top: 5px;
-    }
-
-    /* --- Kalendarz mobilny --- */
-    .calendar-container {
-        overflow-x: auto;
-        scrollbar-width: none; /* Ukrywa pasek w Firefox */
-        -ms-overflow-style: none; /* Ukrywa pasek w Edge */
-        margin: 0 -10px; /* Rozciąga kalendarz do krawędzi ekranu */
-        border-radius: 0;
-    }
-
-        .calendar-container::-webkit-scrollbar {
-            display: none; /* Ukrywa pasek w Chrome/Safari */
-        }
-
-    .calendar-time-col {
-        min-width: 45px !important; /* Węższa kolumna godzin */
-        font-size: 0.75rem !important;
-    }
-
-    .calendar-day-col {
-        min-width: 90px !important; /* Smuklejsze dni = więcej na ekranie */
-    }
-
-    /* Kompaktowe kafelki zajęć (jak w Twoim wzorze) */
-    .calendar-event {
-        padding: 4px !important;
-        border-radius: 6px !important;
-        font-size: 0.7rem !important;
-        line-height: 1.1 !important;
-        box-shadow: 0 2px 4px rgba(0,0,0,0.15);
-    }
-
-        .calendar-event strong {
-            font-size: 0.75rem !important;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis; /* Ucinanie za długiego tekstu (...) */
-            display: block;
-            margin-bottom: 2px !important;
-        }
-
-    /* --- 3. Poprawka Notatek na telefonie --- */
-    .note-editor-container {
-        /* Dopasowanie wysokości, by pasek narzędzi był na samym dole */
-        height: calc(100vh - 100px) !important;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-    }
-
-    .note-content-area {
-        flex-grow: 1;
-        overflow-y: auto;
-    }
-
-    .editor-toolbar {
-        padding: 10px !important;
-        border-radius: 12px 12px 0 0 !important;
-        margin-bottom: -15px; /* Dociągnięcie szarego tła do krawędzi ekranu */
-    }
-    /* --- 2. Nowoczesny kalendarz mobilny --- */
-    .calendar-container {
-        display: flex !important;
-        flex-direction: row !important;
-        width: 100% !important;
-        overflow-x: auto !important;
-        overflow-y: auto !important;
-        -webkit-overflow-scrolling: touch !important;
-        margin: 0 !important;
-        border-radius: var(--radius) !important;
-    }
-
-    .calendar-time-col {
-        flex: 0 0 54px !important;
-        min-width: 54px !important;
-        width: 54px !important;
-        font-size: 0.72rem !important;
-        position: sticky !important;
-        left: 0 !important;
-        z-index: 25 !important;
-        background: var(--card-bg) !important;
-        border-right: 1px solid var(--border-color) !important;
-        align-self: stretch !important;
-    }
-
-    /* Wszystkie dni na mobile: czytelna szerokość ze scrollem poziomym */
-    .calendar-day-col {
-        min-width: 130px !important;
-        flex: 1 0 auto !important;
-        border-right: 1px solid var(--border-color) !important;
-        align-self: stretch !important;
-    }
-
-    /* Tryb pojedynczego dnia (wybrany konkretny dzień w pigułkach): pełna szerokość ekranu! */
-    .calendar-day-col.single-day-col {
-        min-width: 0 !important;
-        flex: 1 1 auto !important;
-        width: 100% !important;
-        align-self: stretch !important;
-    }
-
-    .calendar-header {
-        font-size: 0.82rem !important;
-        padding: 6px 4px !important;
-        text-align: center;
-        background: var(--card-bg) !important;
-        opacity: 1 !important;
-    }
-
-    .calendar-header div {
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-
-    .calendar-event {
-        padding: 6px 7px !important;
+    .schedule-controls .schedule-header-btn {
+        padding: 6px 10px !important;
         font-size: 0.78rem !important;
-        border-radius: 7px !important;
-        line-height: 1.25 !important;
-        box-shadow: 0 2px 6px rgba(0,0,0,0.2) !important;
+        max-width: 100%;
     }
 
-    .calendar-event strong {
-        font-size: 0.78rem !important;
-        margin-bottom: 2px !important;
-        display: block;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+    .schedule-controls .segmented-control {
+        max-width: 100%;
+        flex-shrink: 1;
     }
 
-    .calendar-event span {
-        font-size: 0.76rem !important;
-        line-height: 1.2 !important;
-        display: block;
-        word-break: break-word;
+    .schedule-controls .segmented-control button,
+    .schedule-controls .segmented-control .seg-btn {
+        padding: 6px 10px;
+        font-size: 0.78rem;
     }
 
-    .calendar-event small {
-        font-size: 0.7rem !important;
-        display: block;
-        margin-top: 2px;
-        opacity: 0.85;
+    .schedule-controls .godmode-toggle {
+        padding: 5px 10px;
+        font-size: 0.78rem;
     }
 }
 
@@ -1283,11 +828,13 @@ input:checked + .slider {
    Mobile: column (topbar | main | bottom tabbar)
    ============================================== */
 .app-shell {
+    position: fixed;
+    inset: 0;
     display: flex;
     flex-direction: row;
     width: 100%;
-    height: 100vh;
-    height: 100dvh;
+    max-width: 100%;
+    height: 100%;
     background-color: var(--bg-color);
     overflow: hidden;
 }
@@ -1376,7 +923,7 @@ input:checked + .slider {
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
-    transition: all var(--transition);
+    transition: background-color var(--transition), color var(--transition);
 }
 
 .sidebar-item:hover {
@@ -1431,10 +978,12 @@ body.light-mode .sidebar-item.active {
    ============================================== */
 .main-area {
     flex: 1;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    min-width: 0;
 }
 
 /* ==============================================
@@ -1529,11 +1078,27 @@ body.light-mode .sidebar-item.active {
     transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Ukrycie paska zakładek gdy modal jest otwarty (bottom sheet overlay) */
-body:has(.modal-overlay.active) .mobile-tabbar,
-.app-shell:has(.modal-overlay.active) .mobile-tabbar {
+/* Ukrycie paska zakładek i wyciszenie chrome'u mobilnego gdy otwarta jest dowolna nakładka */
+body:has(.modal-overlay.active, .image-lightbox-overlay, .remote-cam-overlay, .global-search-backdrop) .mobile-tabbar,
+.app-shell:has(.modal-overlay.active, .image-lightbox-overlay, .remote-cam-overlay) .mobile-tabbar {
     opacity: 0 !important;
     pointer-events: none !important;
+    z-index: 0 !important;
+}
+
+body:has(.modal-overlay.active, .image-lightbox-overlay, .remote-cam-overlay, .global-search-backdrop) .mobile-topbar,
+.app-shell:has(.modal-overlay.active, .image-lightbox-overlay, .remote-cam-overlay) .mobile-topbar {
+    pointer-events: none;
+    z-index: 0;
+}
+
+body:has(.modal-overlay.active, .image-lightbox-overlay, .remote-cam-overlay, .global-search-backdrop, .login-sheet-backdrop) {
+    overflow: hidden;
+}
+
+.main-content:has(.modal-overlay.active, .image-lightbox-overlay, .remote-cam-overlay) {
+    overflow-y: hidden;
+    overscroll-behavior: none;
 }
 
 .tabbar-item {
@@ -1546,7 +1111,7 @@ body:has(.modal-overlay.active) .mobile-tabbar,
     height: 48px;
     text-decoration: none;
     color: var(--text-muted);
-    transition: all 0.15s ease;
+    transition: color 0.15s ease, transform 0.15s ease;
     user-select: none;
     -webkit-tap-highlight-color: transparent;
 }
@@ -1597,25 +1162,44 @@ body:has(.modal-overlay.active) .mobile-tabbar,
    ============================================== */
 .main-content {
     flex: 1;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
     min-height: 0;
     overflow-y: auto;
-    overflow-x: hidden;
+    overflow-x: clip;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
 }
 
 .content-wrapper {
+    width: 100%;
+    min-width: 0;
+    max-width: min(1400px, 100%);
     padding: 24px 28px;
     min-height: 100%;
-    max-width: 1400px;
     margin: 0 auto;
+    box-sizing: border-box;
 }
 
 /* Moduły pełnoekranowe (np. Notatki) dociągnięte do lewej krawędzi bez centrowania */
+.main-content:has(.notes-container) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
 .content-wrapper:has(.notes-container) {
     max-width: 100% !important;
     margin: 0 !important;
     padding: 12px 18px !important;
     width: 100% !important;
     box-sizing: border-box !important;
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
 }
 
 /* ==============================================
@@ -1643,18 +1227,19 @@ body:has(.modal-overlay.active) .mobile-tabbar,
         margin: 0 !important;
         width: 100% !important;
         max-width: 100% !important;
+        flex: 1;
         height: 100% !important;
         min-height: 0 !important;
-        overflow: hidden !important;
+        display: flex;
+        flex-direction: column;
     }
 
     .content-wrapper:has(.notes-container) .notes-container {
+        flex: 1;
+        min-height: 0;
         height: 100% !important;
     }
 }
-
-.color-danger { border-left-color: var(--danger-color) !important; }
-.color-system { border-left-color: var(--text-muted) !important; }
 
 /* ==============================================
    6. MODERN UX DESIGN SYSTEM (HOME, SCHEDULE, PROFILE)
@@ -1685,7 +1270,7 @@ body.light-mode .segmented-control {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.18s cubic-bezier(0.16, 1, 0.3, 1), color 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1);
     -webkit-tap-highlight-color: transparent;
     user-select: none;
 }
@@ -1753,11 +1338,9 @@ body.light-mode .segmented-control .seg-btn.active {
     opacity: 0.8;
 }
 
-/* --- Event Widgets (Clean Glass Cards) --- */
+/* --- Event Widgets (Clean Cards) --- */
 .event-widget {
     background: var(--card-bg);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
     border: 1px solid var(--border-color);
     border-radius: var(--radius);
     padding: 16px 18px;
@@ -1793,11 +1376,29 @@ body.light-mode .segmented-control .seg-btn.active {
 }
 
 .event-widget.accent-wyklad { --event-accent: var(--color-wyklad); }
-.event-widget.accent-cwiczenia, .event-widget.accent-cw { --event-accent: var(--color-cwiczenia); }
+.event-widget.accent-cw { --event-accent: var(--color-cwiczenia); }
 .event-widget.accent-lab { --event-accent: var(--color-lab); }
+.event-widget.accent-proj { --event-accent: var(--color-proj); }
+.event-widget.accent-sem { --event-accent: var(--color-sem); }
+.event-widget.accent-konw { --event-accent: var(--color-konw); }
+.event-widget.accent-wf { --event-accent: var(--color-wf); }
 .event-widget.accent-lekt { --event-accent: var(--color-lekt); }
+.event-widget.accent-egz { --event-accent: var(--color-egz); }
 .event-widget.accent-star { --event-accent: var(--color-starosta); }
+.event-widget.accent-personal { --event-accent: var(--primary-color); }
 .event-widget.accent-danger { --event-accent: var(--danger-color); }
+
+body.light-mode .event-widget {
+    border-color: rgba(15, 23, 42, 0.11);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+body.light-mode .event-widget::before {
+    width: 4.5px;
+    top: 10px;
+    bottom: 10px;
+    box-shadow: inset -1px 0 0 rgba(0, 0, 0, 0.08);
+}
 
 .event-top-bar {
     display: flex;
@@ -1825,13 +1426,67 @@ body.light-mode .segmented-control .seg-btn.active {
     border-radius: 6px;
     display: inline-flex;
     align-items: center;
+    background: rgba(148, 163, 184, 0.16);
+    color: var(--text-secondary);
 }
 
-.type-pill.wyklad { background: rgba(10, 132, 255, 0.16); color: #0A84FF; }
-.type-pill.cwiczenia, .type-pill.cw { background: rgba(255, 159, 10, 0.16); color: #FF9F0A; }
-.type-pill.lab { background: rgba(48, 209, 88, 0.16); color: #30D158; }
-.type-pill.lekt { background: rgba(255, 55, 95, 0.16); color: #FF375F; }
-.type-pill.star { background: rgba(191, 90, 242, 0.16); color: #BF5AF2; }
+.type-pill.wyklad { background: rgba(10, 132, 255, 0.18); color: #389bff; }
+.type-pill.cwiczenia, .type-pill.cw { background: rgba(255, 159, 10, 0.18); color: #fbbf24; }
+.type-pill.lab { background: rgba(48, 209, 88, 0.18); color: #4ade80; }
+.type-pill.proj { background: rgba(99, 102, 241, 0.2); color: #818cf8; }
+.type-pill.sem { background: rgba(6, 182, 212, 0.18); color: #22d3ee; }
+.type-pill.konw { background: rgba(236, 72, 153, 0.18); color: #f472b6; }
+.type-pill.wf { background: rgba(132, 204, 22, 0.18); color: #a3e635; }
+.type-pill.lekt { background: rgba(255, 55, 95, 0.18); color: #fb7185; }
+.type-pill.egz { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+.type-pill.star { background: rgba(249, 115, 22, 0.2); color: #fb923c; }
+.type-pill.personal { background: rgba(var(--primary-rgb), 0.18); color: var(--primary-color); }
+.type-pill.canceled { background: rgba(255, 69, 58, 0.18); color: var(--danger-color); }
+.type-pill.group-pill { background: var(--input-bg); color: var(--text-secondary); font-weight: 600; }
+
+body.light-mode .type-pill {
+    border: 1px solid rgba(15, 23, 42, 0.1);
+}
+body.light-mode .type-pill.wyklad { background: rgba(0, 102, 204, 0.14); color: #0052a3; border-color: rgba(0, 102, 204, 0.24); }
+body.light-mode .type-pill.cwiczenia,
+body.light-mode .type-pill.cw { background: rgba(217, 119, 6, 0.15); color: #92400e; border-color: rgba(217, 119, 6, 0.28); }
+body.light-mode .type-pill.lab { background: rgba(22, 163, 74, 0.14); color: #166534; border-color: rgba(22, 163, 74, 0.26); }
+body.light-mode .type-pill.proj { background: rgba(79, 70, 229, 0.14); color: #3730a3; border-color: rgba(79, 70, 229, 0.26); }
+body.light-mode .type-pill.sem { background: rgba(8, 145, 178, 0.14); color: #155e75; border-color: rgba(8, 145, 178, 0.26); }
+body.light-mode .type-pill.konw { background: rgba(219, 39, 119, 0.14); color: #9d174d; border-color: rgba(219, 39, 119, 0.26); }
+body.light-mode .type-pill.wf { background: rgba(101, 163, 13, 0.16); color: #3f6212; border-color: rgba(101, 163, 13, 0.28); }
+body.light-mode .type-pill.lekt { background: rgba(225, 29, 72, 0.14); color: #9f1239; border-color: rgba(225, 29, 72, 0.26); }
+body.light-mode .type-pill.egz { background: rgba(220, 38, 38, 0.15); color: #991b1b; border-color: rgba(220, 38, 38, 0.28); }
+body.light-mode .type-pill.star { background: rgba(234, 88, 12, 0.15); color: #9a3412; border-color: rgba(234, 88, 12, 0.28); }
+body.light-mode .type-pill.personal { background: rgba(var(--primary-rgb), 0.14); color: #0052a3; border-color: rgba(var(--primary-rgb), 0.28); }
+body.light-mode .type-pill.canceled { background: rgba(220, 38, 38, 0.15); color: #991b1b; border-color: rgba(220, 38, 38, 0.3); }
+body.light-mode .type-pill.group-pill { background: rgba(15, 23, 42, 0.06); color: #374151; border-color: rgba(15, 23, 42, 0.12); }
+
+body.light-mode .status-pill.live {
+    background: rgba(22, 163, 74, 0.14);
+    color: #166534;
+}
+
+body.light-mode .status-pill.countdown {
+    background: rgba(0, 102, 204, 0.14);
+    color: #0052a3;
+}
+
+body.light-mode .status-pill.exam,
+body.light-mode .status-pill.important {
+    background: rgba(220, 38, 38, 0.14);
+    color: #991b1b;
+}
+
+body.light-mode .status-pill.task {
+    background: rgba(217, 119, 6, 0.15);
+    color: #92400e;
+}
+
+body.light-mode .group-tag,
+body.light-mode .event-date-tag {
+    color: #374151;
+}
 
 .status-pill {
     font-size: 0.72rem;
@@ -1905,6 +1560,9 @@ body.light-mode .segmented-control .seg-btn.active {
     letter-spacing: -0.015em;
     margin: 0 0 6px 6px;
     line-height: 1.35;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 .event-time-text {
@@ -1937,6 +1595,8 @@ body.light-mode .segmented-control .seg-btn.active {
     gap: 5px;
     min-width: 0;
     max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 .meta-item-person {
@@ -2041,6 +1701,9 @@ body.light-mode .segmented-control .seg-btn.active {
     color: var(--text-main);
     margin: 0;
     letter-spacing: -0.01em;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 .news-widget-desc {
@@ -2109,11 +1772,6 @@ body.light-mode .segmented-control .seg-btn.active {
 }
 
 /* --- Calendar Refinements --- */
-.calendar-time-col {
-    width: 68px !important;
-    min-width: 68px !important;
-}
-
 .calendar-time-label {
     position: absolute;
     top: -10px;
@@ -2124,120 +1782,23 @@ body.light-mode .segmented-control .seg-btn.active {
     color: var(--text-muted);
 }
 
-/* Schedule Flow Views (Grid vs List) */
-.schedule-flow-grid {
-    display: grid !important;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)) !important;
-    gap: 14px !important;
-    width: 100% !important;
-}
-
-.schedule-flow-list {
-    display: flex !important;
-    flex-direction: column !important;
-    gap: 12px !important;
-    width: 100% !important;
-}
-
-/* Day Selector Pills Bar (Wszystko / Dni tygodnia) */
-.day-selector-bar, .mobile-day-bar {
-    display: flex;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    align-items: center;
-    width: 100%;
-    margin-bottom: 6px;
-}
-
-.day-selector-bar::-webkit-scrollbar, .mobile-day-bar::-webkit-scrollbar {
-    display: none;
-}
-
-.day-pill, .mobile-day-pill {
-    background: var(--card-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 12px;
-    text-align: center;
-    cursor: pointer;
-    transition: all var(--transition);
-    -webkit-tap-highlight-color: transparent;
-    user-select: none;
-}
-
-.day-pill:hover, .mobile-day-pill:hover {
-    background: var(--hover-bg);
-    border-color: var(--card-border-hover);
-    transform: translateY(-1px);
-}
-
-.day-pill.active, .mobile-day-pill.active {
-    background: var(--primary-color) !important;
-    border-color: var(--primary-color) !important;
-    color: #ffffff !important;
-    box-shadow: 0 4px 12px var(--primary-glow);
-}
-
-.day-pill.active:hover, .mobile-day-pill.active:hover {
-    transform: none;
-}
-
-.day-pill .day-abbr, .mobile-day-pill .day-abbr {
-    font-weight: 600;
-    text-transform: uppercase;
-    color: inherit;
-    opacity: 0.85;
-}
-
-.day-pill .day-date, .mobile-day-pill .day-date {
-    font-weight: 700;
-    margin-top: 2px;
-    color: inherit;
-}
-
-/* Desktop / Mac / PC - Wyśrodkowanie dni */
-@media (min-width: 768px) {
-    .day-selector-bar, .mobile-day-bar {
-        justify-content: center !important;
-        gap: 12px !important;
-        padding: 4px 0 16px 0 !important;
-    }
-    .day-pill, .mobile-day-pill {
-        flex: 0 1 105px !important;
-        min-width: 80px !important;
-        max-width: 115px !important;
-        padding: 8px 10px !important;
-    }
-    .day-pill .day-abbr, .mobile-day-pill .day-abbr {
-        font-size: 0.74rem;
-    }
-    .day-pill .day-date, .mobile-day-pill .day-date {
-        font-size: 0.96rem;
-    }
-}
-
-/* Mobile - Dopasowanie do szerokości ekranu, płynne przewijanie */
-@media (max-width: 767px) {
-    .day-selector-bar, .mobile-day-bar {
-        justify-content: flex-start !important;
-        gap: 6px !important;
-        padding: 4px 0 14px 0 !important;
-    }
-    .day-pill, .mobile-day-pill {
-        flex: 1 1 0 !important;
-        min-width: 48px !important;
-        max-width: none !important;
-        padding: 7px 4px !important;
-    }
-    .day-pill .day-abbr, .mobile-day-pill .day-abbr {
-        font-size: 0.70rem;
-    }
-    .day-pill .day-date, .mobile-day-pill .day-date {
-        font-size: 0.90rem;
-    }
-}
-
 /* --- Profile Inset Grouped --- */
+.profile-pill {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--input-bg);
+    border: 1px solid var(--border-color);
+    color: var(--text-muted);
+}
+
+.profile-pill.pill-uni {
+    background: rgba(10, 132, 255, 0.14);
+    color: var(--primary-color);
+    border-color: rgba(10, 132, 255, 0.25);
+}
+
 .inset-group {
     background: var(--card-bg);
     border: 1px solid var(--border-color);
@@ -2259,8 +1820,21 @@ body.light-mode .segmented-control .seg-btn.active {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 14px;
     padding: 14px 18px;
     border-bottom: 1px solid var(--border-color);
+}
+
+.inset-row.inset-row-stacked {
+    flex-direction: column;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: 10px;
+}
+
+.inset-row.inset-row-stacked.inset-row-stretch {
+    align-items: stretch;
 }
 
 .inset-row:last-child {
@@ -2333,5 +1907,37 @@ body.light-mode .segmented-control .seg-btn.active {
 @keyframes statusSpin {
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
+}
+
+@media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea,
+    .form-control {
+        font-size: 16px;
+    }
+
+    .color-swatch-btn {
+        width: 44px;
+        height: 44px;
+        min-width: 44px;
+        min-height: 44px;
+    }
+
+    .status-refresh-btn {
+        min-width: 44px;
+        min-height: 44px;
+        padding: 0;
+        font-size: 0.95rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
 }
 

@@ -67,12 +67,17 @@
         <string>fetch</string>
     </array>
     <key>NSCameraUsageDescription</key>
-    <string>UniAvio potrzebuje dostępu do aparatu, aby robić zdjęcia tablicy i dodawać je do notatek.</string>
+    <string>UniAvio potrzebuje dostępu do aparatu, aby robić zdjęcia tablicy i dodawać je bezpośrednio do Twoich notatek.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>UniAvio potrzebuje dostępu do biblioteki zdjęć, aby wybierać zdjęcia tablicy i materiałów do notatek.</string>
+    <string>UniAvio potrzebuje dostępu do biblioteki zdjęć, aby dodawać zdjęcia tablicy i materiały z galerii jako załączniki do notatek.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
-    <string>UniAvio potrzebuje dostępu do zapisywania zdjęć do Twojej galerii.</string>
+    <string>UniAvio potrzebuje dostępu do biblioteki zdjęć, aby zapisywać wyeksportowane dokumenty PDF i zdjęcia tablicy na urządzeniu.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>UniAvio przesyła zdjęcia tablicy bezpośrednio do Twojego komputera w lokalnej sieci Wi-Fi.</string>
+    <string>UniAvio potrzebuje dostępu do sieci lokalnej, aby przesyłać zdjęcia tablicy z telefonu na komputer w tej samej sieci Wi-Fi.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
 </dict>
 </plist>

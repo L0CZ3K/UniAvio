@@ -31,7 +31,11 @@
         <div class="folder-section-label">@(CurrentLang == "en-US" ? "Quick Access" : "Szybki dostęp")</div>
         @foreach (var sysFolder in FolderHierarchy.Where(f => f.FolderType is NoteFolderType.All or NoteFolderType.Pinned or NoteFolderType.BetweenDevices or NoteFolderType.LocalOnly or NoteFolderType.Shared or NoteFolderType.Uncategorized or NoteFolderType.Trash))
         {
-            <div class="folder-item @(SelectedFolder?.Id == sysFolder.Id ? "active" : "")" @onclick="() => OnSelectFolder.InvokeAsync(sysFolder)">
+            <div class="folder-item @(SelectedFolder?.Id == sysFolder.Id ? "active" : "")"
+                 role="button"
+                 tabindex="0"
+                 @onclick="() => OnSelectFolder.InvokeAsync(sysFolder)"
+                 @onkeydown="(e) => HandleFolderKeyDown(e, sysFolder)">
                 <div class="folder-info">
                     <span>@sysFolder.Icon</span>
                     <span class="folder-name">@sysFolder.Name</span>
@@ -51,9 +55,20 @@
         @foreach (var subj in FolderHierarchy.Where(f => f.FolderType == NoteFolderType.Subject))
         {
             <div class="nested-folder-group">
-                <div class="folder-item @(SelectedFolder?.Id == subj.Id ? "active" : "")" @onclick="() => OnSelectFolder.InvokeAsync(subj)">
+                <div class="folder-item @(SelectedFolder?.Id == subj.Id ? "active" : "")"
+                     role="button"
+                     tabindex="0"
+                     @onclick="() => OnSelectFolder.InvokeAsync(subj)"
+                     @onkeydown="(e) => HandleFolderKeyDown(e, subj)">
                     <div class="folder-info">
-                        <span class="collapse-chevron" @onclick:stopPropagation="true" @onclick="() => OnToggleFolderExpanded.InvokeAsync(subj)">
+                        <span class="collapse-chevron"
+                              role="button"
+                              tabindex="0"
+                              aria-expanded="@subj.IsExpanded"
+                              @onclick:stopPropagation="true"
+                              @onclick="() => OnToggleFolderExpanded.InvokeAsync(subj)"
+                              @onkeydown:stopPropagation="true"
+                              @onkeydown="(e) => HandleToggleKeyDown(e, subj)">
                             @(subj.IsExpanded ? "▼" : "▶")
                         </span>
                         <span>@subj.Icon</span>
@@ -66,11 +81,22 @@
                 {
                     @foreach (var typeNode in subj.Children)
                     {
-                        <div class="folder-item nested-indent-1 @(SelectedFolder?.Id == typeNode.Id ? "active" : "")" @onclick="() => OnSelectFolder.InvokeAsync(typeNode)">
+                        <div class="folder-item nested-indent-1 @(SelectedFolder?.Id == typeNode.Id ? "active" : "")"
+                             role="button"
+                             tabindex="0"
+                             @onclick="() => OnSelectFolder.InvokeAsync(typeNode)"
+                             @onkeydown="(e) => HandleFolderKeyDown(e, typeNode)">
                             <div class="folder-info">
                                 @if (typeNode.Children.Any())
                                 {
-                                    <span class="collapse-chevron" @onclick:stopPropagation="true" @onclick="() => OnToggleFolderExpanded.InvokeAsync(typeNode)">
+                                    <span class="collapse-chevron"
+                                          role="button"
+                                          tabindex="0"
+                                          aria-expanded="@typeNode.IsExpanded"
+                                          @onclick:stopPropagation="true"
+                                          @onclick="() => OnToggleFolderExpanded.InvokeAsync(typeNode)"
+                                          @onkeydown:stopPropagation="true"
+                                          @onkeydown="(e) => HandleToggleKeyDown(e, typeNode)">
                                         @(typeNode.IsExpanded ? "▼" : "▶")
                                     </span>
                                 }
@@ -84,7 +110,11 @@
                         {
                             @foreach (var grpNode in typeNode.Children)
                             {
-                                <div class="folder-item nested-indent-2 @(SelectedFolder?.Id == grpNode.Id ? "active" : "")" @onclick="() => OnSelectFolder.InvokeAsync(grpNode)">
+                                <div class="folder-item nested-indent-2 @(SelectedFolder?.Id == grpNode.Id ? "active" : "")"
+                                     role="button"
+                                     tabindex="0"
+                                     @onclick="() => OnSelectFolder.InvokeAsync(grpNode)"
+                                     @onkeydown="(e) => HandleFolderKeyDown(e, grpNode)">
                                     <div class="folder-info">
                                         <span>@grpNode.Icon</span>
                                         <span class="folder-name">@grpNode.Name</span>
@@ -112,4 +142,22 @@
     [Parameter] public EventCallback OnCreateUncategorized { get; set; }
     [Parameter] public EventCallback<NoteFolderNode> OnSelectFolder { get; set; }
     [Parameter] public EventCallback<NoteFolderNode> OnToggleFolderExpanded { get; set; }
+
+    private Task HandleFolderKeyDown(KeyboardEventArgs e, NoteFolderNode folder)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar")
+        {
+            return OnSelectFolder.InvokeAsync(folder);
+        }
+        return Task.CompletedTask;
+    }
+
+    private Task HandleToggleKeyDown(KeyboardEventArgs e, NoteFolderNode folder)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar")
+        {
+            return OnToggleFolderExpanded.InvokeAsync(folder);
+        }
+        return Task.CompletedTask;
+    }
 }

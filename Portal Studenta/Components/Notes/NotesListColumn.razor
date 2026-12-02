@@ -59,7 +59,12 @@
         }
         @foreach (var note in FilteredNotes)
         {
-            <div @key="note.Id" class="note-card @(ActiveNote?.Id == note.Id ? "active" : "")" @onclick="() => OnSelectNote.InvokeAsync(note)">
+            <div @key="note.Id"
+                 class="note-card @(ActiveNote?.Id == note.Id ? "active" : "")"
+                 role="button"
+                 tabindex="0"
+                 @onclick="() => OnSelectNote.InvokeAsync(note)"
+                 @onkeydown="(e) => HandleNoteKeyDown(e, note)">
                 <div class="note-card-title-row">
                     <h4 class="note-card-title">
                         @(string.IsNullOrWhiteSpace(note.Title) ? (CurrentLang == "en-US" ? "New Note" : "Nowa notatka") : note.Title)
@@ -124,5 +129,14 @@
     private Task HandleSearchInput(ChangeEventArgs e)
     {
         return SearchQueryChanged.InvokeAsync(e.Value?.ToString() ?? "");
+    }
+
+    private Task HandleNoteKeyDown(KeyboardEventArgs e, Note note)
+    {
+        if (e.Key is "Enter" or " " or "Spacebar")
+        {
+            return OnSelectNote.InvokeAsync(note);
+        }
+        return Task.CompletedTask;
     }
 }

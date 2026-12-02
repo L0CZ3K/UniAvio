@@ -1,0 +1,26 @@
+<linker>
+    <assembly fullname="Portal Studenta">
+        <type fullname="Portal_Studenta.Models.Lesson" preserve="all" />
+        <type fullname="Portal_Studenta.Models.Note" preserve="all" />
+        <type fullname="Portal_Studenta.Models.NoteAttachment" preserve="all" />
+        <type fullname="Portal_Studenta.Models.CloudNoteAttachmentPayload" preserve="all" />
+        <type fullname="Portal_Studenta.Models.NoteFolderNode" preserve="all" />
+        <type fullname="Portal_Studenta.Models.UsosLecturerDto" preserve="all" />
+        <type fullname="Portal_Studenta.Models.UsosUserTitlesDto" preserve="all" />
+        <type fullname="Portal_Studenta.Services.FirebaseEvent" preserve="all" />
+        <type fullname="Portal_Studenta.Services.FirebaseGroup" preserve="all" />
+        <type fullname="Portal_Studenta.Services.UserMembership" preserve="all" />
+        <type fullname="Portal_Studenta.Services.DeletedAccountTombstone" preserve="all" />
+        <type fullname="Portal_Studenta.Services.FirebaseNoteTombstone" preserve="all" />
+        <type fullname="Portal_Studenta.Services.UsosRemoteConfig" preserve="all" />
+        <type fullname="Portal_Studenta.Services.RemoteCameraSession" preserve="all" />
+        <type fullname="Portal_Studenta.Services.GroupPoll" preserve="all" />
+        <type fullname="Portal_Studenta.Services.LessonModification" preserve="all" />
+        <type fullname="Portal_Studenta.Services.AnnouncementItem" preserve="all" />
+        <type fullname="Portal_Studenta.Services.UserProfileData" preserve="all" />
+        <type fullname="Portal_Studenta.Services.UniversityInfo" preserve="all" />
+        <type fullname="Portal_Studenta.Services.DeletedNoteTombstone" preserve="all" />
+        <type fullname="Portal_Studenta.Services.PendingCloudNoteUpload" preserve="all" />
+    </assembly>
+    <assembly fullname="sqlite-net-pcl" preserve="all" />
+</linker>
