@@ -144,6 +144,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         NoteService.OnNotesChanged += OnNotesServiceChanged;
         ScheduleService.OnScheduleLoaded += OnScheduleServiceLoaded;
         BackgroundSyncService.OnNotesSyncRequested += HandleBackgroundNotesSyncAsync;
+        BackgroundSyncService.OnAppPauseStateChanged += HandleAppPauseStateChanged;
         BackgroundSyncService.Start();
 
         dotNetHelper = DotNetObjectReference.Create(this);
@@ -913,6 +914,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         NoteService.OnNotesChanged -= OnNotesServiceChanged;
         ScheduleService.OnScheduleLoaded -= OnScheduleServiceLoaded;
         BackgroundSyncService.OnNotesSyncRequested -= HandleBackgroundNotesSyncAsync;
+        BackgroundSyncService.OnAppPauseStateChanged -= HandleAppPauseStateChanged;
 
         try
         {

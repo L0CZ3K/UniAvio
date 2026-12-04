@@ -49,6 +49,8 @@ namespace Portal_Studenta
             _backPressedCallback = new UniAvioBackPressedCallback(this);
             OnBackPressedDispatcher.AddCallback(this, _backPressedCallback);
 
+            HandleNotificationIntent(Intent);
+
 #if DEBUG
             if (Build.VERSION.SdkInt >= BuildVersionCodes.Kitkat)
             {
@@ -69,6 +71,34 @@ namespace Portal_Studenta
             _backPressedCallback = null;
 
             base.OnDestroy();
+        }
+
+        protected override void OnNewIntent(Intent? intent)
+        {
+            base.OnNewIntent(intent);
+            HandleNotificationIntent(intent);
+        }
+
+        private static void HandleNotificationIntent(Intent? intent)
+        {
+            if (intent == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var route = intent.GetStringExtra(Portal_Studenta.Platforms.Android.AndroidNotificationHelper.ExtraRoute);
+                if (!string.IsNullOrWhiteSpace(route))
+                {
+                    intent.RemoveExtra(Portal_Studenta.Platforms.Android.AndroidNotificationHelper.ExtraRoute);
+                    Portal_Studenta.Services.NotificationService.DispatchNotificationRoute(route);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainActivity] HandleNotificationIntent error: {ex.Message}");
+            }
         }
 
         private void OnAppStateChanged()

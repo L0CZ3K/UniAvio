@@ -242,15 +242,13 @@ namespace Portal_Studenta.Services
                     var cached = JsonSerializer.Deserialize<List<Lesson>>(json);
                     if (cached != null && cached.Any())
                     {
-                        List<Lesson> reminderSnapshot;
                         lock (_collectionsLock)
                         {
                             _lessons = cached;
                             ApplyModifications(_lessons);
                             IsLoaded = true;
-                            reminderSnapshot = _lessons.ToList();
                         }
-                        _ = _notificationService?.ScheduleUpcomingClassRemindersAsync(reminderSnapshot);
+                        TriggerReminderSyncInBackground();
                     }
                 }
             }

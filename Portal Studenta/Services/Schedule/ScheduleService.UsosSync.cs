@@ -570,7 +570,6 @@ namespace Portal_Studenta.Services
             // Scalanie z istniejącym cache dla planu osobistego:
             // Zastępujemy lekcje w pobranym przedziale dat, zachowujemy resztę tygodni
             var windowEnd = start.AddDays(days);
-            List<Lesson> reminderSnapshot;
             bool replaceWholeCacheForTitles = _requiresTitleCacheRefresh;
             lock (_collectionsLock)
             {
@@ -588,11 +587,10 @@ namespace Portal_Studenta.Services
                 IsLoaded = true;
                 LastUsosFetchTime = DateTime.UtcNow;
                 _requiresTitleCacheRefresh = false;
-                reminderSnapshot = _lessons.ToList();
             }
             Preferences.Default.Set("schedule_cache_version", CurrentScheduleCacheVersion);
             SaveCacheToDisk();
-            _ = _notificationService?.ScheduleUpcomingClassRemindersAsync(reminderSnapshot);
+            TriggerReminderSyncInBackground();
             OnScheduleLoaded?.Invoke();
         }
 

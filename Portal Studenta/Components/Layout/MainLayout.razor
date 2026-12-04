@@ -449,6 +449,7 @@
         AppState.OnChange += OnAppStateChanged;
         UniversityService.OnHealthChanged += OnHealthChanged;
         NotificationService.OnInAppNotification += HandleInAppNotification;
+        NotificationService.OnNotificationNavigateRequested += HandleNotificationNavigateRequested;
         ProfileService.OnProfileLoaded += OnProfileLoaded;
         UsosAuthService.OnSessionExpired += HandleSessionExpired;
 
@@ -460,7 +461,13 @@
 
         BackgroundSyncService.Start();
 
-        // Asynchroniczna weryfikacja aktywności tokenu w USOS przy starcie
+        var pendingNotificationRoute = NotificationService.ConsumePendingNavigationRoute();
+        if (!string.IsNullOrWhiteSpace(pendingNotificationRoute))
+        {
+            Navigation.NavigateTo(pendingNotificationRoute);
+        }
+
+        // Asynchroniczna weryfikacja aktywności tokenu w USOS przy starcie (uprawnienia powiadomień dopiero po potwierdzeniu sesji)
         _ = Task.Run(async () =>
         {
             try
@@ -478,23 +485,23 @@
                         );
                         await PerformLogoutAsync();
                     });
+                    return;
+                }
+
+                if (!_isDisposed && NotificationService.SupportsNativeSystemNotifications)
+                {
+                    await MainThread.InvokeOnMainThreadAsync(async () =>
+                    {
+                        if (!_isDisposed)
+                        {
+                            await NotificationService.EnsurePermissionRequestedAsync();
+                        }
+                    });
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[MainLayout] Startup token validation error: {FirebaseService.FormatFirebaseError(ex)}");
-            }
-        });
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await NotificationService.EnsurePermissionRequestedAsync();
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[MainLayout] Notification permission check error: {FirebaseService.FormatFirebaseError(ex)}");
+                Console.WriteLine($"[MainLayout] Startup token/permission check error: {FirebaseService.FormatFirebaseError(ex)}");
             }
         });
 
@@ -555,12 +562,34 @@
         ShowToast($"{title}: {body}", ToastType.Warning);
     }
 
+    private void HandleNotificationNavigateRequested(string route)
+    {
+        if (_isDisposed || string.IsNullOrWhiteSpace(route)) return;
+
+        _ = InvokeAsync(() =>
+        {
+            try
+            {
+                if (_isDisposed) return;
+                Navigation.NavigateTo(route);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[MainLayout] Notification navigation error: {ex.Message}");
+            }
+        });
+    }
+
     public void Dispose()
     {
         _isDisposed = true;
         AppState.OnChange -= OnAppStateChanged;
         UniversityService.OnHealthChanged -= OnHealthChanged;
         NotificationService.OnInAppNotification -= HandleInAppNotification;
+        NotificationService.OnNotificationNavigateRequested -= HandleNotificationNavigateRequested;
         ProfileService.OnProfileLoaded -= OnProfileLoaded;
         UsosAuthService.OnSessionExpired -= HandleSessionExpired;
         _userSessionInitLock.Dispose();
@@ -715,8 +744,11 @@
 
     private async Task PerformLogoutAsync()
     {
-        FirebaseService.UnsubscribeAllSubscriptions();
+        BackgroundSyncService.Stop();
         BackgroundSyncService.ClearCachedState();
+        FirebaseService.UnsubscribeAllSubscriptions();
+        await NotificationService.CancelAllScheduledRemindersAsync();
+        ScheduleService.ClearKnownLessonNotifications();
         await NoteService.ClearLocalSessionDataAsync();
         await AuthService.LogoutAsync();
         ProfileService.Clear();

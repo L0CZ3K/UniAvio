@@ -1,20 +1,24 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Storage;
 using Portal_Studenta.Models;
 
 #if IOS || MACCATALYST
+using Foundation;
 using UserNotifications;
 #elif ANDROID
 using Android.App;
 using Android.Content;
-using Android.OS;
-using AndroidX.Core.App;
+using Portal_Studenta.Platforms.Android;
 #endif
 
 namespace Portal_Studenta.Services
 {
-    public class NotificationService
+    public class NotificationService : IDisposable
     {
         public const string PrefNotificationsEnabled = "notifications_enabled";
         public const string PrefNotifyCancellations = "notify_cancellations";
@@ -26,8 +30,28 @@ namespace Portal_Studenta.Services
         public const string PrefNotifyUpcomingClasses = "notify_upcoming_classes";
         public const string PrefNotifyPolls = "notify_polls";
         public const string PrefReminderMinutes = "notify_reminder_minutes";
+        public const string PrefAndroidNotifPermissionRequested = "android_notif_perm_requested";
 
         public event Action<string, string>? OnInAppNotification;
+
+        private static readonly object _pendingRouteLock = new();
+        private static string? _pendingNavigationRoute;
+        public static event Action<string>? OnNotificationNavigateRequested;
+
+        private readonly SemaphoreSlim _reminderSyncLock = new(1, 1);
+        private string? _lastSyncedFingerprint;
+        private int _disposed;
+
+        /// <summary>
+        /// Określa, czy bieżąca platforma wspiera natywne powiadomienia systemowe i harmonogramowanie w tle
+        /// (<c>false</c> dla Windows w trybie unpackaged <c>WindowsPackageType=None</c>).
+        /// </summary>
+        public bool SupportsNativeSystemNotifications =>
+#if IOS || MACCATALYST || ANDROID
+            true;
+#else
+            false;
+#endif
 
         public bool IsEnabled
         {
@@ -91,31 +115,6 @@ namespace Portal_Studenta.Services
 
 #if IOS || MACCATALYST
         public static readonly ForegroundNotificationDelegate NotificationDelegate = new ForegroundNotificationDelegate();
-#elif ANDROID
-        public const string ChannelId = "uniavio_notifications";
-        public const string ChannelName = "Powiadomienia UniAvio";
-        private static int _notificationIdCounter = 1000;
-
-        private static void EnsureAndroidNotificationChannel()
-        {
-            if (OperatingSystem.IsAndroidVersionAtLeast(26))
-            {
-                var context = Android.App.Application.Context;
-                var manager = (NotificationManager?)context.GetSystemService(Context.NotificationService);
-                if (manager != null)
-                {
-                    var existing = manager.GetNotificationChannel(ChannelId);
-                    if (existing == null)
-                    {
-                        var channel = new NotificationChannel(ChannelId, ChannelName, NotificationImportance.High);
-                        channel.Description = "Powiadomienia o zmianach sal, odwołaniach zajęć i komunikatach starosty";
-                        channel.EnableLights(true);
-                        channel.EnableVibration(true);
-                        manager.CreateNotificationChannel(channel);
-                    }
-                }
-            }
-        }
 #endif
 
         public NotificationService()
@@ -132,7 +131,7 @@ namespace Portal_Studenta.Services
 #elif ANDROID
             try
             {
-                EnsureAndroidNotificationChannel();
+                AndroidNotificationHelper.EnsureNotificationChannels(Android.App.Application.Context);
             }
             catch (Exception ex)
             {
@@ -141,22 +140,122 @@ namespace Portal_Studenta.Services
 #endif
         }
 
+        /// <summary>
+        /// Przekazuje zwalidowaną trasę docelową po kliknięciu powiadomienia systemowego do aktywnego layoutu Blazor
+        /// lub buforuje ją do czasu zamontowania komponentu <c>MainLayout</c>.
+        /// </summary>
+        public static void DispatchNotificationRoute(string? rawRoute)
+        {
+            var normalized = NotificationScheduleLogic.TryNormalizeNavigationRoute(rawRoute);
+            if (string.IsNullOrEmpty(normalized))
+            {
+                return;
+            }
+
+            Action<string>? handlers;
+            lock (_pendingRouteLock)
+            {
+                handlers = OnNotificationNavigateRequested;
+                if (handlers == null)
+                {
+                    _pendingNavigationRoute = normalized;
+                    return;
+                }
+
+                _pendingNavigationRoute = null;
+            }
+
+            foreach (var handler in handlers.GetInvocationList().OfType<Action<string>>())
+            {
+                try
+                {
+                    handler(normalized);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[NotificationService] Navigation dispatch error: {ex.Message}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Pobiera i czyści zbuforowaną trasę nawigacji z kliknięcia powiadomienia podczas zimnego startu aplikacji.
+        /// </summary>
+        public static string? ConsumePendingNavigationRoute()
+        {
+            lock (_pendingRouteLock)
+            {
+                var route = _pendingNavigationRoute;
+                _pendingNavigationRoute = null;
+                return route;
+            }
+        }
+
+        /// <summary>
+        /// Zeruje plakietkę (badge) na ikonie aplikacji na iOS i macOS.
+        /// </summary>
+        public static async Task ClearBadgeAsync()
+        {
+#if IOS || MACCATALYST
+            try
+            {
+                if (OperatingSystem.IsIOSVersionAtLeast(17) || OperatingSystem.IsMacCatalystVersionAtLeast(17))
+                {
+                    var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    UNUserNotificationCenter.Current.SetBadgeCount((nint)0, error =>
+                    {
+                        if (error != null)
+                        {
+                            Console.WriteLine($"[NotificationService] SetBadgeCount(0) error: {error.LocalizedDescription}");
+                            tcs.TrySetResult(false);
+                        }
+                        else
+                        {
+                            tcs.TrySetResult(true);
+                        }
+                    });
+                    await tcs.Task.ConfigureAwait(false);
+                }
+#if IOS
+                else
+                {
+                    await MainThread.InvokeOnMainThreadAsync(() =>
+                    {
+#pragma warning disable CA1422
+                        UIKit.UIApplication.SharedApplication.ApplicationIconBadgeNumber = 0;
+#pragma warning restore CA1422
+                    }).ConfigureAwait(false);
+                }
+#endif
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] ClearBadgeAsync error: {ex.Message}");
+            }
+#else
+            await Task.CompletedTask;
+#endif
+        }
+
         public async Task<bool> EnsurePermissionRequestedAsync()
         {
 #if IOS || MACCATALYST
             try
             {
-                var tcs = new TaskCompletionSource<UNAuthorizationStatus>();
+                var tcs = new TaskCompletionSource<UNAuthorizationStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
                 UNUserNotificationCenter.Current.GetNotificationSettings(settings =>
                 {
                     tcs.TrySetResult(settings.AuthorizationStatus);
                 });
-                var status = await tcs.Task;
+                var status = await tcs.Task.ConfigureAwait(false);
                 if (status == UNAuthorizationStatus.NotDetermined)
                 {
-                    return await RequestPermissionAsync();
+                    return await RequestPermissionAsync().ConfigureAwait(false);
                 }
-                return status == UNAuthorizationStatus.Authorized || status == UNAuthorizationStatus.Provisional;
+
+                return status == UNAuthorizationStatus.Authorized
+                    || status == UNAuthorizationStatus.Provisional
+                    || status == UNAuthorizationStatus.Ephemeral;
             }
             catch (Exception ex)
             {
@@ -169,15 +268,21 @@ namespace Portal_Studenta.Services
                 if (OperatingSystem.IsAndroidVersionAtLeast(33))
                 {
                     var status = await MainThread.InvokeOnMainThreadAsync(async () =>
-                        await Permissions.CheckStatusAsync<Permissions.PostNotifications>());
-                    if (status != PermissionStatus.Granted)
+                        await Permissions.CheckStatusAsync<Permissions.PostNotifications>()).ConfigureAwait(false);
+                    if (status == PermissionStatus.Granted)
                     {
-                        return await RequestPermissionAsync();
+                        return true;
                     }
-                    return true;
+
+                    if (Preferences.Default.Get(PrefAndroidNotifPermissionRequested, false))
+                    {
+                        return false;
+                    }
+
+                    return await RequestPermissionAsync().ConfigureAwait(false);
                 }
-                var manager = NotificationManagerCompat.From(Android.App.Application.Context);
-                return manager != null && manager.AreNotificationsEnabled();
+
+                return AndroidNotificationHelper.CanPostNotifications(Android.App.Application.Context);
             }
             catch (Exception ex)
             {
@@ -186,7 +291,7 @@ namespace Portal_Studenta.Services
             }
 #else
             await Task.CompletedTask;
-            return true;
+            return false;
 #endif
         }
 
@@ -195,20 +300,23 @@ namespace Portal_Studenta.Services
 #if IOS || MACCATALYST
             try
             {
-                var tcs = new TaskCompletionSource<bool>();
-                var center = UNUserNotificationCenter.Current;
-                center.Delegate = NotificationDelegate;
-                center.RequestAuthorization(
-                    UNAuthorizationOptions.Alert | UNAuthorizationOptions.Sound | UNAuthorizationOptions.Badge,
-                    (granted, error) =>
-                    {
-                        if (error != null)
+                var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                await MainThread.InvokeOnMainThreadAsync(() =>
+                {
+                    var center = UNUserNotificationCenter.Current;
+                    center.Delegate = NotificationDelegate;
+                    center.RequestAuthorization(
+                        UNAuthorizationOptions.Alert | UNAuthorizationOptions.Sound | UNAuthorizationOptions.Badge,
+                        (granted, error) =>
                         {
-                            Console.WriteLine($"[NotificationService] Authorization error: {error.LocalizedDescription}");
-                        }
-                        tcs.TrySetResult(granted);
-                    });
-                var result = await tcs.Task;
+                            if (error != null)
+                            {
+                                Console.WriteLine($"[NotificationService] Authorization error: {error.LocalizedDescription}");
+                            }
+                            tcs.TrySetResult(granted);
+                        });
+                }).ConfigureAwait(false);
+                var result = await tcs.Task.ConfigureAwait(false);
                 IsEnabled = result;
                 return result;
             }
@@ -222,14 +330,15 @@ namespace Portal_Studenta.Services
             {
                 if (OperatingSystem.IsAndroidVersionAtLeast(33))
                 {
+                    Preferences.Default.Set(PrefAndroidNotifPermissionRequested, true);
                     var status = await MainThread.InvokeOnMainThreadAsync(async () =>
-                        await Permissions.RequestAsync<Permissions.PostNotifications>());
+                        await Permissions.RequestAsync<Permissions.PostNotifications>()).ConfigureAwait(false);
                     bool granted = status == PermissionStatus.Granted;
                     IsEnabled = granted;
                     return granted;
                 }
-                var manager = NotificationManagerCompat.From(Android.App.Application.Context);
-                bool enabled = manager != null && manager.AreNotificationsEnabled();
+
+                bool enabled = AndroidNotificationHelper.CanPostNotifications(Android.App.Application.Context);
                 IsEnabled = enabled;
                 return enabled;
             }
@@ -240,16 +349,30 @@ namespace Portal_Studenta.Services
             }
 #else
             await Task.CompletedTask;
-            return true;
+            return false;
 #endif
         }
 
-        public async Task<bool> SendNotificationAsync(string title, string body)
+        public async Task<bool> SendNotificationAsync(
+            string title,
+            string body,
+            NotificationCategory category = NotificationCategory.ScheduleChange,
+            string? route = null)
         {
             if (!IsEnabled) return false;
 
-            // Trigger in-app toast event (zawsze w aplikacji)
-            OnInAppNotification?.Invoke(title, body);
+            // Trigger in-app toast event (zawsze w aplikacji, bezpiecznie względem wyjątków subskrybentów)
+            try
+            {
+                OnInAppNotification?.Invoke(title, body);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] In-app notification handler error: {ex.Message}");
+            }
+
+            string targetRoute = NotificationScheduleLogic.TryNormalizeNavigationRoute(route)
+                ?? NotificationScheduleLogic.GetDefaultRoute(category);
 
 #if IOS || MACCATALYST
             try
@@ -257,18 +380,16 @@ namespace Portal_Studenta.Services
                 var center = UNUserNotificationCenter.Current;
                 center.Delegate = NotificationDelegate;
 
-                var settingsTcs = new TaskCompletionSource<UNNotificationSettings>();
+                var settingsTcs = new TaskCompletionSource<UNNotificationSettings>(TaskCreationOptions.RunContinuationsAsynchronously);
                 center.GetNotificationSettings(settings => settingsTcs.TrySetResult(settings));
-                var settings = await settingsTcs.Task;
+                var settings = await settingsTcs.Task.ConfigureAwait(false);
 
-                if (settings.AuthorizationStatus == UNAuthorizationStatus.NotDetermined)
+                bool isAuthorized = settings.AuthorizationStatus == UNAuthorizationStatus.Authorized
+                    || settings.AuthorizationStatus == UNAuthorizationStatus.Provisional
+                    || settings.AuthorizationStatus == UNAuthorizationStatus.Ephemeral;
+                if (!isAuthorized)
                 {
-                    bool granted = await RequestPermissionAsync();
-                    if (!granted) return false;
-                }
-                else if (settings.AuthorizationStatus == UNAuthorizationStatus.Denied)
-                {
-                    Console.WriteLine("[NotificationService] Uprawnienia do powiadomień zablokowane w ustawieniach systemu.");
+                    Console.WriteLine($"[NotificationService] Pominięto natywne powiadomienie (status uprawnień: {settings.AuthorizationStatus}).");
                     return false;
                 }
 
@@ -277,13 +398,16 @@ namespace Portal_Studenta.Services
                     Title = title,
                     Body = body,
                     Sound = UNNotificationSound.Default,
-                    Badge = 1
+                    Badge = 1,
+                    UserInfo = NSDictionary.FromObjectAndKey(
+                        new NSString(targetRoute),
+                        new NSString(NotificationScheduleLogic.RouteUserInfoKey))
                 };
 
                 // null trigger oznacza natychmiastowe doręczenie powiadomienia
                 var request = UNNotificationRequest.FromIdentifier(Guid.NewGuid().ToString(), content, null);
 
-                var addTcs = new TaskCompletionSource<bool>();
+                var addTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 center.AddNotificationRequest(request, (error) =>
                 {
                     if (error != null)
@@ -298,7 +422,7 @@ namespace Portal_Studenta.Services
                     }
                 });
 
-                return await addTcs.Task;
+                return await addTcs.Task.ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -308,47 +432,16 @@ namespace Portal_Studenta.Services
 #elif ANDROID
             try
             {
-                EnsureAndroidNotificationChannel();
-
                 var context = Android.App.Application.Context;
-                var manager = (NotificationManager?)context.GetSystemService(Context.NotificationService);
-                if (manager == null) return false;
-
-                var intent = new Intent(context, typeof(MainActivity));
-                intent.AddFlags(ActivityFlags.ClearTop | ActivityFlags.SingleTop);
-                var pendingIntent = PendingIntent.GetActivity(
-                    context,
-                    0,
-                    intent,
-                    PendingIntentFlags.UpdateCurrent | PendingIntentFlags.Immutable);
-
-                int iconResId = context.ApplicationInfo?.Icon ?? Android.Resource.Drawable.SymDefAppIcon;
-
-                var builder = new NotificationCompat.Builder(context, ChannelId);
-                builder.SetContentTitle(title);
-                builder.SetContentText(body);
-                using (var bigText = new NotificationCompat.BigTextStyle())
+                if (!AndroidNotificationHelper.CanPostNotifications(context))
                 {
-                    bigText.BigText(body);
-                    builder.SetStyle(bigText);
+                    Console.WriteLine("[NotificationService] Brak uprawnień POST_NOTIFICATIONS lub wyłączone powiadomienia w ustawieniach systemu.");
+                    return false;
                 }
-                builder.SetSmallIcon(iconResId);
-                builder.SetAutoCancel(true);
-                if (pendingIntent != null)
-                {
-                    builder.SetContentIntent(pendingIntent);
-                }
-                builder.SetPriority(NotificationCompat.PriorityHigh);
-                builder.SetDefaults((int)(NotificationDefaults.Sound | NotificationDefaults.Vibrate));
 
-                var notification = builder.Build();
-                if (notification != null)
-                {
-                    var id = System.Threading.Interlocked.Increment(ref _notificationIdCounter);
-                    manager.Notify(id, notification);
-                    return true;
-                }
-                return false;
+                string channelId = NotificationScheduleLogic.GetAndroidChannelId(category);
+                int notifId = AndroidNotificationHelper.NextImmediateNotificationId(context);
+                return AndroidNotificationHelper.ShowNotification(context, notifId, channelId, title, body, targetRoute);
             }
             catch (Exception ex)
             {
@@ -357,7 +450,7 @@ namespace Portal_Studenta.Services
             }
 #else
             await Task.CompletedTask;
-            return true;
+            return false;
 #endif
         }
 
@@ -365,21 +458,21 @@ namespace Portal_Studenta.Services
         {
             if (!IsEnabled || !NotifyCancellations) return;
             var (title, body) = NotificationMessageLogic.FormatLessonCanceled(lesson, reason, DateTime.Now);
-            _ = SendNotificationAsync(title, body);
+            _ = SendNotificationAsync(title, body, NotificationCategory.ScheduleChange, NotificationScheduleLogic.RouteSchedule);
         }
 
         public void NotifyLessonRoomChanged(Lesson lesson, string newRoom)
         {
             if (!IsEnabled || !NotifyRoomChanges) return;
             var (title, body) = NotificationMessageLogic.FormatLessonRoomChanged(lesson, newRoom, DateTime.Now);
-            _ = SendNotificationAsync(title, body);
+            _ = SendNotificationAsync(title, body, NotificationCategory.ScheduleChange, NotificationScheduleLogic.RouteSchedule);
         }
 
         public void NotifyLessonRescheduled(Lesson lesson, DateTime newStart, DateTime newEnd)
         {
             if (!IsEnabled || !NotifyReschedules) return;
             var (title, body) = NotificationMessageLogic.FormatLessonRescheduled(lesson, newStart, newEnd);
-            _ = SendNotificationAsync(title, body);
+            _ = SendNotificationAsync(title, body, NotificationCategory.ScheduleChange, NotificationScheduleLogic.RouteSchedule);
         }
 
         public void NotifyUrgentAnnouncement(AnnouncementItem announcement)
@@ -397,45 +490,77 @@ namespace Portal_Studenta.Services
             }
 
             var (title, body) = NotificationMessageLogic.FormatAnnouncement(announcement);
-            _ = SendNotificationAsync(title, body);
+            _ = SendNotificationAsync(title, body, NotificationCategory.Announcement, NotificationScheduleLogic.RouteAnnouncements);
         }
 
         public void NotifyNewPoll(GroupPoll poll)
         {
             if (!IsEnabled || !NotifyPolls || poll == null) return;
             var (title, body) = NotificationMessageLogic.FormatNewPoll(poll);
-            _ = SendNotificationAsync(title, body);
+            _ = SendNotificationAsync(title, body, NotificationCategory.Poll, NotificationScheduleLogic.RouteHome);
         }
 
         public async Task ScheduleClassReminderAsync(Lesson lesson, int? minutesBefore = null)
         {
-            if (!IsEnabled || !NotifyUpcomingClasses || lesson == null || lesson.IsCanceled) return;
+            if (Volatile.Read(ref _disposed) != 0 || !IsEnabled || !NotifyUpcomingClasses || lesson == null || lesson.IsCanceled) return;
 
             int minutes = minutesBefore ?? ReminderMinutes;
             var triggerTime = lesson.Start.AddMinutes(-minutes);
             var secondsFromNow = (triggerTime - DateTime.Now).TotalSeconds;
-            if (secondsFromNow <= 5) return;
+            if (secondsFromNow <= NotificationScheduleLogic.MinLeadSeconds) return;
+
+            _lastSyncedFingerprint = null;
+
+            string safeTitle = string.IsNullOrWhiteSpace(lesson.Title) ? "Zajęcia" : lesson.Title.Trim();
+            string safeType = string.IsNullOrWhiteSpace(lesson.Type) ? "Zajęcia" : lesson.Type.Trim();
+            string safePlace = string.IsNullOrWhiteSpace(lesson.Place) ? "Brak sali" : lesson.Place.Trim();
+            string reqId = NotificationScheduleLogic.BuildReminderRequestId(lesson);
+            string title = $"⏰ Zaraz zajęcia: {safeTitle}";
+            string body = $"Zajęcia {safeType} o godz. {lesson.Start:HH:mm} w sali: {safePlace}";
 
 #if IOS || MACCATALYST
             try
             {
-                var content = new UNMutableNotificationContent
-                {
-                    Title = $"⏰ Zaraz zajęcia: {lesson.Title}",
-                    Body = $"Zajęcia {lesson.Type} o godz. {lesson.Start:HH:mm} w sali: {lesson.Place}",
-                    Sound = UNNotificationSound.Default,
-                    Badge = 1
-                };
-
-                var trigger = UNTimeIntervalNotificationTrigger.CreateTrigger(secondsFromNow, repeats: false);
-                var reqId = $"lesson_alarm_{lesson.Id}_{lesson.Start:yyyyMMddHHmm}";
-                var request = UNNotificationRequest.FromIdentifier(reqId, content, trigger);
-                UNUserNotificationCenter.Current.AddNotificationRequest(request, null);
+                await AddAppleReminderRequestAsync(
+                    UNUserNotificationCenter.Current,
+                    reqId,
+                    title,
+                    body,
+                    triggerTime,
+                    NotificationScheduleLogic.RouteSchedule).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[NotificationService] Błąd planowania przypomnienia o zajęciach: {ex.Message}");
             }
+#elif ANDROID
+            try
+            {
+                int notifId = NotificationScheduleLogic.ComputeDeterministicNotificationId(reqId);
+                var singlePlan = new[]
+                {
+                    new ScheduledClassReminder(
+                        reqId,
+                        notifId,
+                        ScheduleLogic.GetLessonKey(lesson),
+                        title,
+                        body,
+                        lesson.Start,
+                        triggerTime,
+                        safePlace,
+                        safeType)
+                };
+                var persisted = NotificationScheduleLogic.ToPersistedAlarms(singlePlan);
+                if (persisted.Count > 0)
+                {
+                    AndroidNotificationHelper.UpsertSingleAlarm(Android.App.Application.Context, persisted[0]);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Błąd planowania przypomnienia Android: {ex.Message}");
+            }
+            await Task.CompletedTask;
 #else
             await Task.CompletedTask;
 #endif
@@ -445,39 +570,307 @@ namespace Portal_Studenta.Services
         {
             if (lesson == null) return;
 
+            _lastSyncedFingerprint = null;
+
 #if IOS || MACCATALYST
             try
             {
-                var ids = new List<string>(2);
+                var ids = new List<string>(4);
                 if (lesson.Start != default)
                 {
+                    ids.Add(NotificationScheduleLogic.BuildReminderRequestId(lesson, lesson.Start));
                     ids.Add($"lesson_alarm_{lesson.Id}_{lesson.Start:yyyyMMddHHmm}");
                 }
                 if (lesson.OriginalStart != default && lesson.OriginalStart != lesson.Start)
                 {
+                    ids.Add(NotificationScheduleLogic.BuildReminderRequestId(lesson, lesson.OriginalStart));
                     ids.Add($"lesson_alarm_{lesson.Id}_{lesson.OriginalStart:yyyyMMddHHmm}");
                 }
                 if (ids.Count > 0)
                 {
-                    UNUserNotificationCenter.Current.RemovePendingNotificationRequests(ids.ToArray());
+                    UNUserNotificationCenter.Current.RemovePendingNotificationRequests(ids.Distinct(StringComparer.Ordinal).ToArray());
                 }
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[NotificationService] Błąd anulowania przypomnienia o zajęciach: {ex.Message}");
             }
+#elif ANDROID
+            try
+            {
+                var notifIds = new List<int>(2);
+                if (lesson.Start != default)
+                {
+                    var reqId = NotificationScheduleLogic.BuildReminderRequestId(lesson, lesson.Start);
+                    notifIds.Add(NotificationScheduleLogic.ComputeDeterministicNotificationId(reqId));
+                }
+                if (lesson.OriginalStart != default && lesson.OriginalStart != lesson.Start)
+                {
+                    var origReqId = NotificationScheduleLogic.BuildReminderRequestId(lesson, lesson.OriginalStart);
+                    notifIds.Add(NotificationScheduleLogic.ComputeDeterministicNotificationId(origReqId));
+                }
+                if (notifIds.Count > 0)
+                {
+                    AndroidNotificationHelper.RemoveAlarmsByIds(Android.App.Application.Context, notifIds.Distinct().ToArray());
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Błąd anulowania przypomnienia Android: {ex.Message}");
+            }
 #endif
         }
 
-        public async Task ScheduleUpcomingClassRemindersAsync(IEnumerable<Lesson> lessons)
+        /// <summary>
+        /// Synchronizuje systemową kolejkę przypomnień przed zajęciami z pełnym planem zajęć
+        /// (USOS + wydarzenia prywatne + wydarzenia Starosty), z deduplikacją po fingerprincie SHA-256
+        /// i usuwaniem nieaktualnych wpisów. Zwraca <c>true</c>, gdy kolejka systemowa uległa zmianie.
+        /// </summary>
+        public async Task<bool> SyncUpcomingClassRemindersAsync(IEnumerable<Lesson>? allEvents, bool force = false, CancellationToken cancellationToken = default)
         {
-            if (!IsEnabled || !NotifyUpcomingClasses || lessons == null) return;
-            var upcoming = lessons.Where(l => !l.IsCanceled && l.Start > DateTime.Now && l.Start < DateTime.Now.AddDays(3));
-            foreach (var lesson in upcoming)
+            if (Volatile.Read(ref _disposed) != 0) return false;
+
+            bool lockAcquired = false;
+            try
             {
-                await ScheduleClassReminderAsync(lesson, ReminderMinutes);
+                await _reminderSyncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                lockAcquired = true;
+                if (Volatile.Read(ref _disposed) != 0) return false;
+
+                bool enabled = IsEnabled;
+                bool upcomingEnabled = NotifyUpcomingClasses;
+                int minutes = ReminderMinutes;
+
+                var plan = NotificationScheduleLogic.BuildReminderPlan(
+                    allEvents,
+                    DateTime.Now,
+                    minutes,
+                    enabled,
+                    upcomingEnabled);
+
+                var fingerprint = NotificationScheduleLogic.ComputeScheduleFingerprint(
+                    enabled,
+                    upcomingEnabled,
+                    minutes,
+                    plan);
+
+                if (!force && string.Equals(_lastSyncedFingerprint, fingerprint, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+#if IOS || MACCATALYST
+                var center = UNUserNotificationCenter.Current;
+                var existingIds = await GetPendingAppleNotificationIdsAsync(center).ConfigureAwait(false);
+                var staleIds = NotificationScheduleLogic.GetStaleReminderIds(existingIds, plan);
+                if (staleIds.Count > 0)
+                {
+                    center.RemovePendingNotificationRequests(staleIds.ToArray());
+                }
+
+                bool allAdded = true;
+                foreach (var item in plan)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    double secondsFromNow = (item.TriggerAt - DateTime.Now).TotalSeconds;
+                    if (secondsFromNow <= NotificationScheduleLogic.MinLeadSeconds)
+                    {
+                        continue;
+                    }
+
+                    bool added = await AddAppleReminderRequestAsync(
+                        center,
+                        item.RequestId,
+                        item.Title,
+                        item.Body,
+                        item.TriggerAt,
+                        NotificationScheduleLogic.RouteSchedule).ConfigureAwait(false);
+                    if (!added)
+                    {
+                        allAdded = false;
+                    }
+                }
+
+                if (allAdded)
+                {
+                    _lastSyncedFingerprint = fingerprint;
+                }
+                return staleIds.Count > 0 || plan.Count > 0;
+#elif ANDROID
+                AndroidNotificationHelper.SyncAlarms(Android.App.Application.Context, plan);
+                _lastSyncedFingerprint = fingerprint;
+                return true;
+#else
+                _lastSyncedFingerprint = fingerprint;
+                return false;
+#endif
+            }
+            catch (System.OperationCanceledException)
+            {
+                throw;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Błąd synchronizacji kolejki przypomnień: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                if (lockAcquired)
+                {
+                    try { _reminderSyncLock.Release(); } catch (ObjectDisposedException) { }
+                }
             }
         }
+
+        /// <summary>
+        /// Usuwa wszystkie zaplanowane przypomnienia o zajęciach z kolejki systemowej i resetuje cache fingerprintu.
+        /// </summary>
+        public async Task CancelAllScheduledRemindersAsync(CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+
+            bool lockAcquired = false;
+            try
+            {
+                await _reminderSyncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                lockAcquired = true;
+                _lastSyncedFingerprint = null;
+
+#if IOS || MACCATALYST
+                var center = UNUserNotificationCenter.Current;
+                var existingIds = await GetPendingAppleNotificationIdsAsync(center).ConfigureAwait(false);
+                var reminderIds = existingIds
+                    .Where(id => id.StartsWith(NotificationScheduleLogic.ReminderIdPrefix, StringComparison.Ordinal))
+                    .ToArray();
+                if (reminderIds.Length > 0)
+                {
+                    center.RemovePendingNotificationRequests(reminderIds);
+                }
+#elif ANDROID
+                AndroidNotificationHelper.CancelAllAlarms(Android.App.Application.Context);
+#endif
+            }
+            catch (System.OperationCanceledException)
+            {
+                throw;
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Błąd czyszczenia wszystkich przypomnień: {ex.Message}");
+            }
+            finally
+            {
+                if (lockAcquired)
+                {
+                    try { _reminderSyncLock.Release(); } catch (ObjectDisposedException) { }
+                }
+            }
+        }
+
+        public Task ScheduleUpcomingClassRemindersAsync(IEnumerable<Lesson> lessons)
+            => SyncUpcomingClassRemindersAsync(lessons, force: false);
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+            bool lockAcquired = false;
+            try
+            {
+                lockAcquired = _reminderSyncLock.Wait(TimeSpan.FromSeconds(2));
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                if (lockAcquired)
+                {
+                    try { _reminderSyncLock.Release(); } catch (ObjectDisposedException) { }
+                }
+            }
+
+            _reminderSyncLock.Dispose();
+            GC.SuppressFinalize(this);
+        }
+
+#if IOS || MACCATALYST
+        private static async Task<string[]> GetPendingAppleNotificationIdsAsync(UNUserNotificationCenter center)
+        {
+            var tcs = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            center.GetPendingNotificationRequests(requests =>
+            {
+                var ids = requests == null
+                    ? Array.Empty<string>()
+                    : requests
+                        .Select(r => r?.Identifier)
+                        .Where(id => !string.IsNullOrEmpty(id))
+                        .Cast<string>()
+                        .ToArray();
+                tcs.TrySetResult(ids);
+            });
+            return await tcs.Task.ConfigureAwait(false);
+        }
+
+        private static async Task<bool> AddAppleReminderRequestAsync(
+            UNUserNotificationCenter center,
+            string requestId,
+            string title,
+            string body,
+            DateTime triggerAtLocal,
+            string route)
+        {
+            string targetRoute = NotificationScheduleLogic.TryNormalizeNavigationRoute(route)
+                ?? NotificationScheduleLogic.RouteSchedule;
+
+            var content = new UNMutableNotificationContent
+            {
+                Title = title,
+                Body = body,
+                Sound = UNNotificationSound.Default,
+                Badge = 1,
+                UserInfo = NSDictionary.FromObjectAndKey(
+                    new NSString(targetRoute),
+                    new NSString(NotificationScheduleLogic.RouteUserInfoKey))
+            };
+
+            var dateComponents = new NSDateComponents
+            {
+                Year = triggerAtLocal.Year,
+                Month = triggerAtLocal.Month,
+                Day = triggerAtLocal.Day,
+                Hour = triggerAtLocal.Hour,
+                Minute = triggerAtLocal.Minute,
+                Second = triggerAtLocal.Second
+            };
+            var trigger = UNCalendarNotificationTrigger.CreateTrigger(dateComponents, repeats: false);
+            var request = UNNotificationRequest.FromIdentifier(requestId, content, trigger);
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            center.AddNotificationRequest(request, error =>
+            {
+                if (error != null)
+                {
+                    Console.WriteLine($"[NotificationService] Błąd dodawania przypomnienia ({requestId}): {error.LocalizedDescription}");
+                    tcs.TrySetResult(false);
+                }
+                else
+                {
+                    tcs.TrySetResult(true);
+                }
+            });
+            return await tcs.Task.ConfigureAwait(false);
+        }
+#endif
     }
 
 #if IOS || MACCATALYST
@@ -514,9 +907,33 @@ namespace Portal_Studenta.Services
         {
             try
             {
-                completionHandler();
+                var userInfo = response?.Notification?.Request?.Content?.UserInfo;
+                if (userInfo != null)
+                {
+                    using var key = new NSString(NotificationScheduleLogic.RouteUserInfoKey);
+                    var routeObj = userInfo.ObjectForKey(key);
+                    if (routeObj is NSString routeStr)
+                    {
+                        NotificationService.DispatchNotificationRoute(routeStr.ToString());
+                    }
+                }
+
+                _ = NotificationService.ClearBadgeAsync();
             }
-            catch {}
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ForegroundNotificationDelegate] DidReceiveNotificationResponse error: {ex.Message}");
+            }
+            finally
+            {
+                try
+                {
+                    completionHandler?.Invoke();
+                }
+                catch
+                {
+                }
+            }
         }
     }
 #endif

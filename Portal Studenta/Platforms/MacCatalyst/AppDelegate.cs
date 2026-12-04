@@ -44,6 +44,7 @@ namespace Portal_Studenta
         {
             _ = Task.Run(async () =>
             {
+                var fetchResult = UIBackgroundFetchResult.NoData;
                 try
                 {
                     var services = IPlatformApplication.Current?.Services;
@@ -53,17 +54,38 @@ namespace Portal_Studenta
                         var notifService = services.GetService<Portal_Studenta.Services.NotificationService>();
                         if (scheduleService != null && notifService != null)
                         {
+                            long versionBefore = scheduleService.CloudChangeVersion;
                             await scheduleService.SyncCloudEventsAsync();
-                            var upcoming = scheduleService.GetAllEvents().Where(l => !l.IsCanceled && l.Start > DateTime.Now && l.Start < DateTime.Now.AddDays(2));
-                            await notifService.ScheduleUpcomingClassRemindersAsync(upcoming);
+                            bool cloudChanged = scheduleService.CloudChangeVersion != versionBefore;
+
+                            var allEvents = scheduleService.GetAllEvents();
+                            bool remindersChanged = await notifService.SyncUpcomingClassRemindersAsync(allEvents);
+
+                            if (cloudChanged || remindersChanged)
+                            {
+                                fetchResult = UIBackgroundFetchResult.NewData;
+                            }
                         }
                     }
-                    completionHandler(UIBackgroundFetchResult.NewData);
                 }
                 catch (Exception ex)
                 {
                     Console.WriteLine($"[AppDelegate] PerformFetch error: {ex.Message}");
-                    completionHandler(UIBackgroundFetchResult.Failed);
+                    fetchResult = UIBackgroundFetchResult.Failed;
+                }
+                finally
+                {
+                    Microsoft.Maui.ApplicationModel.MainThread.BeginInvokeOnMainThread(() =>
+                    {
+                        try
+                        {
+                            completionHandler(fetchResult);
+                        }
+                        catch (Exception cbEx)
+                        {
+                            Console.WriteLine($"[AppDelegate] PerformFetch completionHandler error: {cbEx.Message}");
+                        }
+                    });
                 }
             });
         }

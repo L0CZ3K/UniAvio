@@ -5,6 +5,13 @@ namespace Portal_Studenta.Services
 {
     public partial class ScheduleService
     {
+        private long _cloudChangeVersion;
+
+        /// <summary>
+        /// Wersja zmian pobranych z chmury (inkrementowana przy każdej faktycznej mutacji podczas synchronizacji).
+        /// </summary>
+        public long CloudChangeVersion => Volatile.Read(ref _cloudChangeVersion);
+
         private void EnsureKnownLessonNotificationsLoadedLocked()
         {
             if (_knownLessonNotificationsLoaded) return;
@@ -86,11 +93,6 @@ namespace Portal_Studenta.Services
             var matchedLesson = _lessons.Count > 0
                 ? ScheduleLogic.FindMatchingStudentLesson(_lessons, ge.Title, ge.Type, baseDate, targetGrp)
                 : null;
-
-            if (ge.IsCanceled && matchedLesson != null)
-            {
-                _notificationService?.CancelClassReminder(matchedLesson);
-            }
 
             if (!_modifications.TryGetValue(key, out var existing))
             {
@@ -613,17 +615,16 @@ namespace Portal_Studenta.Services
 
         private void CommitCloudSyncChanges()
         {
-            List<Lesson> reminderSnapshot;
+            Interlocked.Increment(ref _cloudChangeVersion);
             lock (_collectionsLock)
             {
                 ApplyModificationsLocked(_lessons);
                 if (_godModeLessons.Count > 0) ApplyModificationsLocked(_godModeLessons);
-                reminderSnapshot = _lessons.ToList();
             }
             SaveModificationsToDisk();
             SaveCustomEventsToDisk();
             SaveCacheToDisk();
-            _ = _notificationService?.ScheduleUpcomingClassRemindersAsync(reminderSnapshot);
+            TriggerReminderSyncInBackground();
             OnScheduleLoaded?.Invoke();
         }
     }

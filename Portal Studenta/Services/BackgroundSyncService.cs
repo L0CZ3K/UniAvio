@@ -13,6 +13,8 @@ namespace Portal_Studenta.Services
     /// </summary>
     public sealed class BackgroundSyncService : IDisposable
     {
+        private const int SubscriptionPollTickInterval = 5;
+
         private readonly ScheduleService _scheduleService;
         private readonly FirebaseService _firebaseService;
         private readonly AppState _appState;
@@ -42,19 +44,44 @@ namespace Portal_Studenta.Services
                 TimeSpan.FromSeconds(15),
                 IsOnline,
                 HandleUiTick,
-                RunNetworkSyncCycleAsync);
+                RunNetworkSyncCycleAsync,
+                resumeRefreshCooldown: TimeSpan.FromSeconds(18),
+                onImmediateResumeSync: RunImmediateResumeSyncCycleAsync);
         }
 
         public event Action? OnUiTick;
         public event Action? OnMinuteTick;
         public event Action<IReadOnlyList<GroupPoll>>? OnPollsUpdated;
         public event Func<CancellationToken, Task>? OnNotesSyncRequested;
+        public event Action<bool>? OnAppPauseStateChanged;
 
         public IReadOnlyList<GroupPoll> LatestPolls { get; private set; } = Array.Empty<GroupPoll>();
+
+        public bool IsAppPaused => _scheduler.IsPaused;
 
         public bool IsOnline() => NetworkStatusHelper.IsInternetAvailable();
 
         public void Start() => _scheduler.Start();
+
+        public void Stop() => _scheduler.Stop();
+
+        public void Pause()
+        {
+            if (_scheduler.Pause())
+            {
+                InvokePauseStateChanged(true);
+            }
+        }
+
+        public void Resume(bool triggerImmediateRefresh = false)
+        {
+            bool wasPaused = _scheduler.IsPaused;
+            _scheduler.Resume(triggerImmediateRefresh);
+            if (wasPaused && !_scheduler.IsPaused)
+            {
+                InvokePauseStateChanged(false);
+            }
+        }
 
         public void ClearCachedState()
         {
@@ -222,36 +249,23 @@ namespace Portal_Studenta.Services
         private async Task RunNetworkSyncCycleAsync(long tick, CancellationToken ct)
         {
             // Co 15s: synchronizacja notatek, tylko gdy widok Notatek aktywnie subskrybuje
-            var notesHandlers = OnNotesSyncRequested;
-            if (notesHandlers != null)
-            {
-                foreach (var handler in notesHandlers.GetInvocationList().OfType<Func<CancellationToken, Task>>())
-                {
-                    try
-                    {
-                        await handler(ct);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[BackgroundSyncService] Błąd synchronizacji notatek: {ex.Message}");
-                    }
-                }
-            }
+            await InvokeNotesSyncHandlersAsync(ct);
 
-            // Co 30s: synchronizacja chmurowych zmian planu, aktywnych subskrypcji Firebase oraz ankiet
+            // Co 30s: synchronizacja chmurowych zmian planu oraz ankiet
             if (tick % 2 == 0)
             {
                 await _scheduleService.SyncCloudEventsAsync(ct);
-                await _firebaseService.PollActiveSubscriptionsAsync(ct);
 
                 if (OnPollsUpdated != null && !string.IsNullOrWhiteSpace(_appState.GroupCode))
                 {
                     await RefreshPollsNowAsync(ct);
                 }
+            }
+
+            // Co 75s: rzadszy polling aktywnych subskrypcji Firebase dla oszczędzania baterii
+            if (tick % SubscriptionPollTickInterval == 0)
+            {
+                await _firebaseService.PollActiveSubscriptionsAsync(ct);
             }
 
             // Co 60s: sprawdzenie godzinnego okna ważności cache USOS
@@ -260,6 +274,66 @@ namespace Portal_Studenta.Services
                 if (_scheduleService.IsLoaded && !_scheduleService.IsCacheFresh && !_scheduleService.HasUsosAuthError)
                 {
                     await TriggerHourlyUsosRefreshIfNeededAsync(ct);
+                }
+            }
+        }
+
+        private async Task RunImmediateResumeSyncCycleAsync(CancellationToken ct)
+        {
+            HandleUiTick(0);
+
+            await _scheduleService.SyncCloudEventsAsync(ct);
+            await _firebaseService.PollActiveSubscriptionsAsync(ct);
+
+            if (OnPollsUpdated != null && !string.IsNullOrWhiteSpace(_appState.GroupCode))
+            {
+                await RefreshPollsNowAsync(ct);
+            }
+
+            await InvokeNotesSyncHandlersAsync(ct);
+
+            if (_scheduleService.IsLoaded && !_scheduleService.IsCacheFresh && !_scheduleService.HasUsosAuthError)
+            {
+                await TriggerHourlyUsosRefreshIfNeededAsync(ct);
+            }
+        }
+
+        private async Task InvokeNotesSyncHandlersAsync(CancellationToken ct)
+        {
+            var notesHandlers = OnNotesSyncRequested;
+            if (notesHandlers == null) return;
+
+            foreach (var handler in notesHandlers.GetInvocationList().OfType<Func<CancellationToken, Task>>())
+            {
+                try
+                {
+                    await handler(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[BackgroundSyncService] Błąd synchronizacji notatek: {ex.Message}");
+                }
+            }
+        }
+
+        private void InvokePauseStateChanged(bool isPaused)
+        {
+            var handlers = OnAppPauseStateChanged;
+            if (handlers == null) return;
+
+            foreach (var handler in handlers.GetInvocationList().OfType<Action<bool>>())
+            {
+                try
+                {
+                    handler(isPaused);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[BackgroundSyncService] Błąd obsługi OnAppPauseStateChanged: {ex.Message}");
                 }
             }
         }

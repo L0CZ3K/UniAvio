@@ -201,6 +201,19 @@
             </label>
         </div>
 
+        @if (!NotificationService.SupportsNativeSystemNotifications)
+        {
+            <div class="inset-row">
+                <div class="inset-label">
+                    <span class="inset-subtext">
+                        @(CurrentLang == "en-US"
+                            ? "Unpackaged Windows mode (without MSIX): only in-app alerts while the window is open are active. System banners and background reminders are disabled."
+                            : "Tryb Windows bez paczki MSIX: aktywne są wyłącznie powiadomienia wewnątrz otwartego okna aplikacji (bez banerów systemowych i przypomnień w tle).")
+                    </span>
+                </div>
+            </div>
+        }
+
         @if (NotificationService.IsEnabled)
         {
             <div class="inset-row">
@@ -211,7 +224,7 @@
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <select class="form-control" style="width: auto; min-width: 90px; background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 5px 8px; border-radius: 8px; font-size: 0.82rem; font-weight: 600;"
                             value="@NotificationService.ReminderMinutes"
-                            @onchange='(e) => { if (int.TryParse(e.Value?.ToString(), out var m)) { NotificationService.ReminderMinutes = m; } }'
+                            @onchange="OnReminderMinutesChanged"
                             disabled="@(!NotificationService.NotifyUpcomingClasses)">
                         <option value="5">5 min</option>
                         <option value="10">10 min</option>
@@ -220,7 +233,7 @@
                         <option value="60">60 min</option>
                     </select>
                     <label class="switch">
-                        <input type="checkbox" checked="@NotificationService.NotifyUpcomingClasses" @onchange='(e) => { NotificationService.NotifyUpcomingClasses = (bool)e.Value!; }' />
+                        <input type="checkbox" checked="@NotificationService.NotifyUpcomingClasses" @onchange="OnNotifyUpcomingClassesChanged" />
                         <span class="slider"></span>
                     </label>
                 </div>

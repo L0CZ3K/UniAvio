@@ -21,6 +21,11 @@
         <type fullname="Portal_Studenta.Services.UniversityInfo" preserve="all" />
         <type fullname="Portal_Studenta.Services.DeletedNoteTombstone" preserve="all" />
         <type fullname="Portal_Studenta.Services.PendingCloudNoteUpload" preserve="all" />
+        <type fullname="Portal_Studenta.Services.ScheduledClassReminder" preserve="all" />
+        <type fullname="Portal_Studenta.Services.PersistedScheduledAlarm" preserve="all" />
+        <type fullname="Portal_Studenta.Platforms.Android.LessonReminderReceiver" preserve="all" />
+        <type fullname="Portal_Studenta.Platforms.Android.BootCompletedReceiver" preserve="all" />
+        <type fullname="Portal_Studenta.Platforms.Android.AndroidNotificationHelper" preserve="all" />
     </assembly>
     <assembly fullname="sqlite-net-pcl" preserve="all" />
 </linker>

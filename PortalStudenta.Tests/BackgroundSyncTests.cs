@@ -286,5 +286,133 @@ namespace PortalStudenta.Tests
             });
             Assert.Equal(1, nextRuns);
         }
+
+        [Fact]
+        public async Task Pause_StopsTimerTicks_AndResumeRestartsLoop()
+        {
+            int ticks = 0;
+            var resumedTick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int captureAfterResume = 0;
+
+            using var scheduler = new BackgroundSyncScheduler(
+                TimeSpan.FromMilliseconds(20),
+                isOnline: () => true,
+                onUiTick: _ =>
+                {
+                    int current = Interlocked.Increment(ref ticks);
+                    if (Volatile.Read(ref captureAfterResume) == 1 && current > 0)
+                    {
+                        resumedTick.TrySetResult();
+                    }
+                },
+                onNetworkSync: (_, _) => Task.CompletedTask);
+
+            scheduler.Start();
+            await Task.Delay(70);
+
+            Assert.True(scheduler.Pause());
+            Assert.False(scheduler.Pause()); // idempotent
+            Assert.True(scheduler.IsPaused);
+            Assert.False(scheduler.IsRunning);
+
+            await Task.Delay(40);
+            int countWhilePaused = Volatile.Read(ref ticks);
+            await Task.Delay(90);
+            Assert.Equal(countWhilePaused, Volatile.Read(ref ticks));
+
+            Volatile.Write(ref captureAfterResume, 1);
+            scheduler.Resume(triggerImmediateRefresh: false);
+
+            Assert.False(scheduler.IsPaused);
+            Assert.True(scheduler.IsRunning);
+
+            var completed = await Task.WhenAny(resumedTick.Task, Task.Delay(5000));
+            Assert.Same(resumedTick.Task, completed);
+        }
+
+        [Fact]
+        public async Task Resume_WithImmediateRefresh_RespectsCooldownAndCoalescesRapidToggles()
+        {
+            var fakeNow = new DateTimeOffset(2026, 3, 1, 10, 0, 0, TimeSpan.Zero);
+            int immediateSyncs = 0;
+
+            using var scheduler = new BackgroundSyncScheduler(
+                TimeSpan.FromMinutes(5),
+                isOnline: () => true,
+                onUiTick: null,
+                onNetworkSync: (_, _) => Task.CompletedTask,
+                resumeRefreshCooldown: TimeSpan.FromSeconds(18),
+                utcNowProvider: () => fakeNow,
+                onImmediateResumeSync: _ =>
+                {
+                    Interlocked.Increment(ref immediateSyncs);
+                    return Task.CompletedTask;
+                });
+
+            scheduler.Start();
+
+            // 1. Pierwsze wznowienie po pauzie wyzwala natychmiastowe odświeżenie
+            scheduler.Pause();
+            bool triggered1 = scheduler.Resume(triggerImmediateRefresh: true);
+            Assert.True(triggered1);
+            await scheduler.LastResumeRefreshTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, Volatile.Read(ref immediateSyncs));
+
+            // 2. Wznowienie po 5 s jest tłumione przez cooldown 18 s
+            scheduler.Pause();
+            fakeNow = fakeNow.AddSeconds(5);
+            bool triggered2 = scheduler.Resume(triggerImmediateRefresh: true);
+            Assert.False(triggered2);
+            await scheduler.LastResumeRefreshTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, Volatile.Read(ref immediateSyncs));
+
+            // 3. Wznowienie po upływie cooldownu (+20 s od pierwszego) znów odświeża
+            scheduler.Pause();
+            fakeNow = fakeNow.AddSeconds(20);
+            bool triggered3 = scheduler.Resume(triggerImmediateRefresh: true);
+            Assert.True(triggered3);
+            await scheduler.LastResumeRefreshTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, Volatile.Read(ref immediateSyncs));
+        }
+
+        [Fact]
+        public async Task Stop_PreventsResumeFromRestartingSchedulerUntilStartIsCalledAgain()
+        {
+            int networkCalls = 0;
+
+            using var scheduler = new BackgroundSyncScheduler(
+                TimeSpan.FromMilliseconds(20),
+                isOnline: () => true,
+                onUiTick: null,
+                onNetworkSync: (_, _) =>
+                {
+                    Interlocked.Increment(ref networkCalls);
+                    return Task.CompletedTask;
+                });
+
+            scheduler.Start();
+            Assert.True(scheduler.IsEnabled);
+            Assert.True(scheduler.IsRunning);
+
+            // Symulacja wylogowania: Stop()
+            scheduler.Stop();
+            Assert.False(scheduler.IsEnabled);
+            Assert.False(scheduler.IsRunning);
+
+            int callsBeforePause = Volatile.Read(ref networkCalls);
+
+            // Przełączenie aplikacji w tło i powrót na /login nie może wznowić timera
+            scheduler.Pause();
+            bool triggered = scheduler.Resume(triggerImmediateRefresh: true);
+            Assert.False(triggered);
+            Assert.False(scheduler.IsRunning);
+            await Task.Delay(70);
+            Assert.Equal(callsBeforePause, Volatile.Read(ref networkCalls));
+
+            // Ponowne zalogowanie wywołuje Start() i przywraca pętlę
+            scheduler.Start();
+            Assert.True(scheduler.IsEnabled);
+            Assert.True(scheduler.IsRunning);
+        }
     }
 }

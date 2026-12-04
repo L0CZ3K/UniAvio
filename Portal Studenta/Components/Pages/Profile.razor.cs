@@ -20,6 +20,7 @@ public partial class Profile : ComponentBase, IDisposable
     [Inject] public CalendarExportService CalendarExportService { get; set; } = default!;
     [Inject] public UsosApiService UsosApiService { get; set; } = default!;
     [Inject] public NoteService NoteService { get; set; } = default!;
+    [Inject] public BackgroundSyncService BackgroundSyncService { get; set; } = default!;
 
     [CascadingParameter] public MainLayout? Layout { get; set; }
 
@@ -359,22 +360,58 @@ public partial class Profile : ComponentBase, IDisposable
         Layout?.ShowToast(CurrentLang == "en-US" ? $"Accent color set to {name}!" : $"Zmieniono akcent aplikacji na {name}!");
     }
 
+    private async Task OnReminderMinutesChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var m))
+        {
+            NotificationService.ReminderMinutes = m;
+            await NotificationService.SyncUpcomingClassRemindersAsync(ScheduleService.GetAllEvents(), force: true);
+        }
+    }
+
+    private async Task OnNotifyUpcomingClassesChanged(ChangeEventArgs e)
+    {
+        bool val = e.Value is bool b && b;
+        NotificationService.NotifyUpcomingClasses = val;
+        if (val)
+        {
+            await NotificationService.SyncUpcomingClassRemindersAsync(ScheduleService.GetAllEvents(), force: true);
+        }
+        else
+        {
+            await NotificationService.CancelAllScheduledRemindersAsync();
+        }
+    }
+
     private async Task ToggleNotifications(ChangeEventArgs e)
     {
         bool val = (bool)e.Value!;
         if (val)
         {
             NotificationService.IsEnabled = true;
+            if (!NotificationService.SupportsNativeSystemNotifications)
+            {
+                Layout?.ShowToast(CurrentLang == "en-US"
+                    ? "In-app window alerts enabled (unpackaged Windows mode)."
+                    : "Włączono powiadomienia wewnątrz okna aplikacji (tryb bez pakietu MSIX).", MainLayout.ToastType.Success);
+                StateHasChanged();
+                return;
+            }
+
             bool granted = await NotificationService.RequestPermissionAsync();
             if (!granted)
             {
                 NotificationService.IsEnabled = false;
-                Layout?.ShowToast(CurrentLang == "en-US"
-                    ? "Notifications permission denied in iOS Settings."
-                    : "Brak uprawnień do powiadomień w Ustawieniach iOS.", MainLayout.ToastType.Warning);
+                await NotificationService.CancelAllScheduledRemindersAsync();
+                Layout?.ShowToast(
+                    NotificationScheduleLogic.FormatPermissionDeniedMessage(
+                        DeviceInfo.Current.Platform.ToString(),
+                        CurrentLang == "en-US"),
+                    MainLayout.ToastType.Warning);
             }
             else
             {
+                await NotificationService.SyncUpcomingClassRemindersAsync(ScheduleService.GetAllEvents(), force: true);
                 Layout?.ShowToast(CurrentLang == "en-US"
                     ? "Notifications enabled."
                     : "Powiadomienia o zmianach włączone.", MainLayout.ToastType.Success);
@@ -383,6 +420,7 @@ public partial class Profile : ComponentBase, IDisposable
         else
         {
             NotificationService.IsEnabled = false;
+            await NotificationService.CancelAllScheduledRemindersAsync();
             Layout?.ShowToast(CurrentLang == "en-US" ? "Notifications disabled." : "Powiadomienia wyłączone.");
         }
         StateHasChanged();
@@ -390,9 +428,23 @@ public partial class Profile : ComponentBase, IDisposable
 
     private async Task SendTestNotification()
     {
+        if (!NotificationService.SupportsNativeSystemNotifications)
+        {
+            await NotificationService.SendNotificationAsync(
+                "UniAvio: Test alert 🔔",
+                CurrentLang == "en-US"
+                    ? "In-app alerts are active (unpackaged Windows mode without MSIX)."
+                    : "Powiadomienia wewnątrz okna aplikacji działają (tryb Windows bez pakietu MSIX).",
+                NotificationCategory.Test,
+                NotificationScheduleLogic.RouteProfile);
+            return;
+        }
+
         bool success = await NotificationService.SendNotificationAsync(
             "UniAvio: Test alert 🔔",
-            CurrentLang == "en-US" ? "Schedule notifications are working properly!" : "Powiadomienia o zmianach w planie działają poprawnie!");
+            CurrentLang == "en-US" ? "Schedule notifications are working properly!" : "Powiadomienia o zmianach w planie działają poprawnie!",
+            NotificationCategory.Test,
+            NotificationScheduleLogic.RouteProfile);
 
         if (success)
         {
@@ -485,7 +537,11 @@ public partial class Profile : ComponentBase, IDisposable
 
     private async Task Logout()
     {
+        BackgroundSyncService.Stop();
+        BackgroundSyncService.ClearCachedState();
         FirebaseService.UnsubscribeAllSubscriptions();
+        await NotificationService.CancelAllScheduledRemindersAsync();
+        ScheduleService.ClearKnownLessonNotifications();
         await NoteService.ClearLocalSessionDataAsync();
         await UsosAuthService.LogoutAsync();
         ProfileService.Clear();

@@ -142,7 +142,28 @@ public partial class Notes
                     await Task.Delay(200);
                     try
                     {
-                        bool ok = await JS.InvokeAsync<bool>("window.notesEditor.startWebcamPreview", "notes-webcam-video");
+                        bool cameraPermissionOk = true;
+                        try
+                        {
+                            var camStatus = await MainThread.InvokeOnMainThreadAsync(async () =>
+                            {
+                                var current = await Permissions.CheckStatusAsync<Permissions.Camera>();
+                                if (current != PermissionStatus.Granted)
+                                {
+                                    current = await Permissions.RequestAsync<Permissions.Camera>();
+                                }
+                                return current;
+                            });
+                            cameraPermissionOk = camStatus == PermissionStatus.Granted || camStatus == PermissionStatus.Limited;
+                        }
+                        catch (FeatureNotSupportedException)
+                        {
+                        }
+                        catch (NotImplementedException)
+                        {
+                        }
+
+                        bool ok = cameraPermissionOk && await JS.InvokeAsync<bool>("window.notesEditor.startWebcamPreview", "notes-webcam-video");
                         await InvokeAsync(() =>
                         {
                             isWebcamInitializing = false;
@@ -186,8 +207,8 @@ public partial class Notes
                         openSettings = await Application.Current.Windows[0].Page!.DisplayAlertAsync(
                             CurrentLang == "en-US" ? "Camera Access Required" : "Dostęp do aparatu",
                             CurrentLang == "en-US"
-                                ? "UniAvio needs camera access to take whiteboard photos. Please enable Camera in iOS Settings -> UniAvio."
-                                : "UniAvio potrzebuje dostępu do aparatu, aby robić zdjęcia tablicy. Włącz aparat w Ustawienia -> UniAvio -> Aparat.",
+                                ? "UniAvio needs camera access to take whiteboard photos. Please enable Camera for UniAvio in system Settings."
+                                : "UniAvio potrzebuje dostępu do aparatu, aby robić zdjęcia tablicy. Włącz aparat dla UniAvio w ustawieniach systemu.",
                             CurrentLang == "en-US" ? "Open Settings" : "Otwórz Ustawienia",
                             CurrentLang == "en-US" ? "Use Gallery" : "Użyj galerii"
                         );

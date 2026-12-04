@@ -26,27 +26,6 @@ public partial class Notes
             if (started)
             {
                 await BroadcastCameraStateAsync();
-
-                pcHeartbeatTimer?.Stop();
-                pcHeartbeatTimer?.Dispose();
-                pcHeartbeatTimer = new System.Timers.Timer(8000);
-                pcHeartbeatTimer.Elapsed += async (s, e) =>
-                {
-                    if (_isDisposed || !BackgroundSyncService.IsOnline()) return;
-                    if (Interlocked.CompareExchange(ref _isCheckingPcHeartbeat, 1, 0) != 0) return;
-                    try
-                    {
-                        var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
-                        await FirebaseService.UpdatePermanentRemoteCameraHeartbeatAsync(alb);
-                    }
-                    catch { }
-                    finally
-                    {
-                        Interlocked.Exchange(ref _isCheckingPcHeartbeat, 0);
-                    }
-                };
-                pcHeartbeatTimer.AutoReset = true;
-                pcHeartbeatTimer.Start();
             }
         }
         catch (Exception ex)
@@ -173,12 +152,36 @@ public partial class Notes
         if (wifiServer != null) wifiServer.IsAcceptingPhotos = true;
         await BroadcastCameraStateAsync();
 
+        pcHeartbeatTimer?.Stop();
+        pcHeartbeatTimer?.Dispose();
+        pcHeartbeatTimer = new System.Timers.Timer(12000);
+        pcHeartbeatTimer.Elapsed += async (s, e) =>
+        {
+            if (_isDisposed || !showRemoteCameraModal || BackgroundSyncService.IsAppPaused || !BackgroundSyncService.IsOnline()) return;
+            if (Interlocked.CompareExchange(ref _isCheckingPcHeartbeat, 1, 0) != 0) return;
+            try
+            {
+                var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
+                await FirebaseService.UpdatePermanentRemoteCameraHeartbeatAsync(alb);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _isCheckingPcHeartbeat, 0);
+            }
+        };
+        pcHeartbeatTimer.AutoReset = true;
+        if (!BackgroundSyncService.IsAppPaused)
+        {
+            pcHeartbeatTimer.Start();
+        }
+
         cameraPollTimer?.Stop();
         cameraPollTimer?.Dispose();
         cameraPollTimer = new System.Timers.Timer(2000);
         cameraPollTimer.Elapsed += async (s, e) =>
         {
-            if (_isDisposed || !BackgroundSyncService.IsOnline()) return;
+            if (_isDisposed || !showRemoteCameraModal || BackgroundSyncService.IsAppPaused || !BackgroundSyncService.IsOnline()) return;
             if (Interlocked.CompareExchange(ref _isCheckingRemoteCamera, 1, 0) != 0) return;
             try
             {
@@ -194,7 +197,10 @@ public partial class Notes
             }
         };
         cameraPollTimer.AutoReset = true;
-        cameraPollTimer.Start();
+        if (!BackgroundSyncService.IsAppPaused)
+        {
+            cameraPollTimer.Start();
+        }
         StateHasChanged();
     }
 
@@ -220,6 +226,9 @@ public partial class Notes
 
     private void CloseRemoteCameraModal()
     {
+        pcHeartbeatTimer?.Stop();
+        pcHeartbeatTimer?.Dispose();
+        pcHeartbeatTimer = null;
         cameraPollTimer?.Stop();
         cameraPollTimer?.Dispose();
         cameraPollTimer = null;
@@ -228,6 +237,30 @@ public partial class Notes
         if (wifiServer != null) wifiServer.IsAcceptingPhotos = false;
         _ = BroadcastCameraStateAsync();
         StateHasChanged();
+    }
+
+    private void HandleAppPauseStateChanged(bool isPaused)
+    {
+        if (isPaused)
+        {
+            pcHeartbeatTimer?.Stop();
+            cameraPollTimer?.Stop();
+            phoneStatusPollTimer?.Stop();
+            return;
+        }
+
+        if (_isDisposed) return;
+
+        if (showRemoteCameraModal)
+        {
+            pcHeartbeatTimer?.Start();
+            cameraPollTimer?.Start();
+        }
+
+        if (showPhoneTransmitModal && !isTransmittingPhoto)
+        {
+            phoneStatusPollTimer?.Start();
+        }
     }
 
     private void OpenDeviceSettings()
@@ -261,7 +294,7 @@ public partial class Notes
         phoneStatusPollTimer = new System.Timers.Timer(2500);
         phoneStatusPollTimer.Elapsed += async (s, e) =>
         {
-            if (_isDisposed || !showPhoneTransmitModal || isTransmittingPhoto) return;
+            if (_isDisposed || !showPhoneTransmitModal || isTransmittingPhoto || BackgroundSyncService.IsAppPaused) return;
             if (Interlocked.CompareExchange(ref _isCheckingPhonePcStatus, 1, 0) != 0) return;
             try
             {
@@ -281,7 +314,10 @@ public partial class Notes
             }
         };
         phoneStatusPollTimer.AutoReset = true;
-        phoneStatusPollTimer.Start();
+        if (!BackgroundSyncService.IsAppPaused)
+        {
+            phoneStatusPollTimer.Start();
+        }
     }
 
     private void ClosePhoneTransmitModal()
@@ -553,11 +589,7 @@ public partial class Notes
                             StateHasChanged();
                         });
                         await Task.Delay(800);
-                        await InvokeAsync(() =>
-                        {
-                            showPhoneTransmitModal = false;
-                            StateHasChanged();
-                        });
+                        await InvokeAsync(ClosePhoneTransmitModal);
                         return;
                     }
                 }
@@ -580,11 +612,7 @@ public partial class Notes
                         StateHasChanged();
                     });
                     await Task.Delay(800);
-                    await InvokeAsync(() =>
-                    {
-                        showPhoneTransmitModal = false;
-                        StateHasChanged();
-                    });
+                    await InvokeAsync(ClosePhoneTransmitModal);
                 }
                 else
                 {

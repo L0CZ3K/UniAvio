@@ -174,10 +174,10 @@ namespace Portal_Studenta.Services
                 if (!string.IsNullOrWhiteSpace(reason)) lesson.Desc = reason;
             }
 
-            _notificationService?.CancelClassReminder(lesson);
             SaveModificationsToDisk();
             SaveCacheToDisk();
             await SyncModificationToFirebaseAsync(mod, lesson);
+            TriggerReminderSyncInBackground();
             OnScheduleLoaded?.Invoke();
         }
 
@@ -201,6 +201,7 @@ namespace Portal_Studenta.Services
             SaveModificationsToDisk();
             SaveCacheToDisk();
             if (mod != null) await SyncModificationToFirebaseAsync(mod, lesson);
+            TriggerReminderSyncInBackground();
             OnScheduleLoaded?.Invoke();
         }
 
@@ -237,6 +238,7 @@ namespace Portal_Studenta.Services
             SaveModificationsToDisk();
             SaveCacheToDisk();
             await SyncModificationToFirebaseAsync(mod, lesson);
+            TriggerReminderSyncInBackground();
             OnScheduleLoaded?.Invoke();
         }
 
@@ -314,6 +316,7 @@ namespace Portal_Studenta.Services
 
             SaveModificationsToDisk();
             SaveCacheToDisk();
+            TriggerReminderSyncInBackground();
             OnScheduleLoaded?.Invoke();
             return count;
         }
@@ -641,6 +644,7 @@ namespace Portal_Studenta.Services
                 }
             }
 
+            TriggerReminderSyncInBackground();
             OnScheduleLoaded?.Invoke();
         }
 
@@ -681,6 +685,7 @@ namespace Portal_Studenta.Services
                 }
             }
 
+            TriggerReminderSyncInBackground();
             OnScheduleLoaded?.Invoke();
         }
 

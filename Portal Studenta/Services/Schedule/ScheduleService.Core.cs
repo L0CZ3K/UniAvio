@@ -124,8 +124,12 @@ namespace Portal_Studenta.Services
             }
 
             LoadModificationsFromDisk();
-            LoadCacheFromDisk();
             LoadCustomEventsFromDisk();
+            LoadCacheFromDisk();
+            if (!IsLoaded && CustomEvents.Count > 0)
+            {
+                TriggerReminderSyncInBackground();
+            }
 
             _ = Task.Run(async () =>
             {
@@ -285,6 +289,7 @@ namespace Portal_Studenta.Services
                 SaveCustomEventsToDisk();
                 SaveModificationsToDisk();
                 SaveCacheToDisk();
+                TriggerReminderSyncInBackground();
                 OnScheduleLoaded?.Invoke();
             }
             catch (Exception ex)
@@ -308,8 +313,54 @@ namespace Portal_Studenta.Services
             }
         }
 
+        /// <summary>
+        /// Czyści historię wysłanych powiadomień o zmianach w planie zajęć (pamięć oraz <see cref="Preferences"/>).
+        /// </summary>
+        public void ClearKnownLessonNotifications()
+        {
+            lock (_collectionsLock)
+            {
+                _knownLessonNotificationOrder.Clear();
+                _knownLessonNotificationSet.Clear();
+                _knownLessonNotificationsLoaded = false;
+            }
+
+            try
+            {
+                Preferences.Default.Remove(KnownLessonNotificationsPrefKey);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ScheduleService] ClearKnownLessonNotifications error: {ex.Message}");
+            }
+        }
+
+        private void TriggerReminderSyncInBackground(bool force = false)
+        {
+            if (_notificationService == null || IsDisposed)
+            {
+                return;
+            }
+
+            var snapshot = GetAllEvents();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (IsDisposed) return;
+                    await _notificationService.SyncUpcomingClassRemindersAsync(snapshot, force).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[ScheduleService] Błąd synchronizacji przypomnień: {ex.Message}");
+                }
+            });
+        }
+
         public void Clear()
         {
+            ClearKnownLessonNotifications();
+
             lock (_collectionsLock)
             {
                 _lessons.Clear();
