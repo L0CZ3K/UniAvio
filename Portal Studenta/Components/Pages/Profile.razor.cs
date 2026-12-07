@@ -41,7 +41,7 @@ public partial class Profile : ComponentBase, IDisposable
             }
             catch
             {
-                return "1.0.0-preview.5 (Build 5)";
+                return "1.0.0-preview.6 (Build 6)";
             }
         }
     }

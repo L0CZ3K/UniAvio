@@ -6,7 +6,7 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap rescap">
 
-  <Identity Name="L0CZ3K.UniAvio" Publisher="CN=L0CZ3K" Version="1.0.5.0" />
+  <Identity Name="L0CZ3K.UniAvio" Publisher="CN=L0CZ3K" Version="1.0.6.0" />
 
   <mp:PhoneIdentity PhoneProductId="F7830D02-CEDE-44CC-8D85-FC81D8EE15F7" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
