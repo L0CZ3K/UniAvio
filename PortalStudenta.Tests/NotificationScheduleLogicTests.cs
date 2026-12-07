@@ -497,6 +497,140 @@ namespace PortalStudenta.Tests
             Assert.DoesNotContain("iOS Settings", profileCs);
         }
 
+        [Fact]
+        public async Task InProcessReminderScheduler_ProcessDueReminders_FiresDueAndDropsStale()
+        {
+            var now = new DateTime(2026, 12, 7, 10, 0, 0);
+            var fired = new List<ScheduledClassReminder>();
+
+            using var scheduler = new InProcessReminderScheduler(
+                reminder =>
+                {
+                    fired.Add(reminder);
+                    return Task.CompletedTask;
+                },
+                () => now);
+
+            var stale = new ScheduledClassReminder(
+                "lesson_rem_stale",
+                1001,
+                "k1",
+                "Stale",
+                "Old",
+                now.AddMinutes(5),
+                now.AddMinutes(-10),
+                "A1",
+                "W");
+            var due = new ScheduledClassReminder(
+                "lesson_rem_due",
+                1002,
+                "k2",
+                "Due",
+                "Now",
+                now.AddMinutes(14),
+                now.AddMinutes(-1),
+                "B2",
+                "C");
+            var future = new ScheduledClassReminder(
+                "lesson_rem_future",
+                1003,
+                "k3",
+                "Future",
+                "Later",
+                now.AddMinutes(25),
+                now.AddMinutes(10),
+                "C3",
+                "L");
+
+            scheduler.ReplacePlan(new[] { future, due, stale });
+            Assert.Equal(3, scheduler.Count);
+
+            await scheduler.ProcessDueRemindersAsync();
+
+            Assert.Single(fired);
+            Assert.Equal(1002, fired[0].NotificationId);
+            Assert.Equal(1, scheduler.Count);
+        }
+
+        [Fact]
+        public async Task InProcessReminderScheduler_UpsertRemoveClear_UpdatesQueueAndFiresLatest()
+        {
+            var now = new DateTime(2026, 12, 7, 10, 0, 0);
+            var fired = new List<ScheduledClassReminder>();
+
+            using var scheduler = new InProcessReminderScheduler(
+                reminder =>
+                {
+                    fired.Add(reminder);
+                    return Task.CompletedTask;
+                },
+                () => now);
+
+            var r1 = new ScheduledClassReminder("req_1", 2001, "k1", "Pierwsza wersja", "Body1", now.AddMinutes(15), now.AddSeconds(-10), "101", "W");
+            var r2 = new ScheduledClassReminder("req_2", 2002, "k2", "Do usunięcia", "Body2", now.AddMinutes(20), now.AddSeconds(-5), "102", "C");
+
+            scheduler.UpsertReminder(r1);
+            scheduler.UpsertReminder(r2);
+            scheduler.UpsertReminder(r1 with { Title = "Zaktualizowana wersja" });
+            scheduler.RemoveRemindersByIds(new[] { 2002 });
+
+            Assert.Equal(1, scheduler.Count);
+
+            await scheduler.ProcessDueRemindersAsync();
+
+            Assert.Single(fired);
+            Assert.Equal("Zaktualizowana wersja", fired[0].Title);
+            Assert.Equal(0, scheduler.Count);
+
+            scheduler.UpsertReminder(r2);
+            Assert.Equal(1, scheduler.Count);
+            scheduler.Clear();
+            Assert.Equal(0, scheduler.Count);
+        }
+
+        [Fact]
+        public void WindowsNotifications_UnpackagedSetup_PreservesRequirementsAndLifecycle()
+        {
+            string? repoRoot = FindRepositoryRoot();
+            Assert.NotNull(repoRoot);
+
+            string csproj = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Portal Studenta.csproj"));
+            string launchSettings = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Properties/launchSettings.json"));
+            string mauiProgram = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/MauiProgram.cs"));
+            string helper = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Platforms/Windows/WindowsNotificationHelper.cs"));
+            string notifService = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/NotificationService.cs"));
+            string profileRazor = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Components/Pages/Profile.razor"));
+            string profileCs = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Components/Pages/Profile.razor.cs"));
+
+            // Tryb unpackaged pozostaje nienaruszony
+            Assert.Contains("<WindowsPackageType>None</WindowsPackageType>", csproj);
+            Assert.Contains("\"commandName\": \"Project\"", launchSettings);
+
+            // Kolejność zdarzeń w WindowsNotificationHelper: NotificationInvoked PRZED Register(), brak Unregister()
+            Assert.Contains("AppNotificationManager.IsSupported()", helper);
+            Assert.Contains("AppNotificationSetting.Enabled", helper);
+            Assert.Contains("AppNotificationBuilder", helper);
+            int invokedIdx = helper.IndexOf("NotificationInvoked +=", StringComparison.Ordinal);
+            int registerIdx = helper.IndexOf("manager.Register()", StringComparison.Ordinal);
+            Assert.True(invokedIdx > 0 && registerIdx > invokedIdx, "NotificationInvoked must be subscribed before Register().");
+            Assert.DoesNotContain(".Unregister(", helper);
+            Assert.DoesNotContain(".UnregisterAll(", helper);
+
+            // Podpięcie cyklu życia okna i uruchomienia w MauiProgram
+            Assert.Contains("WindowsNotificationHelper.Initialize", mauiProgram);
+            Assert.Contains("WindowsNotificationHelper.RegisterMainWindow", mauiProgram);
+
+            // Integracja NotificationService z fallbackiem in-app oraz harmonogramem
+            Assert.Contains("#elif WINDOWS", notifService);
+            Assert.Contains("InProcessReminderScheduler", notifService);
+            Assert.Contains("WindowsNotificationHelper.TryShowNativeToast", notifService);
+            Assert.Contains("InvokeInAppNotificationSafely", notifService);
+
+            // Rozróżnienie statusu i alertu testowego w Profile UI
+            Assert.Contains("IsWindowsPlatform", profileRazor);
+            Assert.Contains("IsWindowsPlatform", profileCs);
+        }
+
         private static string? FindRepositoryRoot()
         {
             var dir = new DirectoryInfo(AppContext.BaseDirectory);

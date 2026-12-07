@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 #if WINDOWS
 using Microsoft.Maui.LifecycleEvents;
+using Portal_Studenta.Platforms.Windows;
 #endif
 using Portal_Studenta.Services;
 using System.Globalization;
@@ -43,10 +44,25 @@ namespace Portal_Studenta
             {
                 events.AddWindows(windows =>
                 {
+                    windows.OnLaunched((_, _) =>
+                    {
+                        try
+                        {
+                            WindowsNotificationHelper.Initialize(out _);
+                        }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"[MauiProgram] Windows notification init error: {ex.Message}");
+                        }
+                    });
+
                     windows.OnWindowCreated(window =>
                     {
                         try
                         {
+                            WindowsNotificationHelper.RegisterMainWindow(window);
+                            WindowsNotificationHelper.Initialize(out _);
+
                             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
                             var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
                             var appWindow = Microsoft.UI.Windowing.AppWindow.GetFromWindowId(windowId);

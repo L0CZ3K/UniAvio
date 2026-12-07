@@ -14,6 +14,9 @@ using UserNotifications;
 using Android.App;
 using Android.Content;
 using Portal_Studenta.Platforms.Android;
+#elif WINDOWS
+using System.Diagnostics;
+using Portal_Studenta.Platforms.Windows;
 #endif
 
 namespace Portal_Studenta.Services
@@ -39,19 +42,40 @@ namespace Portal_Studenta.Services
         public static event Action<string>? OnNotificationNavigateRequested;
 
         private readonly SemaphoreSlim _reminderSyncLock = new(1, 1);
+#if WINDOWS
+        private readonly InProcessReminderScheduler _windowsReminderScheduler;
+#endif
         private string? _lastSyncedFingerprint;
         private int _disposed;
 
         /// <summary>
-        /// Określa, czy bieżąca platforma wspiera natywne powiadomienia systemowe i harmonogramowanie w tle
-        /// (<c>false</c> dla Windows w trybie unpackaged <c>WindowsPackageType=None</c>).
+        /// Określa, czy aplikacja działa na systemie Windows (tryb unpackaged <c>WindowsPackageType=None</c>).
         /// </summary>
-        public bool SupportsNativeSystemNotifications =>
-#if IOS || MACCATALYST || ANDROID
+        public bool IsWindowsPlatform =>
+#if WINDOWS
             true;
 #else
             false;
 #endif
+
+        /// <summary>
+        /// Określa, czy bieżąca platforma wspiera natywne powiadomienia systemowe
+        /// (w tym na Windowsie w trybie unpackaged przez Windows App SDK, o ile WpnService
+        /// i ustawienia systemu pozwalają na wyświetlanie toastów).
+        /// </summary>
+        public bool SupportsNativeSystemNotifications
+        {
+            get
+            {
+#if IOS || MACCATALYST || ANDROID
+                return true;
+#elif WINDOWS
+                return WindowsNotificationHelper.IsNativeToastAvailable();
+#else
+                return false;
+#endif
+            }
+        }
 
         public bool IsEnabled
         {
@@ -136,6 +160,16 @@ namespace Portal_Studenta.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"[NotificationService] Android channel init error: {ex.Message}");
+            }
+#elif WINDOWS
+            _windowsReminderScheduler = new InProcessReminderScheduler(HandleWindowsReminderDueAsync);
+            try
+            {
+                WindowsNotificationHelper.Initialize(out _);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] Windows notification init error: {ex.Message}");
             }
 #endif
         }
@@ -289,6 +323,9 @@ namespace Portal_Studenta.Services
                 Console.WriteLine($"[NotificationService] Android EnsurePermission error: {ex.Message}");
                 return false;
             }
+#elif WINDOWS
+            await Task.CompletedTask;
+            return WindowsNotificationHelper.Initialize(out _);
 #else
             await Task.CompletedTask;
             return false;
@@ -347,10 +384,25 @@ namespace Portal_Studenta.Services
                 Console.WriteLine($"[NotificationService] Android RequestPermission error: {ex.Message}");
                 return false;
             }
+#elif WINDOWS
+            await Task.CompletedTask;
+            return WindowsNotificationHelper.Initialize(out _);
 #else
             await Task.CompletedTask;
             return false;
 #endif
+        }
+
+        private void InvokeInAppNotificationSafely(string title, string body)
+        {
+            try
+            {
+                OnInAppNotification?.Invoke(title, body);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotificationService] In-app notification handler error: {ex.Message}");
+            }
         }
 
         public async Task<bool> SendNotificationAsync(
@@ -361,20 +413,11 @@ namespace Portal_Studenta.Services
         {
             if (!IsEnabled) return false;
 
-            // Trigger in-app toast event (zawsze w aplikacji, bezpiecznie względem wyjątków subskrybentów)
-            try
-            {
-                OnInAppNotification?.Invoke(title, body);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[NotificationService] In-app notification handler error: {ex.Message}");
-            }
-
             string targetRoute = NotificationScheduleLogic.TryNormalizeNavigationRoute(route)
                 ?? NotificationScheduleLogic.GetDefaultRoute(category);
 
 #if IOS || MACCATALYST
+            InvokeInAppNotificationSafely(title, body);
             try
             {
                 var center = UNUserNotificationCenter.Current;
@@ -430,6 +473,7 @@ namespace Portal_Studenta.Services
                 return false;
             }
 #elif ANDROID
+            InvokeInAppNotificationSafely(title, body);
             try
             {
                 var context = Android.App.Application.Context;
@@ -448,7 +492,23 @@ namespace Portal_Studenta.Services
                 Console.WriteLine($"[NotificationService] Android SendNotification error: {ex.Message}");
                 return false;
             }
+#elif WINDOWS
+            await Task.CompletedTask;
+            if (WindowsNotificationHelper.TryShowNativeToast(title, body, targetRoute, out var failureReason))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(failureReason))
+            {
+                Debug.WriteLine($"[NotificationService] Windows fallback na baner in-app: {failureReason}");
+                Console.WriteLine($"[NotificationService] Windows fallback na baner in-app: {failureReason}");
+            }
+
+            InvokeInAppNotificationSafely(title, body);
+            return false;
 #else
+            InvokeInAppNotificationSafely(title, body);
             await Task.CompletedTask;
             return false;
 #endif
@@ -561,6 +621,19 @@ namespace Portal_Studenta.Services
                 Console.WriteLine($"[NotificationService] Błąd planowania przypomnienia Android: {ex.Message}");
             }
             await Task.CompletedTask;
+#elif WINDOWS
+            int notifId = NotificationScheduleLogic.ComputeDeterministicNotificationId(reqId);
+            _windowsReminderScheduler.UpsertReminder(new ScheduledClassReminder(
+                reqId,
+                notifId,
+                ScheduleLogic.GetLessonKey(lesson),
+                title,
+                body,
+                lesson.Start,
+                triggerTime,
+                safePlace,
+                safeType));
+            await Task.CompletedTask;
 #else
             await Task.CompletedTask;
 #endif
@@ -598,28 +671,42 @@ namespace Portal_Studenta.Services
 #elif ANDROID
             try
             {
-                var notifIds = new List<int>(2);
-                if (lesson.Start != default)
+                var notifIds = CollectDeterministicReminderIds(lesson);
+                if (notifIds.Length > 0)
                 {
-                    var reqId = NotificationScheduleLogic.BuildReminderRequestId(lesson, lesson.Start);
-                    notifIds.Add(NotificationScheduleLogic.ComputeDeterministicNotificationId(reqId));
-                }
-                if (lesson.OriginalStart != default && lesson.OriginalStart != lesson.Start)
-                {
-                    var origReqId = NotificationScheduleLogic.BuildReminderRequestId(lesson, lesson.OriginalStart);
-                    notifIds.Add(NotificationScheduleLogic.ComputeDeterministicNotificationId(origReqId));
-                }
-                if (notifIds.Count > 0)
-                {
-                    AndroidNotificationHelper.RemoveAlarmsByIds(Android.App.Application.Context, notifIds.Distinct().ToArray());
+                    AndroidNotificationHelper.RemoveAlarmsByIds(Android.App.Application.Context, notifIds);
                 }
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[NotificationService] Błąd anulowania przypomnienia Android: {ex.Message}");
             }
+#elif WINDOWS
+            var notifIds = CollectDeterministicReminderIds(lesson);
+            if (notifIds.Length > 0)
+            {
+                _windowsReminderScheduler.RemoveRemindersByIds(notifIds);
+            }
 #endif
         }
+
+#if ANDROID || WINDOWS
+        private static int[] CollectDeterministicReminderIds(Lesson lesson)
+        {
+            var notifIds = new List<int>(2);
+            if (lesson.Start != default)
+            {
+                var reqId = NotificationScheduleLogic.BuildReminderRequestId(lesson, lesson.Start);
+                notifIds.Add(NotificationScheduleLogic.ComputeDeterministicNotificationId(reqId));
+            }
+            if (lesson.OriginalStart != default && lesson.OriginalStart != lesson.Start)
+            {
+                var origReqId = NotificationScheduleLogic.BuildReminderRequestId(lesson, lesson.OriginalStart);
+                notifIds.Add(NotificationScheduleLogic.ComputeDeterministicNotificationId(origReqId));
+            }
+            return notifIds.Count > 1 ? notifIds.Distinct().ToArray() : notifIds.ToArray();
+        }
+#endif
 
         /// <summary>
         /// Synchronizuje systemową kolejkę przypomnień przed zajęciami z pełnym planem zajęć
@@ -701,6 +788,10 @@ namespace Portal_Studenta.Services
                 AndroidNotificationHelper.SyncAlarms(Android.App.Application.Context, plan);
                 _lastSyncedFingerprint = fingerprint;
                 return true;
+#elif WINDOWS
+                _windowsReminderScheduler.ReplacePlan(plan);
+                _lastSyncedFingerprint = fingerprint;
+                return true;
 #else
                 _lastSyncedFingerprint = fingerprint;
                 return false;
@@ -754,6 +845,8 @@ namespace Portal_Studenta.Services
                 }
 #elif ANDROID
                 AndroidNotificationHelper.CancelAllAlarms(Android.App.Application.Context);
+#elif WINDOWS
+                _windowsReminderScheduler.Clear();
 #endif
             }
             catch (System.OperationCanceledException)
@@ -800,8 +893,27 @@ namespace Portal_Studenta.Services
             }
 
             _reminderSyncLock.Dispose();
+#if WINDOWS
+            _windowsReminderScheduler.Dispose();
+#endif
             GC.SuppressFinalize(this);
         }
+
+#if WINDOWS
+        private async Task HandleWindowsReminderDueAsync(ScheduledClassReminder reminder)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || !IsEnabled || !NotifyUpcomingClasses)
+            {
+                return;
+            }
+
+            await SendNotificationAsync(
+                reminder.Title,
+                reminder.Body,
+                NotificationCategory.UpcomingClass,
+                NotificationScheduleLogic.RouteSchedule).ConfigureAwait(false);
+        }
+#endif
 
 #if IOS || MACCATALYST
         private static async Task<string[]> GetPendingAppleNotificationIdsAsync(UNUserNotificationCenter center)

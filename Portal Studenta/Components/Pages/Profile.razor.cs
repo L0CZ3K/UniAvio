@@ -389,11 +389,29 @@ public partial class Profile : ComponentBase, IDisposable
         if (val)
         {
             NotificationService.IsEnabled = true;
+            if (NotificationService.IsWindowsPlatform)
+            {
+                bool nativeAvailable = await NotificationService.RequestPermissionAsync();
+                await NotificationService.SyncUpcomingClassRemindersAsync(ScheduleService.GetAllEvents(), force: true);
+                Layout?.ShowToast(
+                    nativeAvailable
+                        ? (CurrentLang == "en-US"
+                            ? "Native Windows notifications enabled."
+                            : "Włączono natywne powiadomienia systemowe Windows.")
+                        : (CurrentLang == "en-US"
+                            ? "Windows system alerts unavailable — using in-app window banner fallback."
+                            : "Powiadomienia systemowe Windows niedostępne — aktywny fallback na baner w oknie aplikacji."),
+                    nativeAvailable ? MainLayout.ToastType.Success : MainLayout.ToastType.Warning);
+                StateHasChanged();
+                return;
+            }
+
             if (!NotificationService.SupportsNativeSystemNotifications)
             {
+                await NotificationService.SyncUpcomingClassRemindersAsync(ScheduleService.GetAllEvents(), force: true);
                 Layout?.ShowToast(CurrentLang == "en-US"
-                    ? "In-app window alerts enabled (unpackaged Windows mode)."
-                    : "Włączono powiadomienia wewnątrz okna aplikacji (tryb bez pakietu MSIX).", MainLayout.ToastType.Success);
+                    ? "In-app window alerts enabled."
+                    : "Włączono powiadomienia wewnątrz okna aplikacji.", MainLayout.ToastType.Success);
                 StateHasChanged();
                 return;
             }
@@ -428,13 +446,43 @@ public partial class Profile : ComponentBase, IDisposable
 
     private async Task SendTestNotification()
     {
+        if (NotificationService.IsWindowsPlatform)
+        {
+            bool hasNativeSupport = NotificationService.SupportsNativeSystemNotifications;
+            string testBody = hasNativeSupport
+                ? (CurrentLang == "en-US"
+                    ? "Native Windows toast notifications are working properly!"
+                    : "Natywne powiadomienia systemowe Windows działają poprawnie!")
+                : (CurrentLang == "en-US"
+                    ? "In-app window banner fallback is active (Windows system notifications are unavailable)."
+                    : "Działa automatyczny fallback na baner w oknie aplikacji (powiadomienia systemowe Windows są niedostępne).");
+
+            bool nativeSent = await NotificationService.SendNotificationAsync(
+                "UniAvio: Test alert 🔔",
+                testBody,
+                NotificationCategory.Test,
+                NotificationScheduleLogic.RouteProfile);
+
+            if (nativeSent)
+            {
+                Layout?.ShowToast(
+                    CurrentLang == "en-US"
+                        ? "Native Windows test notification sent!"
+                        : "Wysłano natywne powiadomienie testowe Windows!",
+                    MainLayout.ToastType.Success);
+            }
+
+            StateHasChanged();
+            return;
+        }
+
         if (!NotificationService.SupportsNativeSystemNotifications)
         {
             await NotificationService.SendNotificationAsync(
                 "UniAvio: Test alert 🔔",
                 CurrentLang == "en-US"
-                    ? "In-app alerts are active (unpackaged Windows mode without MSIX)."
-                    : "Powiadomienia wewnątrz okna aplikacji działają (tryb Windows bez pakietu MSIX).",
+                    ? "In-app alerts are active."
+                    : "Powiadomienia wewnątrz okna aplikacji działają.",
                 NotificationCategory.Test,
                 NotificationScheduleLogic.RouteProfile);
             return;

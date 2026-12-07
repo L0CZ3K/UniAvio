@@ -201,14 +201,35 @@
             </label>
         </div>
 
-        @if (!NotificationService.SupportsNativeSystemNotifications)
+        @if (NotificationService.IsWindowsPlatform)
+        {
+            <div class="inset-row">
+                <div class="inset-label">
+                    <span class="inset-subtext">
+                        @if (NotificationService.SupportsNativeSystemNotifications)
+                        {
+                            @(CurrentLang == "en-US"
+                                ? "Native Windows notifications are active (unpackaged mode). Class reminders work even when the window is minimized while the app is running."
+                                : "Aktywne natywne powiadomienia systemowe Windows (tryb bez paczki MSIX). Przypomnienia o zajęciach działają również przy zminimalizowanym oknie, dopóki aplikacja działa.")
+                        }
+                        else
+                        {
+                            @(CurrentLang == "en-US"
+                                ? "Windows system notifications are unavailable or disabled in system settings (WpnService / administrator mode). Automatic in-app banner fallback is active while the window is open."
+                                : "Powiadomienia systemowe Windows są niedostępne lub wyłączone w ustawieniach systemu (WpnService / tryb administratora). Aktywny jest automatyczny fallback na baner wewnątrz otwartego okna aplikacji.")
+                        }
+                    </span>
+                </div>
+            </div>
+        }
+        else if (!NotificationService.SupportsNativeSystemNotifications)
         {
             <div class="inset-row">
                 <div class="inset-label">
                     <span class="inset-subtext">
                         @(CurrentLang == "en-US"
-                            ? "Unpackaged Windows mode (without MSIX): only in-app alerts while the window is open are active. System banners and background reminders are disabled."
-                            : "Tryb Windows bez paczki MSIX: aktywne są wyłącznie powiadomienia wewnątrz otwartego okna aplikacji (bez banerów systemowych i przypomnień w tle).")
+                            ? "System notifications are unavailable on this platform: only in-app alerts while the window is open are active."
+                            : "Powiadomienia systemowe są niedostępne na tej platformie: aktywne są wyłącznie powiadomienia wewnątrz otwartego okna aplikacji.")
                     </span>
                 </div>
             </div>

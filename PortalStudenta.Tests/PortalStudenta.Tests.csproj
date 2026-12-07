@@ -35,6 +35,7 @@
     <Compile Include="..\Portal Studenta\Services\PdfExportService.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\UniversityHealthLogic.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\ProfileLogic.cs" LinkBase="Services" />
+    <Compile Include="..\Portal Studenta\Services\InProcessReminderScheduler.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\NotificationMessageLogic.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\NotificationScheduleLogic.cs" LinkBase="Services" />
     <Compile Include="..\Portal Studenta\Services\UsosSecrets.cs" LinkBase="Services" />
