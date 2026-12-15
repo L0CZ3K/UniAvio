@@ -1,8 +1,8 @@
 Copyright (c) 2026 UniAvio (Portal Studenta). Wszelkie prawa zastrzeżone / All Rights Reserved.
 
-Niniejsze repozytorium oraz cały zawarty w nim kod źródłowy, architektura, zasoby i dokumentacja zostały udostępnione w serwisie GitHub w celu:
-PEŁNEJ PRZEJRZYSTOŚCI I AUDYTU BEZPIECZEŃSTWA (TRANSPARENCY & AUDITING): 
-Aplikacja łączy się z uczelnianym systemem USOS. Kod źródłowy jest publicznie dostępny do wglądu, aby każdy student, pracownik naukowy oraz administrator uczelni mógł osobiście zweryfikować, że aplikacja nie wykrada danych, nie monitoruje użytkowników, a na żadnym zewnętrznym serwerze NIE SĄ PRZECHOWYWANE wrażliwe dane studentów (hasła, oceny, dane osobowe czy tokeny).
+Niniejsze repozytorium oraz cały zawarty w nim kod źródłowy, architektura, zasoby i dokumentacja zostały udostępnione w serwisie GitHub wyłącznie w celu:
+PEŁNEJ PRZEJRZYSTOŚCI I AUDYTU BEZPIECZEŃSTWA (TRANSPARENCY & AUDITING):
+Aplikacja integruje się z uczelnianym systemem USOS (UniAvio jest niezależnym, nieoficjalnym projektem studenckim niezwiązanym z Politechniką Śląską ani z MUCI). Kod źródłowy jest publicznie dostępny do wglądu, aby każdy student, pracownik naukowy oraz administrator uczelni mógł osobiście zweryfikować, że aplikacja nie wykrada danych, nie monitoruje użytkowników, a na żadnym zewnętrznym serwerze NIE SĄ PRZECHOWYWANE wrażliwe dane osobowe studentów (hasła uczelniane, tokeny dostępowe USOS, oceny, numery PESEL ani imiona i nazwiska).
 
 KOD ŹRÓDŁOWY NIE JEST OPROGRAMOWANIEM TYPU OPEN-SOURCE.
 Upublicznienie kodu w celach audytu i weryfikacji prywatności nie jest tożsame z udzieleniem wolnej licencji.
@@ -17,7 +17,9 @@ Oprogramowanie i kod są dostarczane w stanie „tak, jak jest” (AS-IS), bez j
 ---
 
 English Notice:
-This repository and its source code are published strictly for transparency and independent security auditing. 
-Because the application interacts with university systems (USOS), the source code is made public to allow anyone to verify that it does not harvest credentials and that NO SENSITIVE USER DATA is stored on any external server.
+This repository and its source code are published strictly for transparency and independent security auditing.
+UniAvio is an independent, unofficial student project and is not affiliated with, endorsed by, or officially connected to the Silesian University of Technology or MUCI (the creators of USOS). Because the application interacts with university systems (USOS), the source code is made public to allow anyone to verify that it does not harvest credentials and that NO SENSITIVE USER DATA (university passwords, USOS access tokens, grades, national ID numbers, or full names) is stored on any external server.
 
 All rights reserved. This is NOT open-source software. No permission or license is granted to copy, modify, distribute, host, deploy, or use this codebase or its derivatives for commercial, production, or unauthorized purposes without explicit prior written consent from the author.
+
+The software and source code are provided "AS-IS", without warranty of any kind, express or implied.
