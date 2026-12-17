@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -71,7 +72,7 @@ namespace Portal_Studenta.Services
                 }
 #else
                 var htmlPath = Path.ChangeExtension(targetPdfPath, ".html");
-                var printableHtml = html.Replace("</body>", "<script>window.onload = function() { setTimeout(function() { window.print(); }, 350); };</script></body>");
+                var printableHtml = html.Replace("</body>", $"<script>{AutoPrintScriptBody}</script></body>");
                 await File.WriteAllTextAsync(htmlPath, printableHtml, Encoding.UTF8);
                 targetPdfPath = htmlPath;
 #endif
@@ -196,10 +197,18 @@ namespace Portal_Studenta.Services
         }
 #endif
 
+        internal const string AutoPrintScriptBody =
+            "window.onload = function() { setTimeout(function() { window.print(); }, 350); };";
+
+        internal static readonly string AutoPrintScriptSha256Source =
+            $"'sha256-{Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(AutoPrintScriptBody)))}'";
+
 #if IOS || MACCATALYST
-        private const string DocumentCspContent = "default-src 'none'; img-src data:; style-src 'unsafe-inline';";
+        internal static string DocumentCspContent =>
+            "default-src 'none'; img-src data:; style-src 'unsafe-inline';";
 #else
-        private const string DocumentCspContent = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';";
+        internal static string DocumentCspContent =>
+            $"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src {AutoPrintScriptSha256Source};";
 #endif
 
         /// <summary>
@@ -635,7 +644,7 @@ namespace Portal_Studenta.Services
                 }
 #else
                 var htmlPath = Path.ChangeExtension(targetPdfPath, ".html");
-                var printableHtml = html.Replace("</body>", "<script>window.onload = function() { setTimeout(function() { window.print(); }, 350); };</script></body>");
+                var printableHtml = html.Replace("</body>", $"<script>{AutoPrintScriptBody}</script></body>");
                 await File.WriteAllTextAsync(htmlPath, printableHtml, Encoding.UTF8);
                 targetPdfPath = htmlPath;
 #endif

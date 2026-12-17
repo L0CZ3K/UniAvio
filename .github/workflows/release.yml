@@ -77,27 +77,54 @@ jobs:
       - name: Install .NET MAUI Android Workload
         run: dotnet workload install maui-android
 
-      - name: Generate Temporary Release Keystore
+      - name: Restore Release Keystore from Secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          keytool -genkey -v -keystore release.keystore \
-            -alias uniavio -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass uniavio123 -keypass uniavio123 \
-            -dname "CN=UniAvio, OU=Mobile, O=UniAvio, L=Gliwice, ST=Silesia, C=PL"
+          MISSING=()
+          [ -z "${ANDROID_KEYSTORE_BASE64}" ] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "${ANDROID_STORE_PASS}" ] && MISSING+=("ANDROID_STORE_PASS")
+          [ -z "${ANDROID_KEY_PASS}" ] && MISSING+=("ANDROID_KEY_PASS")
+          [ -z "${ANDROID_KEY_ALIAS}" ] && MISSING+=("ANDROID_KEY_ALIAS")
+          if [ ${#MISSING[@]} -gt 0 ]; then
+            echo "::error::Missing required Android signing GitHub Actions secret(s): ${MISSING[*]}. Configure them in repository Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/uniavio-release.keystore"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+          chmod 600 "${KEYSTORE_FILE}"
+          if [ ! -s "${KEYSTORE_FILE}" ]; then
+            rm -f "${KEYSTORE_FILE}"
+            echo "::error::Decoded Android keystore file is empty or invalid."
+            exit 1
+          fi
 
       - name: Publish Android APK
+        env:
+          ANDROID_STORE_PASS: ${{ secrets.ANDROID_STORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           dotnet publish "Portal Studenta/Portal Studenta.csproj" \
             -f net10.0-android \
             -c Release \
             -p:AndroidPackageFormat=apk \
             -p:AndroidKeyStore=true \
-            -p:AndroidSigningKeyStore="${{ github.workspace }}/release.keystore" \
-            -p:AndroidSigningKeyAlias=uniavio \
-            -p:AndroidSigningKeyPass=uniavio123 \
-            -p:AndroidSigningStorePass=uniavio123 \
+            -p:AndroidSigningKeyStore="${RUNNER_TEMP}/uniavio-release.keystore" \
+            -p:AndroidSigningKeyAlias="${ANDROID_KEY_ALIAS}" \
+            -p:AndroidSigningStorePass="env:ANDROID_STORE_PASS" \
+            -p:AndroidSigningKeyPass="env:ANDROID_KEY_PASS" \
             -p:PublishTrimmed=false \
             -p:RunAOTCompilation=false \
             -p:AndroidLinkMode=None
+
+      - name: Cleanup Release Keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/uniavio-release.keystore"
 
       - name: Locate and Rename Signed APK
         run: |

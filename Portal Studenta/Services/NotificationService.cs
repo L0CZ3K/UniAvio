@@ -910,7 +910,7 @@ namespace Portal_Studenta.Services
             await SendNotificationAsync(
                 reminder.Title,
                 reminder.Body,
-                NotificationCategory.UpcomingClass,
+                NotificationCategory.ClassReminder,
                 NotificationScheduleLogic.RouteSchedule).ConfigureAwait(false);
         }
 #endif

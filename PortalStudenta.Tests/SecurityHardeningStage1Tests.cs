@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using Portal_Studenta.Models;
@@ -239,16 +240,124 @@ namespace PortalStudenta.Tests
         }
 
         [Fact]
+        public void NoteHtmlSanitizer_EncodesAngleBracketsInQuotedAttributes_AndStripsEventHandlersAfterThem()
+        {
+            const string payload = "<a title=\">\" onclick=\"alert(1)\">klik</a>";
+            var clean = NoteHtmlSanitizer.Sanitize(payload);
+
+            Assert.Equal("<a title=\"&gt;\">klik</a>", clean);
+            Assert.DoesNotContain("onclick", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("alert(1)", clean, StringComparison.OrdinalIgnoreCase);
+
+            const string singleQuotePayload = "<img alt='a > b < c' onerror='alert(1)' src='https://example.com/img.png' />";
+            var cleanImg = NoteHtmlSanitizer.Sanitize(singleQuotePayload);
+
+            Assert.Equal("<img alt=\"a &gt; b &lt; c\" src=\"https://example.com/img.png\" />", cleanImg);
+            Assert.DoesNotContain("onerror", cleanImg, StringComparison.OrdinalIgnoreCase);
+
+            const string dangerousScriptWithGtInAttr = "<script data-x=\">\">alert(1)</script><p>OK</p>";
+            Assert.Equal("<p>OK</p>", NoteHtmlSanitizer.Sanitize(dangerousScriptWithGtInAttr));
+        }
+
+        [Fact]
+        public void NoteHtmlSanitizer_HandlesNestedQuotesUnquotedQuoteDesync_AndUnclosedQuotes()
+        {
+            const string singleOuterWithDoubleInner = "<a title='Cytat \"A > B\"' onmouseover='alert(\"xss\")' href=\"https://polsl.pl\">Link</a>";
+            var cleanNested1 = NoteHtmlSanitizer.Sanitize(singleOuterWithDoubleInner);
+            Assert.Equal("<a title=\"Cytat &quot;A &gt; B&quot;\" href=\"https://polsl.pl\">Link</a>", cleanNested1);
+            Assert.DoesNotContain("onmouseover", cleanNested1, StringComparison.OrdinalIgnoreCase);
+
+            const string doubleOuterWithSingleInner = "<span title=\"Tekst 'x < y > z'\" onclick=\"alert('xss')\">OK</span>";
+            var cleanNested2 = NoteHtmlSanitizer.Sanitize(doubleOuterWithSingleInner);
+            Assert.Equal("<span title=\"Tekst 'x &lt; y &gt; z'\">OK</span>", cleanNested2);
+            Assert.DoesNotContain("onclick", cleanNested2, StringComparison.OrdinalIgnoreCase);
+
+            // HTML5 §13.2.5.40: cudzysłów wewnątrz nieujętej w cudzysłowy wartości nie otwiera trybu cytowanego
+            const string unquotedDesyncPayload = "<a title=foo\" onclick=\"alert(1)\" data-lang=\"C#>JS\">klik</a>";
+            var cleanDesync = NoteHtmlSanitizer.Sanitize(unquotedDesyncPayload);
+            Assert.Equal("<a title=\"foo&quot;\" data-lang=\"C#&gt;JS\">klik</a>", cleanDesync);
+            Assert.DoesNotContain("onclick", cleanDesync, StringComparison.OrdinalIgnoreCase);
+
+            // Niedomknięty cudzysłów pochłaniający '>' musi unieszkodliwić otwierający '<'
+            const string unclosedQuotePayload = "<a title=\"unclosed onclick=alert(1)>klik</a>";
+            var cleanUnclosed = NoteHtmlSanitizer.Sanitize(unclosedQuotePayload);
+            Assert.StartsWith("&lt;a ", cleanUnclosed, StringComparison.Ordinal);
+            Assert.DoesNotContain("<a ", cleanUnclosed, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Theory]
+        [InlineData("<a href=\"javascript:alert(1)\">klik</a>")]
+        [InlineData("<a href=\"   &#x6A;avascript:alert(1)\">klik</a>")]
+        [InlineData("<a href=\"java\t\nscript:alert(1)\">klik</a>")]
+        [InlineData("<a href='javascript:confirm(document.domain)'>klik</a>")]
+        [InlineData("<img src=\"javascript:alert(1)\" alt=\"x\" />")]
+        [InlineData("<a href=\"data:image/jpeg;base64,AA==\">klik</a>")]
+        [InlineData("<img src=\"file:///etc/passwd\" />")]
+        public void NoteHtmlSanitizer_BlocksJavascriptAndDisallowedSchemesInAttributes(string payload)
+        {
+            var clean = NoteHtmlSanitizer.Sanitize(payload);
+            Assert.DoesNotContain("javascript:", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("file:", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("href=", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("src=", clean, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public void NoteHtmlSanitizer_EnforcesStrictTagAndAttributeWhitelist()
+        {
+            const string payload =
+                "<custom-widget onclick=\"alert(1)\" data-secret=\"123\">Bezpieczny tekst</custom-widget>" +
+                "<p style=\"position:fixed;inset:0\" hx-get=\"https://evil.example\" srcdoc=\"<script>alert(1)</script>\">Akapit</p>" +
+                "<input type=\"password\" value=\"secret\" />" +
+                "<input type=\"checkbox\" checked />";
+
+            var clean = NoteHtmlSanitizer.Sanitize(payload);
+
+            Assert.Equal("Bezpieczny tekst<p>Akapit</p><input type=\"checkbox\" checked />", clean);
+            Assert.DoesNotContain("custom-widget", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("style=", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("hx-get", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("srcdoc", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("password", clean, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
         public async Task PdfExportService_IncludesCspMetaTagInBothExports()
         {
             var note = new Note { Title = "CSP Test", Content = "<p>Treść</p>" };
             var singleHtml = await PdfExportService.GeneratePrintableHtmlAsync(note);
             var compilationHtml = await PdfExportService.GenerateSubjectCompilationHtmlAsync("Przedmiot", new List<Note> { note });
 
+            var expectedHash = Convert.ToBase64String(
+                SHA256.HashData(Encoding.UTF8.GetBytes(PdfExportService.AutoPrintScriptBody)));
+            var expectedScriptSrc = $"script-src 'sha256-{expectedHash}';";
+
             Assert.Contains("http-equiv=\"Content-Security-Policy\"", singleHtml);
             Assert.Contains("default-src 'none'; img-src data:; style-src 'unsafe-inline';", singleHtml);
+            Assert.Contains(expectedScriptSrc, singleHtml);
+            Assert.DoesNotContain("script-src 'unsafe-inline'", singleHtml, StringComparison.OrdinalIgnoreCase);
+
             Assert.Contains("http-equiv=\"Content-Security-Policy\"", compilationHtml);
             Assert.Contains("default-src 'none'; img-src data:; style-src 'unsafe-inline';", compilationHtml);
+            Assert.Contains(expectedScriptSrc, compilationHtml);
+            Assert.DoesNotContain("script-src 'unsafe-inline'", compilationHtml, StringComparison.OrdinalIgnoreCase);
+
+            var exportedPath = await PdfExportService.ExportAndOpenPdfAsync(note);
+            Assert.NotNull(exportedPath);
+            try
+            {
+                var exportedHtml = await File.ReadAllTextAsync(exportedPath!);
+                Assert.Contains(expectedScriptSrc, exportedHtml);
+                Assert.DoesNotContain("script-src 'unsafe-inline'", exportedHtml, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains($"<script>{PdfExportService.AutoPrintScriptBody}</script>", exportedHtml);
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(exportedPath) && File.Exists(exportedPath))
+                {
+                    File.Delete(exportedPath);
+                }
+            }
         }
 
         // --- 3. LocalNetworkCameraServer: token CSPRNG, RFC 1918, anty-SSRF ---
