@@ -285,16 +285,22 @@ namespace Portal_Studenta.Services
         }
 
         /// <summary>
-        /// Permanently deletes all notes currently in the Trash folder.
+        /// Permanently deletes notes currently in the Trash folder, optionally filtered by a modification permission predicate.
         /// </summary>
-        public async Task<List<Note>> EmptyTrashAsync()
+        public async Task<List<Note>> EmptyTrashAsync(Func<Note, bool>? canDeletePredicate = null)
         {
             var trashed = GetTrashedNotes();
+            var deleted = new List<Note>(trashed.Count);
             foreach (var n in trashed)
             {
+                if (canDeletePredicate != null && !canDeletePredicate(n))
+                {
+                    continue;
+                }
                 await DeleteNoteAsync(n.Id);
+                deleted.Add(n);
             }
-            return trashed;
+            return deleted;
         }
 
         /// <summary>

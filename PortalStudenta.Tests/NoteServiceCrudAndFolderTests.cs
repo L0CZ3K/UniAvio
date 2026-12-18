@@ -1034,11 +1034,13 @@ namespace PortalStudenta.Tests
                 {
                     Title = "Notatka testowa logów",
                     Content = "<p>Treść</p>",
-                    SharingMode = NoteSharingMode.LocalOnly
+                    SharingMode = NoteSharingMode.BetweenDevices
                 };
                 service.AddNote(note);
 
-                await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.BetweenDevices, sync, "320606", "GRP01");
+                var shareChanged = await service.ChangeNoteSharingModeAsync(note, NoteSharingMode.SharedWithAll, sync, "320606", "GRP01");
+                Assert.False(shareChanged);
+                Assert.Equal(NoteSharingMode.BetweenDevices, note.SharingMode);
                 await service.SyncSingleNoteToCloudAsync(note, sync, "320606", "GRP01");
                 await service.SyncWithCloudAsync(sync, "320606", "GRP01", forceFullSync: true);
 

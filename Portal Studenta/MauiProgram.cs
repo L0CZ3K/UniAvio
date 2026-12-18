@@ -207,7 +207,8 @@ namespace Portal_Studenta
 #endif
 
             // Singleton services
-            builder.Services.AddSingleton<FirebaseAuthService>(_ => new FirebaseAuthService());
+            builder.Services.AddSingleton<UniversityService>();
+            builder.Services.AddSingleton<FirebaseAuthService>(sp => new FirebaseAuthService(sp.GetRequiredService<UniversityService>()));
             builder.Services.AddSingleton<ScheduleService>();
             builder.Services.AddSingleton<AnnouncementService>();
             builder.Services.AddSingleton<Portal_Studenta.Services.NoteService>();
@@ -216,7 +217,6 @@ namespace Portal_Studenta
             builder.Services.AddSingleton<UsosApiService>();
             builder.Services.AddSingleton<ProfileService>();
             builder.Services.AddSingleton<FirebaseService>();
-            builder.Services.AddSingleton<UniversityService>();
             builder.Services.AddSingleton<NotificationService>();
             builder.Services.AddSingleton<CalendarExportService>();
             builder.Services.AddSingleton<BackgroundSyncService>();

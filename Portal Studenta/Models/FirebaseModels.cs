@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 
 namespace Portal_Studenta.Services
 {
@@ -57,6 +58,190 @@ namespace Portal_Studenta.Services
         public bool HasAdmin(string? memberId) => ContainsMember(Admins, AdminMap, memberId);
 
         public bool HasStarosta(string? memberId) => ContainsMember(Starostas, StarostaMap, memberId);
+
+        /// <summary>
+        /// Potwierdza rzeczywistą rolę użytkownika wyłącznie na podstawie autorytatywnych pól grupy
+        /// (<see cref="OwnerId"/>, <see cref="StarostaMap"/>, <see cref="AdminMap"/>), nie ufając wpisowi z profilu użytkownika.
+        /// </summary>
+        public UserRole GetVerifiedRole(string? memberId)
+        {
+            if (string.IsNullOrWhiteSpace(memberId)) return UserRole.Student;
+            var targets = BuildMatchSet(memberId);
+
+            if (!string.IsNullOrWhiteSpace(OwnerId) && IsMemberMatch(OwnerId, targets))
+            {
+                return UserRole.Starosta;
+            }
+
+            bool hasAnyRoleMapEntries =
+                (StarostaMap != null && StarostaMap.Values.Any(v => v)) ||
+                (AdminMap != null && AdminMap.Values.Any(v => v));
+
+            if (hasAnyRoleMapEntries)
+            {
+                if (StarostaMap != null && StarostaMap.Any(kvp => kvp.Value && IsMemberMatch(kvp.Key, targets)))
+                {
+                    return UserRole.Starosta;
+                }
+
+                if (AdminMap != null && AdminMap.Any(kvp => kvp.Value && IsMemberMatch(kvp.Key, targets)))
+                {
+                    return UserRole.Admin;
+                }
+
+                return UserRole.Student;
+            }
+
+            // Fallback wyłącznie dla archiwalnych grup sprzed wprowadzenia StarostaMap/AdminMap
+            if (HasStarosta(memberId)) return UserRole.Starosta;
+            if (HasAdmin(memberId)) return UserRole.Admin;
+            return UserRole.Student;
+        }
+
+        /// <summary>
+        /// Wyznacza plan opuszczenia grupy lub usunięcia konta członka grupy wraz z sukcesją <see cref="OwnerId"/>.
+        /// Cała grupa jest przeznaczona do usunięcia wyłącznie wtedy, gdy odchodzi jej właściciel i nie ma w niej innych aktywnych Starostów ani Adminów.
+        /// </summary>
+        public GroupDeparturePlan ApplyMemberDeparture(string uid, string? secondaryId = null)
+        {
+            if (string.IsNullOrWhiteSpace(uid))
+            {
+                return new GroupDeparturePlan(false, false, false, OwnerId);
+            }
+
+            var roleIds = new List<string> { uid.Trim() };
+            if (!string.IsNullOrWhiteSpace(secondaryId))
+            {
+                roleIds.Add(secondaryId.Trim());
+                roleIds.Add(FirebaseSecurityHelper.SanitizeKey(secondaryId));
+            }
+
+            var matchTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in roleIds)
+            {
+                matchTargets.Add(r);
+                matchTargets.Add(FirebaseSecurityHelper.SanitizeKey(r));
+            }
+
+            bool wasOwner = !string.IsNullOrWhiteSpace(OwnerId) && IsMemberMatch(OwnerId, matchTargets);
+            bool wasStarosta = wasOwner ||
+                               GetVerifiedRole(uid) == UserRole.Starosta ||
+                               (!string.IsNullOrWhiteSpace(secondaryId) && GetVerifiedRole(secondaryId) == UserRole.Starosta);
+
+            bool hasAnyRoleMapEntries =
+                (StarostaMap != null && StarostaMap.Values.Any(v => v)) ||
+                (AdminMap != null && AdminMap.Values.Any(v => v));
+
+            if (hasAnyRoleMapEntries)
+            {
+                var activeStarostas = StarostaMap?
+                    .Where(kvp => kvp.Value && !string.IsNullOrWhiteSpace(kvp.Key))
+                    .Select(kvp => kvp.Key.Trim())
+                    .ToList() ?? new List<string>();
+                var activeAdmins = AdminMap?
+                    .Where(kvp => kvp.Value && !string.IsNullOrWhiteSpace(kvp.Key))
+                    .Select(kvp => kvp.Key.Trim())
+                    .ToList() ?? new List<string>();
+
+                (Starostas, StarostaMap) = RebuildRolePairFromList(activeStarostas);
+                (Admins, AdminMap) = RebuildRolePairFromList(activeAdmins);
+            }
+            else
+            {
+                NormalizeRolesFromCloud();
+            }
+
+            RemoveMemberFromAllRoles(roleIds);
+
+            if (!wasStarosta)
+            {
+                return new GroupDeparturePlan(
+                    ShouldDeleteEntireGroup: false,
+                    CanPatchGroupAsStarosta: false,
+                    ShouldDeleteOwnAdminMapEntry: true,
+                    NewOwnerId: OwnerId);
+            }
+
+            if (wasOwner)
+            {
+                if (Starostas != null && Starostas.Count > 0)
+                {
+                    OwnerId = Starostas[0];
+                    AddStarosta(OwnerId);
+                    AddAdmin(OwnerId);
+                    return new GroupDeparturePlan(
+                        ShouldDeleteEntireGroup: false,
+                        CanPatchGroupAsStarosta: true,
+                        ShouldDeleteOwnAdminMapEntry: true,
+                        NewOwnerId: OwnerId);
+                }
+
+                if (Admins != null && Admins.Count > 0)
+                {
+                    OwnerId = Admins[0];
+                    AddStarosta(OwnerId);
+                    AddAdmin(OwnerId);
+                    return new GroupDeparturePlan(
+                        ShouldDeleteEntireGroup: false,
+                        CanPatchGroupAsStarosta: true,
+                        ShouldDeleteOwnAdminMapEntry: true,
+                        NewOwnerId: OwnerId);
+                }
+
+                return new GroupDeparturePlan(
+                    ShouldDeleteEntireGroup: true,
+                    CanPatchGroupAsStarosta: false,
+                    ShouldDeleteOwnAdminMapEntry: false,
+                    NewOwnerId: null);
+            }
+
+            return new GroupDeparturePlan(
+                ShouldDeleteEntireGroup: false,
+                CanPatchGroupAsStarosta: true,
+                ShouldDeleteOwnAdminMapEntry: true,
+                NewOwnerId: OwnerId);
+        }
+
+        /// <summary>
+        /// Uzgadnia kod grupy oraz zweryfikowaną rolę sesji na podstawie odpowiedzi z węzła grupy w Firebase.
+        /// Nigdy nie podnosi roli powyżej <see cref="UserRole.Student"/> wyłącznie na podstawie <see cref="UserMembership.Role"/>,
+        /// a gdy grupa nie istnieje w stanie online (bez błędu sieciowego), czyści nieistniejący <c>GroupCode</c>.
+        /// </summary>
+        public static GroupSessionResolution ResolveSessionGroupAndRole(
+            string uid,
+            UserMembership? membership,
+            string? resolvedGroupCode,
+            FirebaseGroup? rawGroupFromCloud,
+            bool groupFetchSucceededOnline)
+        {
+            if (membership == null || string.IsNullOrWhiteSpace(membership.GroupCode))
+            {
+                return new GroupSessionResolution(string.Empty, UserRole.Student, false, false);
+            }
+
+            var activeCode = string.IsNullOrWhiteSpace(resolvedGroupCode)
+                ? membership.GroupCode.Trim().ToUpperInvariant()
+                : resolvedGroupCode.Trim().ToUpperInvariant();
+
+            if (rawGroupFromCloud != null)
+            {
+                var verifiedRole = rawGroupFromCloud.GetVerifiedRole(uid);
+                bool needsMembershipSync =
+                    !string.Equals(membership.GroupCode, activeCode, StringComparison.Ordinal) ||
+                    !string.Equals(membership.Role, verifiedRole.ToString(), StringComparison.Ordinal);
+
+                return new GroupSessionResolution(activeCode, verifiedRole, false, needsMembershipSync);
+            }
+
+            if (groupFetchSucceededOnline)
+            {
+                // Odpowiedź online potwierdziła brak grupy w bazie — wyczyść martwy GroupCode
+                return new GroupSessionResolution(string.Empty, UserRole.Student, true, false);
+            }
+
+            // Tryb offline lub przejściowy błąd sieci — zachowaj GroupCode dla lokalnego cache'u, lecz nie ufaj niezweryfikowanej roli > Student
+            return new GroupSessionResolution(activeCode, UserRole.Student, false, false);
+        }
 
         public bool AddAdmin(string? memberId)
         {
@@ -248,11 +433,27 @@ namespace Portal_Studenta.Services
         }
     }
 
+    public readonly record struct GroupDeparturePlan(
+        bool ShouldDeleteEntireGroup,
+        bool CanPatchGroupAsStarosta,
+        bool ShouldDeleteOwnAdminMapEntry,
+        string? NewOwnerId);
+
+    public readonly record struct GroupSessionResolution(
+        string EffectiveGroupCode,
+        UserRole VerifiedRole,
+        bool ShouldClearCloudMembership,
+        bool ShouldUpdateCloudMembership);
+
     public class UserMembership
     {
         public string GroupCode { get; set; } = "";
         public string Role { get; set; } = "Student";
         public DateTime LastUpdated { get; set; } = DateTime.UtcNow;
+
+        [JsonIgnore]
+        [Newtonsoft.Json.JsonIgnore]
+        internal bool IsRoleVerifiedAgainstGroup { get; set; }
     }
 
     public class DeletedAccountTombstone

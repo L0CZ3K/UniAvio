@@ -58,6 +58,10 @@ namespace Portal_Studenta.Services
         private readonly ConcurrentDictionary<Guid, DateTime> _locallyDeletedNoteIds = new();
         private readonly ConcurrentDictionary<Guid, DateTime> _pendingCloudUploads = new();
         private readonly ConcurrentDictionary<string, bool> _uploadedCloudAttachmentKeys = new();
+        private readonly ConcurrentDictionary<string, bool> _skippedOversizedAttachmentKeys = new();
+
+        internal bool IsAttachmentMarkedOversized(Guid noteId, string attachmentId)
+            => _skippedOversizedAttachmentKeys.ContainsKey($"{noteId}:{attachmentId}");
         private readonly List<Note> _notes = new();
         private SQLiteAsyncConnection? _db;
         private bool _isInitialized;
@@ -478,6 +482,15 @@ namespace Portal_Studenta.Services
                     _uploadedCloudAttachmentKeys.TryRemove(key, out _);
                 }
             }
+
+            var skipPrefix = $"{noteId}:";
+            foreach (var key in _skippedOversizedAttachmentKeys.Keys)
+            {
+                if (key.StartsWith(skipPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    _skippedOversizedAttachmentKeys.TryRemove(key, out _);
+                }
+            }
         }
 
         internal async Task PurgeNoteFromLocalCacheAsync(Guid id)
@@ -645,6 +658,7 @@ namespace Portal_Studenta.Services
                         _locallyDeletedNoteIds.Clear();
                         _pendingCloudUploads.Clear();
                         _uploadedCloudAttachmentKeys.Clear();
+                        _skippedOversizedAttachmentKeys.Clear();
                         _lastSyncedUserCloudTicks = 0;
                         _lastSyncedGroupCloudTicks = 0;
                         _hasPendingLocalSyncChanges = true;

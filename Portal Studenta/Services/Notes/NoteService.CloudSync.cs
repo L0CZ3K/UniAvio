@@ -6,6 +6,18 @@ namespace Portal_Studenta.Services
     {
         internal Action<string>? DiagnosticLogger { get; set; }
 
+        /// <summary>
+        /// Ostatni komunikat błędu autoryzacji/synchronizacji chmury (np. HTTP 401/403 przy zmianie trybu udostępniania).
+        /// </summary>
+        public string? LastCloudSyncError { get; private set; }
+
+        internal bool HasPendingCloudUpload(Guid noteId) => _pendingCloudUploads.ContainsKey(noteId);
+
+        private readonly record struct TargetScopeUploadOutcome(
+            bool Succeeded,
+            bool AuthorizationDenied,
+            string? ErrorMessage);
+
         private void LogCloudError(string context, Exception ex)
         {
             var formatted = $"{context}: {FirebaseSecurityHelper.FormatSafeError(ex)}";
@@ -66,14 +78,26 @@ namespace Portal_Studenta.Services
             }
 
             NoteSharingMode oldScope;
+            string oldSharedGroupCode;
+            string oldAuthorAlbum;
             var effectiveGroupCode = normalizedGroupCode;
             lock (_notes)
             {
                 oldScope = note.SharingMode;
+                oldSharedGroupCode = note.SharedGroupCode ?? string.Empty;
+                oldAuthorAlbum = note.AuthorAlbum ?? string.Empty;
                 note.SharingMode = newScope;
                 note.SharedGroupCode = newScope == NoteSharingMode.SharedWithAll ? effectiveGroupCode : string.Empty;
+                if (newScope == NoteSharingMode.SharedWithAll &&
+                    string.IsNullOrWhiteSpace(note.AuthorAlbum) &&
+                    !string.IsNullOrWhiteSpace(albumNumber))
+                {
+                    note.AuthorAlbum = albumNumber.Trim();
+                }
                 note.UpdatedAt = DateTime.UtcNow;
             }
+
+            LastCloudSyncError = null;
 
             if (oldScope != newScope)
             {
@@ -92,9 +116,46 @@ namespace Portal_Studenta.Services
                 if (IsDisposed) return true;
 
                 var cloudSnapshot = CaptureNoteSnapshot(note.Id) ?? CloneNote(note);
-                bool targetUploadSucceeded = await UploadNoteForTargetScopeAsync(firebaseService, cloudSnapshot, albumNumber, effectiveGroupCode);
+                var uploadOutcome = await UploadNoteForTargetScopeAsync(firebaseService, cloudSnapshot, albumNumber, effectiveGroupCode);
 
-                if (oldScope != cloudSnapshot.SharingMode && (cloudSnapshot.SharingMode == NoteSharingMode.LocalOnly || targetUploadSucceeded))
+                if (uploadOutcome.AuthorizationDenied)
+                {
+                    Note? rollbackSnapshot;
+                    lock (_notes)
+                    {
+                        note.SharingMode = oldScope;
+                        note.SharedGroupCode = oldSharedGroupCode;
+                        note.AuthorAlbum = oldAuthorAlbum;
+                        var existing = _notes.FirstOrDefault(n => n.Id == note.Id);
+                        if (existing != null)
+                        {
+                            existing.SharingMode = oldScope;
+                            existing.SharedGroupCode = oldSharedGroupCode;
+                            existing.AuthorAlbum = oldAuthorAlbum;
+                            rollbackSnapshot = CloneNote(existing);
+                        }
+                        else
+                        {
+                            rollbackSnapshot = CloneNote(note);
+                        }
+                    }
+
+                    await RemovePendingCloudUploadAsync(note.Id);
+                    if (_pendingCloudUploads.IsEmpty)
+                    {
+                        _hasPendingLocalSyncChanges = false;
+                    }
+                    await PersistNoteToDbAsync(rollbackSnapshot);
+
+                    LastCloudSyncError = uploadOutcome.ErrorMessage;
+                    if (!IsDisposed)
+                    {
+                        OnNotesChanged?.Invoke();
+                    }
+                    return false;
+                }
+
+                if (oldScope != cloudSnapshot.SharingMode && (cloudSnapshot.SharingMode == NoteSharingMode.LocalOnly || uploadOutcome.Succeeded))
                 {
                     await CleanupPreviousCloudScopeAsync(firebaseService, oldScope, cloudSnapshot, albumNumber, normalizedGroupCode);
                 }
@@ -116,7 +177,7 @@ namespace Portal_Studenta.Services
             return true;
         }
 
-        private async Task<bool> UploadNoteForTargetScopeAsync(
+        private async Task<TargetScopeUploadOutcome> UploadNoteForTargetScopeAsync(
             IFirebaseNoteSync firebaseService,
             Note cloudSnapshot,
             string? albumNumber,
@@ -127,7 +188,7 @@ namespace Portal_Studenta.Services
                 if (string.IsNullOrWhiteSpace(albumNumber))
                 {
                     Console.WriteLine("[NoteService] ChangeNoteSharingModeAsync user cloud skipped: missing user UID/album.");
-                    return false;
+                    return new TargetScopeUploadOutcome(false, false, null);
                 }
 
                 try
@@ -135,12 +196,17 @@ namespace Portal_Studenta.Services
                     await firebaseService.SyncNoteToCloudAsync(albumNumber, cloudSnapshot);
                     await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, cloudSnapshot);
                     await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
-                    return true;
+                    return new TargetScopeUploadOutcome(true, false, null);
                 }
                 catch (Exception ex)
                 {
                     LogCloudError("[NoteService] ChangeNoteSharingModeAsync user cloud upload error", ex);
-                    return false;
+                    if (FirebaseSecurityHelper.IsAuthorizationDeniedError(ex))
+                    {
+                        await RemovePendingCloudUploadAsync(cloudSnapshot.Id);
+                        return new TargetScopeUploadOutcome(false, true, FirebaseSecurityHelper.FormatSafeError(ex));
+                    }
+                    return new TargetScopeUploadOutcome(false, false, FirebaseSecurityHelper.FormatSafeError(ex));
                 }
             }
 
@@ -151,16 +217,21 @@ namespace Portal_Studenta.Services
                     await firebaseService.ShareNoteToGroupLobbyAsync(effectiveGroupCode, cloudSnapshot);
                     await UploadNoteAttachmentsToCloudAsync(firebaseService, albumNumber, effectiveGroupCode, cloudSnapshot);
                     await RemovePendingCloudUploadIfUnchangedAsync(cloudSnapshot);
-                    return true;
+                    return new TargetScopeUploadOutcome(true, false, null);
                 }
                 catch (Exception ex)
                 {
                     LogCloudError("[NoteService] ChangeNoteSharingModeAsync group cloud upload error", ex);
-                    return false;
+                    if (FirebaseSecurityHelper.IsAuthorizationDeniedError(ex))
+                    {
+                        await RemovePendingCloudUploadAsync(cloudSnapshot.Id);
+                        return new TargetScopeUploadOutcome(false, true, FirebaseSecurityHelper.FormatSafeError(ex));
+                    }
+                    return new TargetScopeUploadOutcome(false, false, FirebaseSecurityHelper.FormatSafeError(ex));
                 }
             }
 
-            return true;
+            return new TargetScopeUploadOutcome(true, false, null);
         }
 
         private async Task CleanupPreviousCloudScopeAsync(
@@ -280,6 +351,15 @@ namespace Portal_Studenta.Services
             catch (Exception ex)
             {
                 LogCloudError("[NoteService] SyncSingleNoteToCloudAsync error", ex);
+                if (FirebaseSecurityHelper.IsAuthorizationDeniedError(ex))
+                {
+                    await RemovePendingCloudUploadAsync(initialSnapshot.Id);
+                    if (_pendingCloudUploads.IsEmpty)
+                    {
+                        _hasPendingLocalSyncChanges = false;
+                    }
+                    LastCloudSyncError = FirebaseSecurityHelper.FormatSafeError(ex);
+                }
             }
             finally
             {
@@ -599,6 +679,11 @@ namespace Portal_Studenta.Services
                     catch (Exception ex)
                     {
                         LogCloudError("[NoteService] Pending user upload error", ex);
+                        if (FirebaseSecurityHelper.IsAuthorizationDeniedError(ex))
+                        {
+                            await DowngradeDeniedMissingNoteToLocalOnlyAsync(localNote.Id);
+                            changed = true;
+                        }
                     }
                 }
                 else
@@ -725,6 +810,10 @@ namespace Portal_Studenta.Services
                     catch (Exception ex)
                     {
                         LogCloudError("[NoteService] Pending group update error", ex);
+                        if (FirebaseSecurityHelper.IsAuthorizationDeniedError(ex))
+                        {
+                            await RemovePendingCloudUploadAsync(localMatch.Id);
+                        }
                     }
                 }
                 else if (localUtc == groupUtc && localMatch.SharingMode == NoteSharingMode.SharedWithAll)
@@ -774,6 +863,11 @@ namespace Portal_Studenta.Services
                     catch (Exception ex)
                     {
                         LogCloudError("[NoteService] Pending group upload error", ex);
+                        if (FirebaseSecurityHelper.IsAuthorizationDeniedError(ex))
+                        {
+                            await DowngradeDeniedMissingNoteToLocalOnlyAsync(localNote.Id);
+                            changed = true;
+                        }
                     }
                 }
                 else
@@ -785,6 +879,70 @@ namespace Portal_Studenta.Services
             }
 
             return changed;
+        }
+
+        private async Task DowngradeDeniedMissingNoteToLocalOnlyAsync(Guid noteId)
+        {
+            Note? snapshot = null;
+            lock (_notes)
+            {
+                var existing = _notes.FirstOrDefault(n => n.Id == noteId);
+                if (existing != null)
+                {
+                    existing.SharingMode = NoteSharingMode.LocalOnly;
+                    existing.SharedGroupCode = string.Empty;
+                    snapshot = CloneNote(existing);
+                }
+            }
+
+            await RemovePendingCloudUploadAsync(noteId);
+            if (_pendingCloudUploads.IsEmpty)
+            {
+                _hasPendingLocalSyncChanges = false;
+            }
+            if (snapshot != null)
+            {
+                await PersistNoteToDbAsync(snapshot);
+            }
+        }
+
+        /// <summary>
+        /// Propaguje trwałe usunięcie notatki do właściwej przestrzeni chmurowej zgodnie z trybem udostępniania.
+        /// Notatki <see cref="NoteSharingMode.LocalOnly"/> nigdy nie wysyłają tombstone'ów do chmury,
+        /// a tombstone grupowy jest zapisywany wyłącznie dla notatek <see cref="NoteSharingMode.SharedWithAll"/>.
+        /// </summary>
+        public async Task PropagatePermanentDeleteToCloudAsync(
+            Note? deletedNote,
+            IFirebaseNoteSync? firebaseService,
+            string? albumNumber,
+            string? groupCode)
+        {
+            if (deletedNote == null || firebaseService == null) return;
+
+            if (deletedNote.SharingMode == NoteSharingMode.LocalOnly)
+            {
+                return;
+            }
+
+            if (deletedNote.SharingMode == NoteSharingMode.BetweenDevices)
+            {
+                if (!string.IsNullOrWhiteSpace(albumNumber))
+                {
+                    await firebaseService.DeleteNoteFromCloudAsync(albumNumber, deletedNote.Id);
+                }
+                return;
+            }
+
+            if (deletedNote.SharingMode == NoteSharingMode.SharedWithAll)
+            {
+                var targetGroup = !string.IsNullOrWhiteSpace(groupCode)
+                    ? groupCode
+                    : deletedNote.SharedGroupCode;
+                if (!string.IsNullOrWhiteSpace(targetGroup))
+                {
+                    await firebaseService.UnshareNoteFromGroupLobbyAsync(targetGroup, deletedNote.Id);
+                }
+            }
         }
 
         private static Dictionary<Guid, Note> DeduplicateNotesById(IEnumerable<Note>? notes)

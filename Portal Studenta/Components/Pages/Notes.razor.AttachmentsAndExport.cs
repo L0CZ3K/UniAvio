@@ -452,7 +452,15 @@ public partial class Notes
             if (result != null)
             {
                 using var stream = await result.OpenReadAsync();
-                await NoteService.AddAttachmentAsync(activeNote.Id, stream, result.FileName, result.ContentType ?? "application/pdf");
+                var addedAtt = await NoteService.AddAttachmentAsync(activeNote.Id, stream, result.FileName, result.ContentType ?? "application/pdf");
+                if (addedAtt != null && addedAtt.SizeBytes > NoteService.MaxCloudAttachmentBytes)
+                {
+                    Layout?.ShowToast(
+                        CurrentLang == "en-US"
+                            ? "PDF attached locally. Files over 4 MB are not synced to the cloud."
+                            : "Dodano PDF lokalnie. Pliki powyżej 4 MB nie są synchronizowane z chmurą.",
+                        Portal_Studenta.Components.Layout.MainLayout.ToastType.Warning);
+                }
                 SyncNoteIfCloudEnabled(activeNote);
                 await LoadThumbnailsForActiveNoteAsync();
                 await InvokeAsync(StateHasChanged);

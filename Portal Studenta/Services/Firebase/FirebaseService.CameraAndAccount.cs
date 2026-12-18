@@ -193,31 +193,19 @@ namespace Portal_Studenta.Services
 
             try
             {
-                // 1. Sprawdź, czy użytkownik ma grupę i zaktualizuj grupę
-                var mem = await GetUserMembershipAsync(sAlbum);
-                if (mem != null && !string.IsNullOrWhiteSpace(mem.GroupCode))
+                // 1. Sprawdź, czy użytkownik ma grupę i zaktualizuj ją z sukcesją OwnerId w odizolowanym try-catch,
+                // aby ewentualny błąd po stronie grupy nigdy nie zablokował usunięcia danych prywatnych (RODO)
+                try
                 {
-                    var resolvedCode = await ResolveGroupCodeAsync(mem.GroupCode);
-                    var group = await GetGroupAsync(resolvedCode);
-                    if (group != null)
+                    var mem = await GetUserMembershipAsync(sAlbum);
+                    if (mem != null && !string.IsNullOrWhiteSpace(mem.GroupCode))
                     {
-                        if (!string.IsNullOrEmpty(group.OwnerId) && group.OwnerId.Trim().Equals(sAlbum, StringComparison.OrdinalIgnoreCase))
-                        {
-                            await DeleteGroupAsync(resolvedCode);
-                        }
-                        else
-                        {
-                            group.NormalizeRolesFromCloud();
-                            var rolesToRemove = new List<string> { sAlbum };
-                            if (!string.IsNullOrWhiteSpace(secondaryId)) rolesToRemove.Add(secondaryId.Trim());
-                            bool modified = group.RemoveMemberFromAllRoles(rolesToRemove);
-                            if (modified)
-                            {
-                                await _firebase.Child("groups").Child(resolvedCode).PatchAsync(group);
-                                await DeleteEmptyRoleMapNodesAsync(resolvedCode, group);
-                            }
-                        }
+                        await ExecuteGroupDepartureInCloudAsync(sAlbum, secondaryId, mem.GroupCode);
                     }
+                }
+                catch (Exception groupEx)
+                {
+                    Console.WriteLine($"[FirebaseService] Błąd aktualizacji grupy podczas usuwania konta: {FormatFirebaseError(groupEx)}");
                 }
 
                 // 2. Usuń wszystkie dane prywatne użytkownika pod users/{auth.uid}

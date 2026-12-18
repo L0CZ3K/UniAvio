@@ -81,28 +81,42 @@ public partial class Notes
                 return;
             }
 
+            if (bytes == null || bytes.Length == 0 || !WhiteboardImageOptimizer.HasValidImageSignature(bytes))
             {
-                var fileName = $"tablica_{DateTime.Now:yyyyMMdd_HHmmss}.jpg";
+                Console.WriteLine("[Notes] Odrzucono zdalne zdjęcie: nieprawidłowa sygnatura pliku obrazu.");
+                return;
+            }
+
+            var resolvedExt = NoteService.ResolveSafeExtension(null, contentType);
+            if (string.IsNullOrEmpty(resolvedExt) || string.Equals(resolvedExt, ".pdf", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine($"[Notes] Odrzucono zdalne zdjęcie: nieobsługiwane rozszerzenie dla MIME {contentType}");
+                return;
+            }
+
+            {
+                var targetNote = activeNote;
+                var fileName = $"tablica_{DateTime.Now:yyyyMMdd_HHmmss}{resolvedExt}";
                 string? dataUri = null;
                 string? attachmentId = null;
 
                 await Task.Run(async () =>
                 {
                     using var ms = new MemoryStream(bytes);
-                    // Zdjęcie z telefonu zostało już zoptymalizowane — zapis bezpośredni w <1ms
-                    var savedAtt = await NoteService.AddAttachmentAsync(activeNote.Id, ms, fileName, contentType, alreadyOptimized: true);
+                    // Zdjęcie z telefonu zostało już zoptymalizowane — zapis bezpośredni z wymuszoną walidacją magic bytes
+                    var savedAtt = await NoteService.AddAttachmentAsync(targetNote.Id, ms, fileName, contentType, alreadyOptimized: true);
                     if (savedAtt != null)
                     {
                         attachmentId = savedAtt.Id;
                         var base64 = Convert.ToBase64String(bytes);
                         dataUri = $"data:{contentType};base64,{base64}";
-                        lock (activeNote)
+                        lock (targetNote)
                         {
-                            var attList = activeNote.Attachments;
+                            var attList = targetNote.Attachments;
                             if (!attList.Any(a => a.Id == savedAtt.Id))
                             {
                                 attList.Add(savedAtt);
-                                activeNote.Attachments = attList;
+                                targetNote.Attachments = attList;
                             }
                         }
                     }
@@ -112,7 +126,37 @@ public partial class Notes
                 {
                     await InvokeAsync(async () =>
                     {
-                        await JS.InvokeVoidAsync("notesEditor.insertInlineImage", attachmentId, dataUri, fileName);
+                        bool inserted = false;
+                        try
+                        {
+                            if (!isJsInitialized && dotNetHelper != null && activeNote != null)
+                            {
+                                await JS.InvokeVoidAsync("notesEditor.init", editorElementRef, dotNetHelper, activeNote.Id.ToString());
+                                isJsInitialized = true;
+                            }
+
+                            inserted = await JS.InvokeAsync<bool>("notesEditor.insertInlineImage", attachmentId, dataUri, fileName);
+                        }
+                        catch (Exception jsEx)
+                        {
+                            Console.WriteLine($"[Notes] Remote camera insertInlineImage JS fallback: {jsEx.Message}");
+                            inserted = false;
+                        }
+
+                        if (!inserted)
+                        {
+                            var encodedAlt = System.Net.WebUtility.HtmlEncode(fileName);
+                            targetNote.Content = (targetNote.Content ?? string.Empty) +
+                                                 $"<p><img data-attachment-id=\"{attachmentId}\" class=\"note-inline-image\" alt=\"{encodedAlt}\" /></p><p><br></p>";
+                            await NoteService.SaveNoteAsync(targetNote);
+                            if (activeNote?.Id == targetNote.Id)
+                            {
+                                lastLoadedNoteId = null;
+                            }
+                        }
+
+                        SyncNoteIfCloudEnabled(targetNote);
+                        await LoadThumbnailsForActiveNoteAsync();
                         isCameraWaiting = false;
                         if (wifiServer != null) wifiServer.IsAcceptingPhotos = showRemoteCameraModal;
                         await BroadcastCameraStateAsync();

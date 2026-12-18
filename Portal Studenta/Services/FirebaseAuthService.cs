@@ -30,6 +30,7 @@ namespace Portal_Studenta.Services
         private readonly Action<string, string?> _storageSet;
         private readonly Action<string> _storageRemove;
         private readonly Func<DateTime> _utcNowProvider;
+        private readonly Func<string> _universityCodeProvider;
 
         private readonly object _stateLock = new();
         private readonly SemaphoreSlim _refreshLock = new(1, 1);
@@ -82,9 +83,27 @@ namespace Portal_Studenta.Services
                 CreateDefaultStorageSet(),
                 CreateDefaultStorageRemove(),
                 () => DateTime.UtcNow,
+                CreateDefaultUniversityCodeProvider(),
                 ownsHttpClient: true)
         {
         }
+
+#if !TEST_PROJECT
+        public FirebaseAuthService(UniversityService universityService)
+            : this(
+                CreateDefaultHttpClient(),
+                CreateDefaultUsosTokenProvider(),
+                () => UsosSecrets.OAuthProxyBaseUrl,
+                () => UsosSecrets.FirebaseWebApiKey,
+                CreateDefaultStorageGet(),
+                CreateDefaultStorageSet(),
+                CreateDefaultStorageRemove(),
+                () => DateTime.UtcNow,
+                CreateDefaultUniversityCodeProvider(universityService),
+                ownsHttpClient: true)
+        {
+        }
+#endif
 
         public FirebaseAuthService(
             HttpClient httpClient,
@@ -94,7 +113,8 @@ namespace Portal_Studenta.Services
             Func<string, string?>? storageGet = null,
             Action<string, string?>? storageSet = null,
             Action<string>? storageRemove = null,
-            Func<DateTime>? utcNowProvider = null)
+            Func<DateTime>? utcNowProvider = null,
+            Func<string>? universityCodeProvider = null)
             : this(
                 httpClient ?? throw new ArgumentNullException(nameof(httpClient)),
                 usosTokenProvider ?? CreateDefaultUsosTokenProvider(),
@@ -104,6 +124,7 @@ namespace Portal_Studenta.Services
                 storageSet ?? CreateDefaultStorageSet(),
                 storageRemove ?? CreateDefaultStorageRemove(),
                 utcNowProvider ?? (() => DateTime.UtcNow),
+                universityCodeProvider ?? CreateDefaultUniversityCodeProvider(),
                 ownsHttpClient: false)
         {
         }
@@ -117,6 +138,7 @@ namespace Portal_Studenta.Services
             Action<string, string?> storageSet,
             Action<string> storageRemove,
             Func<DateTime> utcNowProvider,
+            Func<string> universityCodeProvider,
             bool ownsHttpClient)
         {
             _httpClient = httpClient;
@@ -128,6 +150,7 @@ namespace Portal_Studenta.Services
             _storageSet = storageSet;
             _storageRemove = storageRemove;
             _utcNowProvider = utcNowProvider;
+            _universityCodeProvider = universityCodeProvider;
 
             LoadCachedSession();
         }
@@ -211,6 +234,34 @@ namespace Portal_Studenta.Services
             };
 #else
             return _ => { };
+#endif
+        }
+
+        private static Func<string> CreateDefaultUniversityCodeProvider(
+#if !TEST_PROJECT
+            UniversityService? universityService = null
+#endif
+        )
+        {
+#if !TEST_PROJECT
+            return () =>
+            {
+                try
+                {
+                    var code = universityService != null
+                        ? universityService.GetSelectedUniversity().Code
+                        : Microsoft.Maui.Storage.Preferences.Default.Get("selected_university_code", UniversityHealthLogic.AvailableUniversities[0].Code);
+                    return string.IsNullOrWhiteSpace(code)
+                        ? UniversityHealthLogic.AvailableUniversities[0].Code.ToLowerInvariant()
+                        : code.Trim().ToLowerInvariant();
+                }
+                catch
+                {
+                    return UniversityHealthLogic.AvailableUniversities[0].Code.ToLowerInvariant();
+                }
+            };
+#else
+            return () => UniversityHealthLogic.AvailableUniversities[0].Code.ToLowerInvariant();
 #endif
         }
 
@@ -443,7 +494,13 @@ namespace Portal_Studenta.Services
                     return null;
                 }
 
-                return await ExchangeUsosTokensAsync(usosToken, usosSecret).ConfigureAwait(false);
+                var activeUniversityCode = (_universityCodeProvider() ?? string.Empty).Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(activeUniversityCode))
+                {
+                    activeUniversityCode = UniversityHealthLogic.AvailableUniversities[0].Code.ToLowerInvariant();
+                }
+
+                return await ExchangeUsosTokensAsync(usosToken, usosSecret, activeUniversityCode).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

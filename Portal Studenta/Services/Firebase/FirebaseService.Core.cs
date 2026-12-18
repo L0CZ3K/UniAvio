@@ -398,7 +398,7 @@ namespace Portal_Studenta.Services
                     cancellationToken.ThrowIfCancellationRequested();
                     try
                     {
-                        var mem = await GetUserMembershipAsync(entry.AlbumNumber);
+                        var mem = await GetVerifiedUserMembershipAsync(entry.AlbumNumber);
                         entry.OnUpdated?.Invoke(mem);
                     }
                     catch (OperationCanceledException)

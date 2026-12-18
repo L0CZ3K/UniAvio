@@ -171,7 +171,7 @@
                         <button type="button" class="toolbar-tool-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="PickWhiteboardPhotoAsync" title="Dodaj zdjęcie z galerii">
                             🖼️
                         </button>
-                        <button type="button" class="toolbar-tool-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="PickDocumentAsync" title="Załącz dokument PDF">
+                        <button type="button" class="toolbar-tool-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="PickDocumentAsync" title='@(CurrentLang == "en-US" ? "Attach PDF document (cloud sync limit: 4 MB)" : "Załącz dokument PDF (synchronizacja z chmurą do 4 MB)")'>
                             📎
                         </button>
                         <button type="button" class="toolbar-tool-btn desktop-only-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="StartRemoteCameraSessionAsync" title="Aparat zdalny: Zrób zdjęcie telefonem (Skrót: Cmd+Shift+C)">
@@ -249,7 +249,15 @@
                                 <span class="attachment-chip-icon">📄</span>
                                 <div class="attachment-chip-details">
                                     <span class="attachment-chip-name" title="@att.FileName">@att.FileName</span>
-                                    <span class="attachment-chip-size">@WhiteboardImageOptimizer.FormatBytes(att.SizeBytes)</span>
+                                    <span class="attachment-chip-size">
+                                        @WhiteboardImageOptimizer.FormatBytes(att.SizeBytes)
+                                        @if (att.SizeBytes > NoteService.MaxCloudAttachmentBytes)
+                                        {
+                                            <span title='@(CurrentLang == "en-US" ? "Files over 4 MB are stored on this device only and are not synced to the cloud." : "Pliki powyżej 4 MB są przechowywane wyłącznie na tym urządzeniu i nie są synchronizowane z chmurą.")' style="color: var(--warning-color, #f59e0b); font-weight: 700; margin-left: 4px;">
+                                                • @(CurrentLang == "en-US" ? "Local only (> 4 MB)" : "Tylko lokalnie (> 4 MB)")
+                                            </span>
+                                        }
+                                    </span>
                                 </div>
                                 @if (canEditActive)
                                 {

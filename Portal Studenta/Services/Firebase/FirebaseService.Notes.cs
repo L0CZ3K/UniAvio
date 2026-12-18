@@ -57,9 +57,12 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode) || note == null) return;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
+                await SyncMembershipIfGroupRedirectedAsync(groupCode, sGroup);
                 var sNoteId = SanitizeKey(note.Id.ToString());
                 var safeNote = CreateCloudSafeNoteCopy(note);
+                safeNote.SharedGroupCode = sGroup;
                 await _firebase.Child("groups").Child(sGroup).Child("shared_notes").Child(sNoteId).PutAsync(safeNote);
                 await _firebase.Child("groups").Child(sGroup).Child("deleted_notes").Child(sNoteId).DeleteAsync();
                 await _firebase.Child("groups").Child(sGroup).Child("shared_notes_meta").Child("lastModifiedTicks").PutAsync(DateTime.UtcNow.Ticks);
@@ -76,11 +79,13 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode)) return;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
+                await SyncMembershipIfGroupRedirectedAsync(groupCode, sGroup);
                 var sNoteId = SanitizeKey(noteId.ToString());
-                await _firebase.Child("groups").Child(sGroup).Child("shared_notes").Child(sNoteId).DeleteAsync();
                 await _firebase.Child("groups").Child(sGroup).Child("shared_note_attachments").Child(sNoteId).DeleteAsync();
                 await _firebase.Child("groups").Child(sGroup).Child("deleted_notes").Child(sNoteId).PutAsync(new FirebaseNoteTombstone());
+                await _firebase.Child("groups").Child(sGroup).Child("shared_notes").Child(sNoteId).DeleteAsync();
                 await _firebase.Child("groups").Child(sGroup).Child("shared_notes_meta").Child("lastModifiedTicks").PutAsync(DateTime.UtcNow.Ticks);
             }
             catch (Exception ex)
@@ -95,7 +100,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode)) return 0;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
                 return await _firebase.Child("groups").Child(sGroup).Child("shared_notes_meta").Child("lastModifiedTicks").OnceSingleAsync<long>();
             }
             catch
@@ -109,7 +115,9 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode) || payload == null || string.IsNullOrWhiteSpace(payload.Id)) return;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
+                await SyncMembershipIfGroupRedirectedAsync(groupCode, sGroup);
                 var sNoteId = SanitizeKey(noteId.ToString());
                 var sAttId = SanitizeKey(payload.Id);
                 await _firebase.Child("groups").Child(sGroup).Child("shared_note_attachments").Child(sNoteId).Child(sAttId).PutAsync(payload);
@@ -126,7 +134,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(attachmentId)) return null;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
                 var sNoteId = SanitizeKey(noteId.ToString());
                 var sAttId = SanitizeKey(attachmentId);
                 return await _firebase.Child("groups").Child(sGroup).Child("shared_note_attachments").Child(sNoteId).Child(sAttId).OnceSingleAsync<CloudNoteAttachmentPayload>();
@@ -143,7 +152,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode)) return new HashSet<Guid>();
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
                 var deleted = await _firebase.Child("groups").Child(sGroup).Child("deleted_notes").OnceAsync<FirebaseNoteTombstone>();
                 return ExtractRecentDeletedNoteIds(deleted);
             }
@@ -159,7 +169,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode)) return new List<Note>();
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
                 var notes = await _firebase.Child("groups").Child(sGroup).Child("shared_notes").OnceAsync<Note>();
                 var list = notes?.Select(n => n.Object).Where(n => n != null).ToList() ?? new List<Note>();
                 foreach (var item in list)

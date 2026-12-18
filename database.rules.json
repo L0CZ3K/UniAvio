@@ -208,6 +208,7 @@
         "AdminMap": {
           ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true)",
           "$uid": {
+            ".write": "auth != null && auth.uid == $uid && !newData.exists()",
             ".validate": "newData.isBoolean()"
           }
         },
@@ -218,7 +219,7 @@
         },
         "shared_notes_meta": {
           ".read": "auth != null",
-          ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+          ".write": "auth != null && (root.child('users').child(auth.uid).child('membership').child('GroupCode').val() == $groupCode || root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           "lastModifiedTicks": {
             ".validate": "newData.isNumber()"
           }
@@ -297,9 +298,10 @@
         },
         "shared_notes": {
           ".read": "auth != null",
+          ".write": "!data.exists() && auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           "$noteId": {
             ".read": "auth != null",
-            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('membership').child('GroupCode').val() == $groupCode || root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true) && ((!data.exists() && newData.exists() && newData.child('AuthorAlbum').val() == auth.uid) || (data.exists() && newData.exists() && newData.child('AuthorAlbum').val() == data.child('AuthorAlbum').val() && (data.child('AuthorAlbum').val() == auth.uid || data.child('IsReadOnlyForGroup').val() != true || root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)) || (!newData.exists() && (!data.exists() || data.child('AuthorAlbum').val() == auth.uid || data.child('IsReadOnlyForGroup').val() != true || root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)))",
             ".validate": "newData.hasChildren(['Id', 'Title'])",
             "Id": {
               ".validate": "newData.isString() && newData.val().length <= 64"
@@ -325,6 +327,9 @@
             "AuthorAlbum": {
               ".validate": "newData.isString() && newData.val().length <= 64"
             },
+            "IsReadOnlyForGroup": {
+              ".validate": "newData.isBoolean()"
+            },
             "AttachmentsJson": {
               ".validate": "newData.isString() && newData.val().length <= 200000"
             }
@@ -332,9 +337,10 @@
         },
         "shared_note_attachments": {
           ".read": "auth != null",
+          ".write": "!data.exists() && auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           "$noteId": {
             ".read": "auth != null",
-            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('membership').child('GroupCode').val() == $groupCode || root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true) && ((!newData.exists() && !root.child('groups').child($groupCode).child('shared_notes').child($noteId).exists()) || (root.child('groups').child($groupCode).child('shared_notes').child($noteId).exists() && (root.child('groups').child($groupCode).child('shared_notes').child($noteId).child('AuthorAlbum').val() == auth.uid || root.child('groups').child($groupCode).child('shared_notes').child($noteId).child('IsReadOnlyForGroup').val() != true || root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)))",
             "$attachmentId": {
               ".validate": "newData.hasChildren(['Id', 'Base64Data'])",
               "Id": {
@@ -363,9 +369,10 @@
         },
         "deleted_notes": {
           ".read": "auth != null",
+          ".write": "!data.exists() && auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
           "$noteId": {
             ".read": "auth != null",
-            ".write": "auth != null && (root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('membership').child('GroupCode').val() == $groupCode || root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true) && (!root.child('groups').child($groupCode).child('shared_notes').child($noteId).exists() || root.child('groups').child($groupCode).child('shared_notes').child($noteId).child('AuthorAlbum').val() == auth.uid || root.child('groups').child($groupCode).child('shared_notes').child($noteId).child('IsReadOnlyForGroup').val() != true || root.child('groups').child($groupCode).child('OwnerId').val() == auth.uid || root.child('groups').child($groupCode).child('StarostaMap').child(auth.uid).val() == true || root.child('groups').child($groupCode).child('AdminMap').child(auth.uid).val() == true)",
             ".validate": "newData.hasChildren(['DeletedAt'])",
             "DeletedAt": {
               ".validate": "newData.isString() && newData.val().length <= 64"

@@ -305,7 +305,7 @@ namespace Portal_Studenta.Services
 
             if (!coursesObj.TryGetProperty("course_editions", out var editionsDict)) return allEventsJson;
 
-            var tasks = new List<Task<JsonElement>>();
+            var courseEventUrls = new List<string>();
             var allTermNames = editionsDict.EnumerateObject().Select(p => p.Name).ToList();
             // Filtrujemy do maksymalnie 2 najnowszych semestrów (np. 2025Z, 2024L), aby nie odpytywać archiwalnych lat
             var recentTerms = allTermNames.OrderByDescending(x => x).Take(2).ToHashSet();
@@ -325,18 +325,33 @@ namespace Portal_Studenta.Services
                     {
                         int chunkDays = Math.Min(7, remainingDays);
                         var courseEventsUrl = $"services/tt/course_edition?course_id={Uri.EscapeDataString(courseId)}&term_id={Uri.EscapeDataString(termId)}&start={currentStart:yyyy-MM-dd}&days={chunkDays}&fields=type|start_time|end_time|course_id|course_name|classtype_name|room_number|lecturer_ids|building_name|group_number|unit_id";
-                        tasks.Add(apiService.GetAsync<JsonElement>(courseEventsUrl, cancellationToken: cancellationToken));
+                        courseEventUrls.Add(courseEventsUrl);
                         remainingDays -= chunkDays;
                         currentStart = currentStart.AddDays(chunkDays);
                     }
                 }
             }
 
-            var results = await Task.WhenAll(tasks.Select(async t =>
+            using var throttle = new SemaphoreSlim(5, 5);
+            var results = await Task.WhenAll(courseEventUrls.Select(async courseEventsUrl =>
             {
-                try { return await t; }
-                catch (OperationCanceledException) { throw; }
-                catch { return default; }
+                await throttle.WaitAsync(cancellationToken);
+                try
+                {
+                    return await apiService.GetAsync<JsonElement>(courseEventsUrl, cancellationToken: cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    return default;
+                }
+                finally
+                {
+                    throttle.Release();
+                }
             }));
 
             foreach (var evArr in results)
@@ -378,9 +393,12 @@ namespace Portal_Studenta.Services
             var unknownLecIds = lecturerIdsToFetch.Where(id => !string.IsNullOrEmpty(id) && !_lecturersCache.ContainsKey(id)).ToList();
             if (unknownLecIds.Any())
             {
-                var joinedIds = string.Join("|", unknownLecIds);
-                if (!string.IsNullOrEmpty(joinedIds))
+                foreach (var idBatch in unknownLecIds.Chunk(50))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var joinedIds = string.Join("|", idBatch);
+                    if (string.IsNullOrEmpty(joinedIds)) continue;
+
                     try
                     {
                         var lecUrl = $"services/users/users?user_ids={joinedIds}&fields=id|first_name|last_name|titles";

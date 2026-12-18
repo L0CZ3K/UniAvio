@@ -4,6 +4,8 @@ namespace Portal_Studenta.Services
 {
     public partial class NoteService
     {
+        public const long MaxCloudAttachmentBytes = 4L * 1024 * 1024;
+
         private static readonly HashSet<string> AllowedAttachmentExtensions = new(StringComparer.OrdinalIgnoreCase)
         {
             ".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif"
@@ -33,7 +35,7 @@ namespace Portal_Studenta.Services
                 var rootWithSep = root + Path.DirectorySeparatorChar;
                 var full = Path.GetFullPath(path);
 
-                var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || OperatingSystem.IsMacCatalyst()
                     ? StringComparison.OrdinalIgnoreCase
                     : StringComparison.Ordinal;
 
@@ -73,7 +75,7 @@ namespace Portal_Studenta.Services
             note.Attachments = sanitized;
         }
 
-        private static string? ResolveSafeExtension(string? fileName, string? contentType)
+        public static string? ResolveSafeExtension(string? fileName, string? contentType)
         {
             var rawExt = (Path.GetExtension(fileName) ?? string.Empty).Trim().ToLowerInvariant();
             if (!string.IsNullOrEmpty(rawExt))
@@ -158,25 +160,73 @@ namespace Portal_Studenta.Services
 
             var isImage = ext is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif";
 
-            if (isImage && !alreadyOptimized)
+            Stream effectiveStream = stream;
+            MemoryStream? RebuiltPrefixedStream = null;
+            byte[] headerBuffer = new byte[16];
+            int headerLen = 0;
+
+            if (isImage)
             {
-                var (mainSize, thumbSize) = await WhiteboardImageOptimizer.OptimizeAndSaveAsync(stream, targetFilePath, thumbFilePath);
-                sizeBytes = mainSize;
-                finalThumbPath = thumbFilePath;
-            }
-            else
-            {
-                // Zapisz bezpośrednio (już zoptymalizowany obraz lub PDF/dokument)
-                using (var outFs = File.Create(targetFilePath))
+                while (headerLen < headerBuffer.Length)
                 {
-                    await stream.CopyToAsync(outFs);
+                    int read = await stream.ReadAsync(headerBuffer.AsMemory(headerLen, headerBuffer.Length - headerLen));
+                    if (read <= 0) break;
+                    headerLen += read;
                 }
-                sizeBytes = new FileInfo(targetFilePath).Length;
-                if (isImage)
+
+                if (!WhiteboardImageOptimizer.HasValidImageSignature(headerBuffer.AsSpan(0, headerLen)))
                 {
-                    File.Copy(targetFilePath, thumbFilePath, true);
+                    Console.WriteLine("[NoteService] AddAttachmentAsync odrzucono plik obrazu bez prawidłowej sygnatury magic bytes.");
+                    return null;
+                }
+
+                if (!alreadyOptimized)
+                {
+                    if (stream.CanSeek)
+                    {
+                        stream.Position -= headerLen;
+                    }
+                    else
+                    {
+                        RebuiltPrefixedStream = new MemoryStream();
+                        await RebuiltPrefixedStream.WriteAsync(headerBuffer.AsMemory(0, headerLen));
+                        await stream.CopyToAsync(RebuiltPrefixedStream);
+                        RebuiltPrefixedStream.Position = 0;
+                        effectiveStream = RebuiltPrefixedStream;
+                    }
+                }
+            }
+
+            try
+            {
+                if (isImage && !alreadyOptimized)
+                {
+                    var (mainSize, thumbSize) = await WhiteboardImageOptimizer.OptimizeAndSaveAsync(effectiveStream, targetFilePath, thumbFilePath);
+                    sizeBytes = mainSize;
                     finalThumbPath = thumbFilePath;
                 }
+                else
+                {
+                    // Zapisz bezpośrednio (zweryfikowany obraz z alreadyOptimized: true lub PDF/dokument)
+                    using (var outFs = File.Create(targetFilePath))
+                    {
+                        if (headerLen > 0)
+                        {
+                            await outFs.WriteAsync(headerBuffer.AsMemory(0, headerLen));
+                        }
+                        await stream.CopyToAsync(outFs);
+                    }
+                    sizeBytes = new FileInfo(targetFilePath).Length;
+                    if (isImage)
+                    {
+                        File.Copy(targetFilePath, thumbFilePath, true);
+                        finalThumbPath = thumbFilePath;
+                    }
+                }
+            }
+            finally
+            {
+                RebuiltPrefixedStream?.Dispose();
             }
 
             var attachment = new NoteAttachment
@@ -299,8 +349,31 @@ namespace Portal_Studenta.Services
 
                     if (!needUserUpload && !needGroupUpload) continue;
 
+                    var skipKey = $"{note.Id}:{att.Id}";
+                    if (_skippedOversizedAttachmentKeys.ContainsKey(skipKey)) continue;
+
+                    var fileLength = new FileInfo(att.LocalPath).Length;
+                    if (fileLength <= 0) continue;
+                    if (fileLength > MaxCloudAttachmentBytes)
+                    {
+                        if (_skippedOversizedAttachmentKeys.TryAdd(skipKey, true))
+                        {
+                            var skipMsg = $"[NoteService] Pominięto synchronizację załącznika '{att.FileName}' przekraczającego limit 4 MB ({WhiteboardImageOptimizer.FormatBytes(fileLength)}).";
+                            if (DiagnosticLogger != null) DiagnosticLogger(skipMsg);
+                            else Console.WriteLine(skipMsg);
+                        }
+                        continue;
+                    }
+
                     var bytes = await File.ReadAllBytesAsync(att.LocalPath);
-                    if (bytes.Length == 0 || bytes.Length > 4 * 1024 * 1024) continue; // Limit 4 MB na pojedynczy załącznik w RTDB
+                    if (bytes.Length == 0 || bytes.Length > MaxCloudAttachmentBytes)
+                    {
+                        if (bytes.Length > MaxCloudAttachmentBytes)
+                        {
+                            _skippedOversizedAttachmentKeys.TryAdd(skipKey, true);
+                        }
+                        continue;
+                    }
 
                     var payload = new CloudNoteAttachmentPayload
                     {

@@ -247,16 +247,25 @@ namespace Portal_Studenta.Services
 
             bool hasChanges = false;
 
-            // 1. Synchronizacja wydarzeń i modyfikacji grupy (Starosta/Admin -> widzą wszyscy w grupie)
+            string userKey = GetCurrentUserKey();
+
+            // 1. Synchronizacja wydarzeń i modyfikacji grupy (Starosta/Admin -> widzą wszyscy w grupie) oraz okresowe potwierdzenie roli
             if (_appState != null && !string.IsNullOrEmpty(_appState.GroupCode))
             {
-                hasChanges |= await SyncGroupEventsAndModsAsync(_appState.GroupCode, cancellationToken);
+                if (!string.IsNullOrEmpty(userKey))
+                {
+                    await _firebaseService.RefreshVerifiedGroupRoleAsync(userKey, _appState);
+                }
+
+                if (!string.IsNullOrEmpty(_appState.GroupCode))
+                {
+                    hasChanges |= await SyncGroupEventsAndModsAsync(_appState.GroupCode, cancellationToken);
+                }
             }
 
             cancellationToken.ThrowIfCancellationRequested();
 
             // 2. Synchronizacja osobistych wydarzeń i modyfikacji (Cross-Device Sync użytkownika)
-            string userKey = GetCurrentUserKey();
             if (!string.IsNullOrEmpty(userKey))
             {
                 hasChanges |= await SyncPersonalEventsAndModsAsync(userKey, cancellationToken);

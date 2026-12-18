@@ -125,7 +125,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode) || poll == null) return false;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
                 if (string.IsNullOrEmpty(poll.Id)) poll.Id = Guid.NewGuid().ToString("N");
                 var sPollId = SanitizeKey(poll.Id);
                 poll.GroupCode = sGroup;
@@ -145,7 +146,9 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(pollId) || optionIndex < 0) return false;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
+                await SyncMembershipIfGroupRedirectedAsync(groupCode, sGroup);
                 var sPollId = SanitizeKey(pollId);
                 var sAlbum = await ResolveCurrentUserUidAsync(albumNumber);
                 if (string.IsNullOrEmpty(sAlbum)) return false;
@@ -169,7 +172,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(pollId)) return false;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
                 var sPollId = SanitizeKey(pollId);
 
                 await _firebase.Child("groups").Child(sGroup).Child("polls").Child(sPollId).Child("IsClosed").PutAsync(true);
@@ -187,7 +191,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(pollId)) return false;
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
                 var sPollId = SanitizeKey(pollId);
 
                 await _firebase.Child("groups").Child(sGroup).Child("polls").Child(sPollId).DeleteAsync();
@@ -205,7 +210,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode)) return new List<GroupPoll>();
             try
             {
-                var sGroup = SanitizeKey(groupCode).ToUpperInvariant();
+                var resolvedGroup = await ResolveGroupCodeAsync(groupCode);
+                var sGroup = SanitizeKey(resolvedGroup).ToUpperInvariant();
                 var list = await _firebase.Child("groups").Child(sGroup).Child("polls").OnceAsync<GroupPoll>();
                 return list
                     .Where(x => x?.Object != null)

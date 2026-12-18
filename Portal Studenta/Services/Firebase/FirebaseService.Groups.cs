@@ -48,6 +48,257 @@ namespace Portal_Studenta.Services
             }
         }
 
+        internal static readonly string[] MigratedGroupChildNodes =
+        {
+            "events",
+            "announcements",
+            "modifications",
+            "polls",
+            "shared_notes",
+            "shared_note_attachments",
+            "shared_notes_meta",
+            "deleted_notes"
+        };
+
+        private readonly record struct GroupFetchStatus(
+            FirebaseGroup? RawGroup,
+            string ResolvedCode,
+            bool SucceededOnline);
+
+        private async Task<string> ResolveGroupCodeStrictOnlineAsync(string groupCode)
+        {
+            if (string.IsNullOrWhiteSpace(groupCode)) return string.Empty;
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string current = SanitizeKey(groupCode).ToUpperInvariant();
+            if (!IsValidGroupCode(current)) return current;
+
+            for (int depth = 0; depth < 10 && visited.Add(current); depth++)
+            {
+                var group = await _firebase.Child("groups").Child(current).OnceSingleAsync<FirebaseGroup>();
+                if (group == null ||
+                    string.IsNullOrEmpty(group.RedirectTo) ||
+                    group.RedirectTo.Equals(current, StringComparison.OrdinalIgnoreCase) ||
+                    !IsValidGroupCode(group.RedirectTo))
+                {
+                    return current;
+                }
+                current = SanitizeKey(group.RedirectTo).ToUpperInvariant();
+            }
+
+            return current;
+        }
+
+        private async Task<GroupFetchStatus> FetchGroupStatusAsync(string groupCode)
+        {
+            if (string.IsNullOrWhiteSpace(groupCode))
+            {
+                return new GroupFetchStatus(null, string.Empty, NetworkStatusHelper.IsInternetAvailable());
+            }
+
+            var normalized = SanitizeKey(groupCode).ToUpperInvariant();
+            if (!NetworkStatusHelper.IsInternetAvailable())
+            {
+                return new GroupFetchStatus(null, normalized, SucceededOnline: false);
+            }
+
+            try
+            {
+                var resolvedCode = await ResolveGroupCodeStrictOnlineAsync(normalized);
+                if (!IsValidGroupCode(resolvedCode))
+                {
+                    return new GroupFetchStatus(null, resolvedCode, SucceededOnline: true);
+                }
+
+                var rawGroup = await _firebase.Child("groups").Child(resolvedCode).OnceSingleAsync<FirebaseGroup>();
+                return new GroupFetchStatus(rawGroup, resolvedCode, SucceededOnline: true);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[FirebaseService] Błąd weryfikacji grupy w chmurze: {FormatFirebaseError(ex)}");
+                return new GroupFetchStatus(null, normalized, SucceededOnline: false);
+            }
+        }
+
+        internal async Task<UserMembership?> GetVerifiedUserMembershipAsync(string albumNumber)
+        {
+            var uid = await ResolveCurrentUserUidAsync(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return null;
+
+            var mem = await GetUserMembershipAsync(uid);
+            if (mem == null || string.IsNullOrWhiteSpace(mem.GroupCode))
+            {
+                return mem;
+            }
+
+            var fetchStatus = await FetchGroupStatusAsync(mem.GroupCode);
+            var resolution = FirebaseGroup.ResolveSessionGroupAndRole(
+                uid,
+                mem,
+                fetchStatus.ResolvedCode,
+                fetchStatus.RawGroup,
+                fetchStatus.SucceededOnline);
+
+            if (resolution.ShouldClearCloudMembership)
+            {
+                try
+                {
+                    await _firebase.Child("users").Child(uid).Child("membership").DeleteAsync();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[FirebaseService] Błąd czyszczenia nieaktualnego członkostwa: {FormatFirebaseError(ex)}");
+                }
+                return null;
+            }
+
+            if (resolution.ShouldUpdateCloudMembership)
+            {
+                await SaveUserMembershipAsync(uid, resolution.EffectiveGroupCode, resolution.VerifiedRole.ToString());
+            }
+
+            mem.GroupCode = resolution.EffectiveGroupCode;
+            mem.Role = resolution.VerifiedRole.ToString();
+            mem.IsRoleVerifiedAgainstGroup = fetchStatus.RawGroup != null;
+            return mem;
+        }
+
+        public async Task RefreshVerifiedGroupRoleAsync(string? albumNumber, AppState appState)
+        {
+            if (appState == null || string.IsNullOrWhiteSpace(appState.GroupCode) || !NetworkStatusHelper.IsInternetAvailable())
+            {
+                return;
+            }
+
+            var uid = await ResolveCurrentUserUidAsync(albumNumber);
+            if (string.IsNullOrEmpty(uid)) return;
+
+            var fetchStatus = await FetchGroupStatusAsync(appState.GroupCode);
+            if (fetchStatus.RawGroup != null)
+            {
+                var verifiedRole = fetchStatus.RawGroup.GetVerifiedRole(uid);
+                if (!string.Equals(appState.GroupCode, fetchStatus.ResolvedCode, StringComparison.Ordinal))
+                {
+                    appState.SetGroupCode(fetchStatus.ResolvedCode);
+                }
+                if (appState.Role != verifiedRole)
+                {
+                    appState.SetUserRole(verifiedRole);
+                }
+            }
+            else if (fetchStatus.SucceededOnline)
+            {
+                appState.SetGroupCode("");
+                appState.SetUserRole(UserRole.Student);
+                try
+                {
+                    await _firebase.Child("users").Child(uid).Child("membership").DeleteAsync();
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private async Task SyncMembershipIfGroupRedirectedAsync(string originalGroupCode, string resolvedGroupCode)
+        {
+            if (string.IsNullOrWhiteSpace(originalGroupCode) || string.IsNullOrWhiteSpace(resolvedGroupCode)) return;
+            var normalizedInput = SanitizeKey(originalGroupCode).ToUpperInvariant();
+            if (string.Equals(resolvedGroupCode, normalizedInput, StringComparison.OrdinalIgnoreCase) || !IsValidGroupCode(resolvedGroupCode))
+            {
+                return;
+            }
+
+            try
+            {
+                var uid = await ResolveCurrentUserUidAsync();
+                if (!string.IsNullOrEmpty(uid))
+                {
+                    var mem = await GetUserMembershipAsync(uid);
+                    if (mem != null && string.Equals(mem.GroupCode, normalizedInput, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var rawGroup = await _firebase.Child("groups").Child(resolvedGroupCode).OnceSingleAsync<FirebaseGroup>();
+                        var roleStr = rawGroup != null ? rawGroup.GetVerifiedRole(uid).ToString() : "Student";
+                        await SaveUserMembershipAsync(uid, resolvedGroupCode, roleStr);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private async Task ExecuteGroupDepartureInCloudAsync(string uid, string? secondaryId, string? rawGroupCode)
+        {
+            if (string.IsNullOrWhiteSpace(rawGroupCode)) return;
+
+            string resolvedCode = SanitizeKey(rawGroupCode).ToUpperInvariant();
+            try
+            {
+                resolvedCode = await ResolveGroupCodeAsync(resolvedCode);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[FirebaseService] Błąd rozwiązywania kodu grupy przy jej opuszczaniu: {FormatFirebaseError(ex)}");
+            }
+
+            if (!IsValidGroupCode(resolvedCode)) return;
+
+            GroupDeparturePlan? plan = null;
+            FirebaseGroup? group = null;
+            try
+            {
+                group = await _firebase.Child("groups").Child(resolvedCode).OnceSingleAsync<FirebaseGroup>();
+                if (group != null)
+                {
+                    plan = group.ApplyMemberDeparture(uid, secondaryId);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[FirebaseService] Błąd odczytu grupy przy opuszczaniu: {FormatFirebaseError(ex)}");
+            }
+
+            if (plan.HasValue && plan.Value.ShouldDeleteEntireGroup)
+            {
+                try
+                {
+                    await DeleteGroupAsync(resolvedCode);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[FirebaseService] Błąd usuwania opuszczonej grupy: {FormatFirebaseError(ex)}");
+                }
+            }
+
+            if (plan.HasValue && plan.Value.CanPatchGroupAsStarosta && group != null)
+            {
+                try
+                {
+                    await _firebase.Child("groups").Child(resolvedCode).PatchAsync(group);
+                    await DeleteEmptyRoleMapNodesAsync(resolvedCode, group);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[FirebaseService] Błąd aktualizacji ról grupy przy odejściu Starosty: {FormatFirebaseError(ex)}");
+                }
+            }
+
+            // Bezpośrednie usunięcie własnego wpisu z AdminMap/{uid} w osobnym try-catch
+            // (działa dla Admina bez prawa zapisu do tablicy Admins i nie blokuje czyszczenia profilu użytkownika)
+            if (!plan.HasValue || plan.Value.ShouldDeleteOwnAdminMapEntry)
+            {
+                try
+                {
+                    await _firebase.Child("groups").Child(resolvedCode).Child("AdminMap").Child(uid).DeleteAsync();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[FirebaseService] Błąd bezpośredniego usuwania wpisu AdminMap: {FormatFirebaseError(ex)}");
+                }
+            }
+        }
+
         public async Task LeaveGroupAsync(string? albumNumber, string? secondaryId = null, string? currentGroupCode = null)
         {
             var uid = await ResolveCurrentUserUidAsync(albumNumber);
@@ -65,49 +316,20 @@ namespace Portal_Studenta.Services
                     }
                 }
 
-                // 2. Jeśli mamy kod grupy, zaktualizuj grupę (usuń ze Starostas, Admins, przekaż OwnerId jeśli potrzebne)
+                // 2. Zaktualizuj grupę w odizolowanych blokach try-catch (bez blokowania usunięcia membership)
                 if (!string.IsNullOrWhiteSpace(currentGroupCode))
                 {
-                    currentGroupCode = currentGroupCode.Trim().ToUpperInvariant();
-                    var group = await GetGroupAsync(currentGroupCode);
-                    if (group != null)
-                    {
-                        group.NormalizeRolesFromCloud();
-                        var roleIds = new List<string> { uid };
-                        if (!string.IsNullOrWhiteSpace(secondaryId)) roleIds.Add(SanitizeKey(secondaryId));
-                        bool modified = group.RemoveMemberFromAllRoles(roleIds);
-
-                        bool wasOwner = !string.IsNullOrEmpty(group.OwnerId) &&
-                                        roleIds.Any(r => group.OwnerId.Trim().Equals(r, StringComparison.OrdinalIgnoreCase));
-                        if (wasOwner)
-                        {
-                            if (group.Starostas != null && group.Starostas.Any())
-                            {
-                                group.OwnerId = group.Starostas.First();
-                                modified = true;
-                            }
-                            else if (group.Admins != null && group.Admins.Any())
-                            {
-                                group.OwnerId = group.Admins.First();
-                                modified = true;
-                            }
-                            else
-                            {
-                                // Brak innych zarządców w grupie – grupa zostaje usunięta
-                                await DeleteGroupAsync(currentGroupCode);
-                                group = null;
-                            }
-                        }
-
-                        if (group != null && modified)
-                        {
-                            await _firebase.Child("groups").Child(currentGroupCode).PatchAsync(group);
-                            await DeleteEmptyRoleMapNodesAsync(currentGroupCode, group);
-                        }
-                    }
+                    await ExecuteGroupDepartureInCloudAsync(uid, secondaryId, currentGroupCode);
                 }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[FirebaseService] Błąd aktualizacji grupy podczas opuszczania: {FormatFirebaseError(ex)}");
+            }
 
-                // 3. Usuń członkostwo wyłącznie pod węzłem users/{auth.uid}/membership
+            // 3. Zawsze usuń członkostwo pod węzłem users/{auth.uid}/membership
+            try
+            {
                 await _firebase.Child("users").Child(uid).Child("membership").DeleteAsync();
             }
             catch (Exception ex)
@@ -168,40 +390,39 @@ namespace Portal_Studenta.Services
                 }
                 else
                 {
-                    var activeGroupCode = await ResolveGroupCodeAsync(membership.GroupCode);
-                    if (activeGroupCode != membership.GroupCode)
+                    var fetchStatus = await FetchGroupStatusAsync(membership.GroupCode);
+                    var resolution = FirebaseGroup.ResolveSessionGroupAndRole(
+                        uid,
+                        membership,
+                        fetchStatus.ResolvedCode,
+                        fetchStatus.RawGroup,
+                        fetchStatus.SucceededOnline);
+
+                    if (resolution.ShouldClearCloudMembership)
                     {
-                        membership.GroupCode = activeGroupCode;
-                        await SaveUserMembershipAsync(uid, activeGroupCode, membership.Role);
-                    }
-
-                    var group = await GetGroupAsync(activeGroupCode);
-                    UserRole targetRole = UserRole.Student;
-                    if (group != null)
-                    {
-                        bool isOwner = !string.IsNullOrEmpty(group.OwnerId) &&
-                            group.OwnerId.Trim().Equals(uid, StringComparison.OrdinalIgnoreCase);
-
-                        bool isStarosta = isOwner || group.HasStarosta(uid);
-                        bool isAdmin = !isStarosta && group.HasAdmin(uid);
-
-                        if (isStarosta) targetRole = UserRole.Starosta;
-                        else if (isAdmin) targetRole = UserRole.Admin;
-                        else targetRole = UserRole.Student;
-
-                        if (membership.Role != targetRole.ToString())
+                        appState.SetGroupCode("");
+                        appState.SetUserRole(UserRole.Student);
+                        try
                         {
-                            membership.Role = targetRole.ToString();
-                            await SaveUserMembershipAsync(uid, activeGroupCode, membership.Role);
+                            await _firebase.Child("users").Child(uid).Child("membership").DeleteAsync();
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[FirebaseService] Błąd czyszczenia nieistniejącej grupy: {FormatFirebaseError(ex)}");
                         }
                     }
-                    else if (Enum.TryParse<UserRole>(membership.Role, out var parsedRole))
+                    else
                     {
-                        targetRole = parsedRole;
-                    }
+                        if (resolution.ShouldUpdateCloudMembership)
+                        {
+                            membership.GroupCode = resolution.EffectiveGroupCode;
+                            membership.Role = resolution.VerifiedRole.ToString();
+                            await SaveUserMembershipAsync(uid, resolution.EffectiveGroupCode, membership.Role);
+                        }
 
-                    appState.SetGroupCode(activeGroupCode);
-                    appState.SetUserRole(targetRole);
+                        appState.SetGroupCode(resolution.EffectiveGroupCode);
+                        appState.SetUserRole(resolution.VerifiedRole);
+                    }
                 }
 
                 // 4. ZAWSZE wykonaj synchronizację zdarzeń planu w chmurze (modyfikacje grupowe i osobiste)
@@ -210,7 +431,7 @@ namespace Portal_Studenta.Services
                     await scheduleService.SyncCloudEventsAsync();
                 }
 
-                // 5. Uruchom reaktywne nasłuchiwanie w czasie rzeczywistym
+                // 5. Uruchom reaktywne nasłuchiwanie w czasie rzeczywistym (rola zawsze potwierdzana względem FirebaseGroup)
                 SubscribeToUserMembership(uid, (updatedMem) =>
                 {
                     try
@@ -223,9 +444,34 @@ namespace Portal_Studenta.Services
                                 appState.SetGroupCode(updatedMem.GroupCode);
                             }
 
-                            if (Enum.TryParse<UserRole>(updatedMem.Role, out var newRole) && appState.Role != newRole)
+                            if (updatedMem.IsRoleVerifiedAgainstGroup)
                             {
-                                appState.SetUserRole(newRole);
+                                var verifiedRole = Enum.TryParse<UserRole>(updatedMem.Role, out var parsed)
+                                    ? parsed
+                                    : UserRole.Student;
+                                if (appState.Role != verifiedRole)
+                                {
+                                    appState.SetUserRole(verifiedRole);
+                                }
+                            }
+                            else
+                            {
+                                // Nigdy nie podnoś roli powyżej Student wyłącznie na podstawie niezweryfikowanego membership/Role
+                                if (appState.Role != UserRole.Student)
+                                {
+                                    appState.SetUserRole(UserRole.Student);
+                                }
+                                _ = Task.Run(async () =>
+                                {
+                                    try
+                                    {
+                                        await RefreshVerifiedGroupRoleAsync(uid, appState);
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        Console.WriteLine($"[FirebaseService] RefreshVerifiedGroupRole error: {FormatFirebaseError(ex)}");
+                                    }
+                                });
                             }
 
                             if (groupChanged && scheduleService != null)
@@ -240,7 +486,7 @@ namespace Portal_Studenta.Services
                         else
                         {
                             // Użytkownik nie ma już grupy w chmurze
-                            if (!string.IsNullOrEmpty(appState.GroupCode))
+                            if (!string.IsNullOrEmpty(appState.GroupCode) || appState.Role != UserRole.Student)
                             {
                                 appState.SetGroupCode("");
                                 appState.SetUserRole(UserRole.Student);
@@ -380,7 +626,8 @@ namespace Portal_Studenta.Services
             try
             {
                 if (string.IsNullOrWhiteSpace(oldCode) || !IsValidGroupCode(newCode)) return ChangeGroupResult.InvalidInput;
-                oldCode = oldCode.Trim().ToUpperInvariant();
+                oldCode = await ResolveGroupCodeAsync(oldCode);
+                if (!IsValidGroupCode(oldCode)) return ChangeGroupResult.InvalidInput;
                 newCode = newCode.Trim().ToUpperInvariant();
                 if (oldCode == newCode) return ChangeGroupResult.Success;
 
@@ -404,8 +651,8 @@ namespace Portal_Studenta.Services
                     return ChangeGroupResult.AlreadyExists;
                 }
 
-                // 3. Skopiuj dane podrzędne (wydarzenia, ogłoszenia, modyfikacje planu, ankiety)
-                foreach (var child in new[] { "events", "announcements", "modifications", "polls" })
+                // 3. Skopiuj dane podrzędne (wydarzenia, ogłoszenia, modyfikacje planu, ankiety oraz wszystkie węzły notatek grupowych)
+                foreach (var child in MigratedGroupChildNodes)
                 {
                     try
                     {

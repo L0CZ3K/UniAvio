@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Firebase.Database;
@@ -149,6 +151,35 @@ namespace Portal_Studenta.Services
 
             var safeMessage = RedactAuthQueryParameters(ex.Message);
             return $"{ex.GetType().Name}: {safeMessage}";
+        }
+
+        /// <summary>
+        /// Rozpoznaje błędy odmowy dostępu / braku autoryzacji (HTTP 401 Unauthorized, HTTP 403 Forbidden lub <see cref="UnauthorizedAccessException"/>),
+        /// dla których nie należy ponawiać automatycznych prób zapisu w pętli synchronizacji.
+        /// </summary>
+        public static bool IsAuthorizationDeniedError(Exception? ex)
+        {
+            for (var current = ex; current != null; current = current.InnerException)
+            {
+                if (current is UnauthorizedAccessException)
+                {
+                    return true;
+                }
+
+                if (current is FirebaseException fbEx &&
+                    (fbEx.StatusCode == HttpStatusCode.Unauthorized || fbEx.StatusCode == HttpStatusCode.Forbidden))
+                {
+                    return true;
+                }
+
+                if (current is HttpRequestException httpEx &&
+                    (httpEx.StatusCode == HttpStatusCode.Unauthorized || httpEx.StatusCode == HttpStatusCode.Forbidden))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

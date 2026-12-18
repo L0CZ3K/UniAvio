@@ -90,7 +90,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
                     var q = searchQuery.Trim();
                     trashed = trashed.Where(n =>
                         (n.Title != null && n.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
-                        (n.Content != null && n.Content.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                        (n.Content != null && NoteHtmlSanitizer.StripHtml(n.Content).Contains(q, StringComparison.OrdinalIgnoreCase)) ||
                         (n.Subject != null && n.Subject.Contains(q, StringComparison.OrdinalIgnoreCase))
                     ).ToList();
                 }
@@ -128,7 +128,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
                 var q = searchQuery.Trim();
                 notes = notes.Where(n =>
                     (n.Title != null && n.Title.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
-                    (n.Content != null && n.Content.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                    (n.Content != null && NoteHtmlSanitizer.StripHtml(n.Content).Contains(q, StringComparison.OrdinalIgnoreCase)) ||
                     (n.Subject != null && n.Subject.Contains(q, StringComparison.OrdinalIgnoreCase))
                 ).ToList();
             }
@@ -552,7 +552,20 @@ public partial class Notes : ComponentBase, IAsyncDisposable
 
         if (!changed)
         {
-            ShowNoGroupForSharedModeToast();
+            if (!HasActiveGroup)
+            {
+                ShowNoGroupForSharedModeToast();
+            }
+            else
+            {
+                Layout?.ShowToast(
+                    CurrentLang == "en-US"
+                        ? "Permission denied while changing note sharing mode."
+                        : "Brak uprawnień do zmiany trybu udostępniania tej notatki.",
+                    MainLayout.ToastType.Error);
+            }
+            RefreshHierarchy();
+            StateHasChanged();
             return;
         }
 
@@ -609,13 +622,12 @@ public partial class Notes : ComponentBase, IAsyncDisposable
 
     private async Task DeleteActiveNote()
     {
-        if (activeNote == null) return;
+        if (activeNote == null || !CanModifyNote(activeNote)) return;
         if (activeNote.IsDeleted)
         {
             await PermanentDeleteActiveNoteAsync();
             return;
         }
-        if (!CanModifyNote(activeNote)) return;
 
         CancelTitleDebounce();
         var noteToTrash = activeNote;
@@ -674,7 +686,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
 
     private async Task PermanentDeleteActiveNoteAsync()
     {
-        if (activeNote == null) return;
+        if (activeNote == null || !CanModifyNote(activeNote)) return;
         CancelTitleDebounce();
         var noteToDelete = activeNote;
         activeNote = null;
@@ -687,10 +699,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
         {
             try
             {
-                if (!string.IsNullOrWhiteSpace(alb))
-                    await FirebaseService.DeleteNoteFromCloudAsync(alb, noteToDelete.Id);
-                if (!string.IsNullOrWhiteSpace(grp))
-                    await FirebaseService.UnshareNoteFromGroupLobbyAsync(grp, noteToDelete.Id);
+                await NoteService.PropagatePermanentDeleteToCloudAsync(noteToDelete, FirebaseService, alb, grp);
             }
             catch (Exception ex)
             {
@@ -715,7 +724,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     private async Task EmptyTrashFolderAsync()
     {
         CancelTitleDebounce();
-        var deletedNotes = await NoteService.EmptyTrashAsync();
+        var deletedNotes = await NoteService.EmptyTrashAsync(CanModifyNote);
         var alb = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber);
         var grp = AppState.GroupCode;
         _ = Task.Run(async () =>
@@ -724,10 +733,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             {
                 try
                 {
-                    if (!string.IsNullOrWhiteSpace(alb))
-                        await FirebaseService.DeleteNoteFromCloudAsync(alb, n.Id);
-                    if (!string.IsNullOrWhiteSpace(grp))
-                        await FirebaseService.UnshareNoteFromGroupLobbyAsync(grp, n.Id);
+                    await NoteService.PropagatePermanentDeleteToCloudAsync(n, FirebaseService, alb, grp);
                 }
                 catch (Exception ex)
                 {
@@ -736,7 +742,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             }
         });
 
-        activeNote = null;
+        activeNote = FilteredNotes.FirstOrDefault();
         lastLoadedNoteId = null;
         RefreshHierarchy();
         StateHasChanged();

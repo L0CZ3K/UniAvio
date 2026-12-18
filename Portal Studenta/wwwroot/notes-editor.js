@@ -138,6 +138,7 @@ window.notesEditor = {
      * Detaches global listeners and clears references when component disposes.
      */
     detach: function () {
+        this.stopWebcamPreview();
         clearTimeout(this.debounceTimer);
         this.debounceTimer = null;
         clearTimeout(this._codeHighlightTimer);
@@ -1651,7 +1652,7 @@ window.notesEditor = {
             this.activeWebcamStream.getTracks().forEach(function (t) { t.stop(); });
             this.activeWebcamStream = null;
         }
-        var video = document.getElementById(videoElementId);
+        var video = document.getElementById(videoElementId || 'notes-webcam-video');
         if (video) {
             video.srcObject = null;
         }
