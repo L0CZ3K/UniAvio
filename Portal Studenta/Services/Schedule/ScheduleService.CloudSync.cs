@@ -43,16 +43,11 @@ namespace Portal_Studenta.Services
             }
         }
 
-        private bool TryClaimLessonNotificationLocked(string key, FirebaseEvent ge, Lesson? matchedLesson)
+        private static string BuildLessonNotificationSignature(string key, bool isCanceled, DateTime start, string? place)
+            => NotificationScheduleLogic.BuildLessonNotificationSignature(key, isCanceled, start, place);
+
+        private bool RecordKnownLessonNotificationSignatureLocked(string signature, bool persist = true)
         {
-            if (_lessons.Count == 0 || matchedLesson == null) return false;
-
-            var effectiveEnd = ge.End != default ? ge.End : matchedLesson.End;
-            if (effectiveEnd <= DateTime.Now) return false;
-
-            var safePlace = (ge.Place ?? string.Empty).Replace(";", ",");
-            var signature = $"{key}|C:{ge.IsCanceled}|S:{ge.Start:yyyyMMddHHmm}|P:{safePlace}";
-
             EnsureKnownLessonNotificationsLoadedLocked();
             if (!_knownLessonNotificationSet.Add(signature)) return false;
 
@@ -64,6 +59,16 @@ namespace Portal_Studenta.Services
                 _knownLessonNotificationSet.Remove(oldest);
             }
 
+            if (persist)
+            {
+                SaveKnownLessonNotificationsLocked();
+            }
+
+            return true;
+        }
+
+        private void SaveKnownLessonNotificationsLocked()
+        {
             try
             {
                 Preferences.Default.Set(KnownLessonNotificationsPrefKey, string.Join(";", _knownLessonNotificationOrder));
@@ -72,11 +77,20 @@ namespace Portal_Studenta.Services
             {
                 Console.WriteLine($"[ScheduleService] Błąd zapisu znanych powiadomień o zajęciach: {ex.Message}");
             }
-
-            return true;
         }
 
-        private bool ProcessGroupEvent(FirebaseEvent ge)
+        private bool TryClaimLessonNotificationLocked(string key, FirebaseEvent ge, Lesson? matchedLesson)
+        {
+            if (_lessons.Count == 0 || matchedLesson == null) return false;
+
+            var effectiveEnd = ge.End != default ? ge.End : matchedLesson.End;
+            if (effectiveEnd <= DateTime.Now) return false;
+
+            var signature = BuildLessonNotificationSignature(key, ge.IsCanceled, ge.Start, ge.Place);
+            return RecordKnownLessonNotificationSignatureLocked(signature, persist: true);
+        }
+
+        private bool ProcessGroupEvent(FirebaseEvent ge, bool suppressNotifications)
         {
             if (ge == null) return false;
 
@@ -96,11 +110,11 @@ namespace Portal_Studenta.Services
 
             if (!_modifications.TryGetValue(key, out var existing))
             {
-                ApplyNewGroupModificationLocked(key, ge, baseDate, matchedLesson);
+                ApplyNewGroupModificationLocked(key, ge, baseDate, matchedLesson, suppressNotifications);
                 return true;
             }
 
-            return UpdateExistingGroupModificationLocked(key, existing, ge, matchedLesson);
+            return UpdateExistingGroupModificationLocked(key, existing, ge, matchedLesson, suppressNotifications);
         }
 
         private static bool IsStarCustomGroupEvent(FirebaseEvent ge)
@@ -145,7 +159,7 @@ namespace Portal_Studenta.Services
             return false;
         }
 
-        private void ApplyNewGroupModificationLocked(string key, FirebaseEvent ge, DateTime baseDate, Lesson? matchedLesson)
+        private void ApplyNewGroupModificationLocked(string key, FirebaseEvent ge, DateTime baseDate, Lesson? matchedLesson, bool suppressNotifications)
         {
             var newMod = new LessonModification
             {
@@ -158,18 +172,30 @@ namespace Portal_Studenta.Services
                 ModifiedEnd = ge.End,
                 ModifiedPlace = ge.Place,
                 HasExam = ge.IsHighPriority,
-                IsTaskOrExamGlobal = ge.IsHighPriority ? true : null,
+                IsExamGlobal = ge.IsHighPriority ? true : null,
                 IsGroupModification = true,
                 GroupCode = _appState?.GroupCode
             };
             _modifications[key] = newMod;
 
-            bool isRoomChanged = !string.IsNullOrEmpty(ge.Place) && !string.IsNullOrEmpty(ge.OriginalPlace) && ge.OriginalPlace != ge.Place;
-            bool isRescheduled = ge.OriginalStart != default && ge.Start != default && ge.Start != ge.OriginalStart;
-            NotifyGroupEventChangeLocked(key, ge, matchedLesson, ge.IsCanceled, isRoomChanged, isRescheduled);
+            if (suppressNotifications)
+            {
+                if (_lessons.Count == 0)
+                {
+                    _deferredColdStartEventKeys.Add(key);
+                }
+            }
+            else
+            {
+                var prevPlace = !string.IsNullOrEmpty(ge.OriginalPlace) ? ge.OriginalPlace : matchedLesson?.OriginalPlace ?? matchedLesson?.Place;
+                var prevStart = ge.OriginalStart != default ? ge.OriginalStart : (matchedLesson != null && matchedLesson.OriginalStart != default ? matchedLesson.OriginalStart : matchedLesson?.Start ?? default);
+                bool isRoomChanged = !string.IsNullOrEmpty(ge.Place) && !string.IsNullOrEmpty(prevPlace) && !string.Equals(prevPlace, ge.Place, StringComparison.Ordinal);
+                bool isRescheduled = prevStart != default && ge.Start != default && ge.Start != prevStart;
+                NotifyGroupEventChangeLocked(key, ge, matchedLesson, ge.IsCanceled, isRoomChanged, isRescheduled);
+            }
         }
 
-        private bool UpdateExistingGroupModificationLocked(string key, LessonModification m, FirebaseEvent ge, Lesson? matchedLesson)
+        private bool UpdateExistingGroupModificationLocked(string key, LessonModification m, FirebaseEvent ge, Lesson? matchedLesson, bool suppressNotifications)
         {
             m.IsGroupModification = true;
             m.GroupCode = _appState?.GroupCode;
@@ -178,28 +204,65 @@ namespace Portal_Studenta.Services
             DateTime? oldStart = m.ModifiedStart;
 
             bool priorityPromoted = ge.IsHighPriority && !m.HasExam;
-            if (m.IsCanceled == ge.IsCanceled && m.CancelReason == ge.Desc && m.ModifiedStart == ge.Start &&
-                m.ModifiedEnd == ge.End && m.ModifiedPlace == ge.Place && !priorityPromoted)
+            bool stateChanged = m.IsCanceled != ge.IsCanceled || m.CancelReason != ge.Desc || m.ModifiedStart != ge.Start ||
+                m.ModifiedEnd != ge.End || m.ModifiedPlace != ge.Place || priorityPromoted;
+
+            if (stateChanged)
             {
-                return false;
+                m.IsCanceled = ge.IsCanceled;
+                if (!string.IsNullOrEmpty(ge.Desc)) m.CancelReason = ge.Desc;
+                m.ModifiedStart = ge.Start;
+                m.ModifiedEnd = ge.End;
+                m.ModifiedPlace = ge.Place;
+                if (priorityPromoted)
+                {
+                    m.HasExam = true;
+                    m.IsExamGlobal = true;
+                }
             }
 
-            m.IsCanceled = ge.IsCanceled;
-            if (!string.IsNullOrEmpty(ge.Desc)) m.CancelReason = ge.Desc;
-            m.ModifiedStart = ge.Start;
-            m.ModifiedEnd = ge.End;
-            m.ModifiedPlace = ge.Place;
-            if (priorityPromoted)
+            if (suppressNotifications)
             {
-                m.HasExam = true;
-                m.IsTaskOrExamGlobal = true;
+                if (stateChanged && _lessons.Count == 0)
+                {
+                    _deferredColdStartEventKeys.Add(key);
+                }
+            }
+            else if (stateChanged)
+            {
+                _deferredColdStartEventKeys.Remove(key);
+                string? effectivePrevPlace = !string.IsNullOrEmpty(oldPlace)
+                    ? oldPlace
+                    : (!string.IsNullOrEmpty(ge.OriginalPlace)
+                        ? ge.OriginalPlace
+                        : (matchedLesson != null && !string.IsNullOrEmpty(matchedLesson.OriginalPlace)
+                            ? matchedLesson.OriginalPlace
+                            : matchedLesson?.Place));
+                DateTime effectivePrevStart = oldStart.HasValue && oldStart.Value != default
+                    ? oldStart.Value
+                    : (ge.OriginalStart != default
+                        ? ge.OriginalStart
+                        : (matchedLesson != null && matchedLesson.OriginalStart != default
+                            ? matchedLesson.OriginalStart
+                            : matchedLesson?.Start ?? default));
+
+                bool isCancelTransition = !wasCanceled && ge.IsCanceled;
+                bool isRoomChanged = !string.IsNullOrEmpty(ge.Place) && !string.IsNullOrEmpty(effectivePrevPlace) && !string.Equals(effectivePrevPlace, ge.Place, StringComparison.Ordinal);
+                bool isRescheduled = ge.Start != default && effectivePrevStart != default && effectivePrevStart != ge.Start;
+
+                NotifyGroupEventChangeLocked(key, ge, matchedLesson, isCancelTransition, isRoomChanged, isRescheduled);
+            }
+            else if (_lessons.Count > 0 && _deferredColdStartEventKeys.Remove(key) && matchedLesson != null)
+            {
+                // Gdy modyfikacja przyszła na starcie przed załadowaniem _lessons, oceniamy ją dokładnie raz po ich wczytaniu.
+                var basePlace = !string.IsNullOrEmpty(ge.OriginalPlace) ? ge.OriginalPlace : matchedLesson.OriginalPlace ?? matchedLesson.Place;
+                var baseStart = ge.OriginalStart != default ? ge.OriginalStart : (matchedLesson.OriginalStart != default ? matchedLesson.OriginalStart : matchedLesson.Start);
+                bool roomDiffFromBase = !string.IsNullOrEmpty(ge.Place) && !string.IsNullOrEmpty(basePlace) && !string.Equals(basePlace, ge.Place, StringComparison.Ordinal);
+                bool startDiffFromBase = ge.Start != default && baseStart != default && baseStart != ge.Start;
+                NotifyGroupEventChangeLocked(key, ge, matchedLesson, ge.IsCanceled, roomDiffFromBase, startDiffFromBase);
             }
 
-            bool isCancelTransition = !wasCanceled && ge.IsCanceled;
-            bool isRoomChanged = !string.IsNullOrEmpty(ge.Place) && oldPlace != null && oldPlace != ge.Place;
-            bool isRescheduled = ge.Start != default && oldStart.HasValue && oldStart.Value != ge.Start;
-            NotifyGroupEventChangeLocked(key, ge, matchedLesson, isCancelTransition, isRoomChanged, isRescheduled);
-            return true;
+            return stateChanged;
         }
 
         private void NotifyGroupEventChangeLocked(
@@ -294,7 +357,7 @@ namespace Portal_Studenta.Services
 
                     if (groupEvents != null)
                     {
-                        changed |= ReconcileGroupEventsLocked(groupEvents);
+                        changed |= ReconcileGroupEventsLocked(groupCode, groupEvents);
                     }
 
                     if (groupMods != null)
@@ -316,17 +379,55 @@ namespace Portal_Studenta.Services
             }
         }
 
-        private bool ReconcileGroupEventsLocked(List<FirebaseEvent> groupEvents)
+        private bool ReconcileGroupEventsLocked(string groupCode, List<FirebaseEvent> groupEvents)
         {
+            var normalizedGroup = FirebaseService.SanitizeKey(groupCode).ToUpperInvariant();
+            string baselineGroup = Preferences.Default.Get(ScheduleBaselineGroupPrefKey, string.Empty);
+            bool isInitialGroupBaseline = !string.Equals(baselineGroup, normalizedGroup, StringComparison.OrdinalIgnoreCase);
+            bool hasLessonsLoaded = _lessons.Count > 0;
+            bool suppressNotifications = isInitialGroupBaseline || !hasLessonsLoaded;
+
             // A + B. Bezpieczne uzgodnienie wydarzeń własnych grupy (STAR) oraz modyfikacji z events
             bool changed = ScheduleLogic.ReconcileGroupCustomEvents(CustomEvents, groupEvents);
 
             foreach (var ge in groupEvents)
             {
                 if (ge == null) continue;
-                if (!IsStarCustomGroupEvent(ge) && ProcessGroupEvent(ge))
+                if (!IsStarCustomGroupEvent(ge) && ProcessGroupEvent(ge, suppressNotifications))
                 {
                     changed = true;
+                }
+            }
+
+            if (isInitialGroupBaseline && hasLessonsLoaded)
+            {
+                _deferredColdStartEventKeys.Clear();
+                EnsureKnownLessonNotificationsLoadedLocked();
+                bool knownChanged = false;
+                foreach (var ge in groupEvents)
+                {
+                    if (ge == null || IsStarCustomGroupEvent(ge)) continue;
+                    var baseDate = ge.OriginalStart != default ? ge.OriginalStart : ge.Start;
+                    var targetGrp = string.IsNullOrWhiteSpace(ge.TargetGroup) ? "ALL" : ge.TargetGroup.Trim();
+                    var key = ScheduleLogic.GetGroupEventLessonKey(ge.Title, ge.Type, baseDate, targetGrp);
+                    var sig = BuildLessonNotificationSignature(key, ge.IsCanceled, ge.Start, ge.Place);
+                    if (RecordKnownLessonNotificationSignatureLocked(sig, persist: false))
+                    {
+                        knownChanged = true;
+                    }
+                }
+                if (knownChanged)
+                {
+                    SaveKnownLessonNotificationsLocked();
+                }
+
+                try
+                {
+                    Preferences.Default.Set(ScheduleBaselineGroupPrefKey, normalizedGroup);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[ScheduleService] Błąd zapisu baseline grupy: {ex.Message}");
                 }
             }
 
@@ -367,20 +468,33 @@ namespace Portal_Studenta.Services
             {
                 var m = kvp.Value;
                 if (m == null) continue;
-                if (m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
+
+                activeGroupModsByKey.TryGetValue(kvp.Key, out var cloudMod);
+                bool hasLegacyPriority = legacyHighPriorityKeys.Contains(kvp.Key);
+
+                if (m.HasExam && m.GetEffectiveIsExamGlobal())
                 {
-                    bool hasActiveCloudTask = activeGroupModsByKey.TryGetValue(kvp.Key, out var cloudMod)
-                                              && (cloudMod.HasExam || cloudMod.HasTask);
-                    bool hasLegacyPriority = legacyHighPriorityKeys.Contains(kvp.Key);
-                    if (!hasActiveCloudTask && !hasLegacyPriority)
+                    bool hasActiveCloudExam = (cloudMod != null && cloudMod.HasExam) || hasLegacyPriority;
+                    if (!hasActiveCloudExam)
                     {
-                        m.ClearTaskOrExam(null);
-                        if (!m.HasActiveModifications())
-                        {
-                            ghostGlobalKeys.Add(kvp.Key);
-                        }
+                        m.ClearTaskOrExam(clearExamOnly: true);
                         changed = true;
                     }
+                }
+
+                if (m.HasTask && m.GetEffectiveIsTaskGlobal())
+                {
+                    bool hasActiveCloudTask = cloudMod != null && cloudMod.HasTask;
+                    if (!hasActiveCloudTask)
+                    {
+                        m.ClearTaskOrExam(clearExamOnly: false);
+                        changed = true;
+                    }
+                }
+
+                if (!m.HasActiveModifications())
+                {
+                    ghostGlobalKeys.Add(kvp.Key);
                 }
             }
 
@@ -403,15 +517,23 @@ namespace Portal_Studenta.Services
                 gm.LessonKey = key;
                 gm.IsGroupModification = true;
                 gm.GroupCode = groupCode;
-                if (!gm.IsTaskOrExamGlobal.HasValue && (gm.HasExam || gm.HasTask))
+                if (gm.HasExam && !gm.IsExamGlobal.HasValue)
                 {
-                    gm.IsTaskOrExamGlobal = true;
+                    gm.IsExamGlobal = true;
+                }
+                if (gm.HasTask && !gm.IsTaskGlobal.HasValue)
+                {
+                    gm.IsTaskGlobal = true;
                 }
 
                 if (!_modifications.TryGetValue(key, out var existingMod))
                 {
                     if (gm.HasActiveModifications())
                     {
+                        if (gm.HasExam && string.IsNullOrEmpty(gm.ExamDetails))
+                        {
+                            gm.ExamDetails = gm.GetEffectiveExamDetails();
+                        }
                         _modifications[key] = gm;
                         changed = true;
                     }
@@ -450,18 +572,32 @@ namespace Portal_Studenta.Services
                     }
                 }
 
-                if (gm.HasExam || gm.HasTask)
+                if (gm.HasExam)
                 {
-                    if (existingMod.HasExam != gm.HasExam
-                        || existingMod.HasTask != gm.HasTask
+                    var cloudExamDetails = gm.GetEffectiveExamDetails();
+                    if (!existingMod.HasExam
+                        || existingMod.ExamDetails != cloudExamDetails
+                        || !existingMod.GetEffectiveIsExamGlobal()
+                        || existingMod.ExamAuthorId != gm.ExamAuthorId)
+                    {
+                        existingMod.HasExam = true;
+                        existingMod.ExamDetails = cloudExamDetails;
+                        existingMod.IsExamGlobal = true;
+                        existingMod.ExamAuthorId = gm.ExamAuthorId;
+                        changed = true;
+                    }
+                }
+
+                if (gm.HasTask)
+                {
+                    if (!existingMod.HasTask
                         || existingMod.TaskDetails != gm.TaskDetails
-                        || !existingMod.GetEffectiveIsTaskOrExamGlobal()
+                        || !existingMod.GetEffectiveIsTaskGlobal()
                         || existingMod.TaskAuthorId != gm.TaskAuthorId)
                     {
-                        existingMod.HasExam = gm.HasExam;
-                        existingMod.HasTask = gm.HasTask;
+                        existingMod.HasTask = true;
                         existingMod.TaskDetails = gm.TaskDetails;
-                        existingMod.IsTaskOrExamGlobal = true;
+                        existingMod.IsTaskGlobal = true;
                         existingMod.TaskAuthorId = gm.TaskAuthorId;
                         changed = true;
                     }
@@ -521,19 +657,32 @@ namespace Portal_Studenta.Services
             {
                 var m = kvp.Value;
                 if (m == null) continue;
-                if (!m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
+
+                activePersonalModsByKey.TryGetValue(kvp.Key, out var cloudPersonal);
+
+                if (m.HasExam && !m.GetEffectiveIsExamGlobal())
                 {
-                    bool hasActiveCloudPersonal = activePersonalModsByKey.TryGetValue(kvp.Key, out var cloudPersonal)
-                                                  && (cloudPersonal.HasExam || cloudPersonal.HasTask);
-                    if (!hasActiveCloudPersonal)
+                    bool hasActiveCloudExam = cloudPersonal != null && cloudPersonal.HasExam;
+                    if (!hasActiveCloudExam)
                     {
-                        m.ClearTaskOrExam(null);
-                        if (!m.HasActiveModifications())
-                        {
-                            ghostPersonalKeys.Add(kvp.Key);
-                        }
+                        m.ClearTaskOrExam(clearExamOnly: true);
                         changed = true;
                     }
+                }
+
+                if (m.HasTask && !m.GetEffectiveIsTaskGlobal())
+                {
+                    bool hasActiveCloudTask = cloudPersonal != null && cloudPersonal.HasTask;
+                    if (!hasActiveCloudTask)
+                    {
+                        m.ClearTaskOrExam(clearExamOnly: false);
+                        changed = true;
+                    }
+                }
+
+                if (!m.HasActiveModifications())
+                {
+                    ghostPersonalKeys.Add(kvp.Key);
                 }
             }
 
@@ -553,22 +702,29 @@ namespace Portal_Studenta.Services
             {
                 var key = kvp.Key;
                 var pmod = kvp.Value;
-                if (!pmod.IsTaskOrExamGlobal.HasValue)
+                if (pmod.HasExam && !pmod.IsExamGlobal.HasValue)
                 {
-                    pmod.IsTaskOrExamGlobal = false;
+                    pmod.IsExamGlobal = false;
                 }
-                if (pmod.GetEffectiveIsTaskOrExamGlobal())
+                if (pmod.HasTask && !pmod.IsTaskGlobal.HasValue)
                 {
-                    continue;
+                    pmod.IsTaskGlobal = false;
                 }
+
+                bool hasPersonalExam = pmod.HasExam && !pmod.GetEffectiveIsExamGlobal();
+                bool hasPersonalTask = pmod.HasTask && !pmod.GetEffectiveIsTaskGlobal();
 
                 if (!_modifications.TryGetValue(key, out var existingMod))
                 {
                     pmod.LessonKey = key;
                     pmod.IsGroupModification = false;
                     pmod.GroupCode = null;
-                    if (pmod.HasActiveModifications())
+                    if (pmod.HasActiveModifications() && (hasPersonalExam || hasPersonalTask || pmod.HasNonTaskModifications()))
                     {
+                        if (hasPersonalExam && string.IsNullOrEmpty(pmod.ExamDetails))
+                        {
+                            pmod.ExamDetails = pmod.GetEffectiveExamDetails();
+                        }
                         _modifications[key] = pmod;
                         changed = true;
                     }
@@ -590,16 +746,28 @@ namespace Portal_Studenta.Services
                     }
                 }
 
-                if ((pmod.HasExam || pmod.HasTask) && (!existingMod.GetEffectiveIsTaskOrExamGlobal() || (!existingMod.HasExam && !existingMod.HasTask)))
+                if (hasPersonalExam && (!existingMod.HasExam || !existingMod.GetEffectiveIsExamGlobal()))
                 {
-                    if (existingMod.HasExam != pmod.HasExam || existingMod.HasTask != pmod.HasTask ||
-                        existingMod.TaskDetails != pmod.TaskDetails || existingMod.IsTaskOrExamGlobal != false ||
-                        existingMod.TaskAuthorId != pmod.TaskAuthorId)
+                    var cloudExamDetails = pmod.GetEffectiveExamDetails();
+                    if (!existingMod.HasExam || existingMod.ExamDetails != cloudExamDetails ||
+                        existingMod.IsExamGlobal != false || existingMod.ExamAuthorId != pmod.ExamAuthorId)
                     {
-                        existingMod.HasExam = pmod.HasExam;
-                        existingMod.HasTask = pmod.HasTask;
+                        existingMod.HasExam = true;
+                        existingMod.ExamDetails = cloudExamDetails;
+                        existingMod.IsExamGlobal = false;
+                        existingMod.ExamAuthorId = pmod.ExamAuthorId;
+                        changed = true;
+                    }
+                }
+
+                if (hasPersonalTask && (!existingMod.HasTask || !existingMod.GetEffectiveIsTaskGlobal()))
+                {
+                    if (!existingMod.HasTask || existingMod.TaskDetails != pmod.TaskDetails ||
+                        existingMod.IsTaskGlobal != false || existingMod.TaskAuthorId != pmod.TaskAuthorId)
+                    {
+                        existingMod.HasTask = true;
                         existingMod.TaskDetails = pmod.TaskDetails;
-                        existingMod.IsTaskOrExamGlobal = false;
+                        existingMod.IsTaskGlobal = false;
                         existingMod.TaskAuthorId = pmod.TaskAuthorId;
                         changed = true;
                     }

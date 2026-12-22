@@ -1,3 +1,4 @@
+@using System.Globalization
 @using Portal_Studenta.Models
 @using Portal_Studenta.Services
 
@@ -5,8 +6,8 @@
 @if (IsLessonModalOpen && SelectedLesson != null)
 {
     var lecturers = ScheduleLogic.GetLessonLecturers(SelectedLesson);
-    <div class="modal-overlay active" @onclick="OnClose">
-        <div class="modal-content" @onclick:stopPropagation="true">
+    <div class="modal-overlay active" @onpointerdown="() => _overlayPointerDown = true" @onclick="HandleOverlayClick">
+        <div class="modal-content" @onpointerdown:stopPropagation="true" @onclick:stopPropagation="true">
             <div class="modal-sheet-handle"></div>
             <button class="close-modal" @onclick="OnClose">&times;</button>
 
@@ -51,27 +52,52 @@
                 </div>
             </div>
 
-            @if (SelectedLesson.HasTask || SelectedLesson.HasExam)
+            @if (SelectedLesson.HasExam)
             {
-                bool isGlobalEntry = SelectedLesson.IsTaskOrExamGlobal;
-                bool canDeleteTaskOrExam = LessonModification.CanDeleteTaskOrExam(isGlobalEntry, HasManagementPrivileges);
-                <div style="background: rgba(255, 69, 58, 0.08); border: 1px solid rgba(255, 69, 58, 0.2); padding: 12px 14px; border-radius: 10px; margin-bottom: 14px;">
+                bool isGlobalExam = SelectedLesson.IsExamGlobal;
+                bool canDeleteExam = LessonModification.CanDeleteTaskOrExam(isGlobalExam, HasManagementPrivileges);
+                <div style="background: rgba(255, 69, 58, 0.08); border: 1px solid rgba(255, 69, 58, 0.2); padding: 12px 14px; border-radius: 10px; margin-bottom: 12px;">
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
                         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                            <div style="color: @(SelectedLesson.HasExam ? "var(--danger-color)" : "var(--warning-color)"); font-weight: 700; font-size: 0.85rem;">
-                                @(SelectedLesson.HasExam
-                                    ? (CurrentLang == "en-US" ? "🚨 EXAM / TEST:" : "🚨 KOLOKWIUM / EGZAMIN:")
-                                    : (CurrentLang == "en-US" ? "📝 HOMEWORK / TASK:" : "📝 ZADANIE DOMOWE:"))
+                            <div style="color: var(--danger-color); font-weight: 700; font-size: 0.85rem;">
+                                @(CurrentLang == "en-US" ? "🚨 EXAM / TEST:" : "🚨 KOLOKWIUM / EGZAMIN:")
                             </div>
-                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalEntry ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalEntry ? "var(--color-starosta)" : "var(--primary-color)");">
-                                @(isGlobalEntry
+                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalExam ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalExam ? "var(--color-starosta)" : "var(--primary-color)");">
+                                @(isGlobalExam
                                     ? (CurrentLang == "en-US" ? "👑 Starosta / Group" : "👑 Starosta / Grupa")
                                     : (CurrentLang == "en-US" ? "👤 Private" : "👤 Prywatne"))
                             </span>
                         </div>
-                        @if (canDeleteTaskOrExam)
+                        @if (canDeleteExam)
                         {
-                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="OnRemoveTaskOrExam" @onclick:stopPropagation="true">
+                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="OnRemoveExam" @onclick:stopPropagation="true">
+                                🗑️ @(CurrentLang == "en-US" ? "Delete" : "Usuń")
+                            </button>
+                        }
+                    </div>
+                    <p style="margin: 0; color: var(--text-main); font-size: 0.88rem; white-space: pre-wrap;">@SelectedLesson.ExamDetails</p>
+                </div>
+            }
+
+            @if (SelectedLesson.HasTask)
+            {
+                bool isGlobalTask = SelectedLesson.IsTaskGlobal;
+                bool canDeleteTask = LessonModification.CanDeleteTaskOrExam(isGlobalTask, HasManagementPrivileges);
+                <div style="background: rgba(255, 159, 10, 0.08); border: 1px solid rgba(255, 159, 10, 0.25); padding: 12px 14px; border-radius: 10px; margin-bottom: 14px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <div style="color: var(--warning-color); font-weight: 700; font-size: 0.85rem;">
+                                @(CurrentLang == "en-US" ? "📝 HOMEWORK / TASK:" : "📝 ZADANIE DOMOWE:")
+                            </div>
+                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalTask ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalTask ? "var(--color-starosta)" : "var(--primary-color)");">
+                                @(isGlobalTask
+                                    ? (CurrentLang == "en-US" ? "👑 Starosta / Group" : "👑 Starosta / Grupa")
+                                    : (CurrentLang == "en-US" ? "👤 Private" : "👤 Prywatne"))
+                            </span>
+                        </div>
+                        @if (canDeleteTask)
+                        {
+                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="OnRemoveTask" @onclick:stopPropagation="true">
                                 🗑️ @(CurrentLang == "en-US" ? "Delete" : "Usuń")
                             </button>
                         }
@@ -138,8 +164,8 @@
 @if (IsNewsModalOpen && SelectedAnnouncement != null)
 {
     var isSys = SelectedAnnouncement.IsSystem;
-    <div class="modal-overlay active" @onclick="OnClose">
-        <div class="modal-content" @onclick:stopPropagation="true">
+    <div class="modal-overlay active" @onpointerdown="() => _overlayPointerDown = true" @onclick="HandleOverlayClick">
+        <div class="modal-content" @onpointerdown:stopPropagation="true" @onclick:stopPropagation="true">
             <div class="modal-sheet-handle"></div>
             <button class="close-modal" @onclick="OnClose">&times;</button>
 
@@ -174,16 +200,16 @@
     </div>
 }
 
-@if (IsMoveModalOpen)
+@if (IsMoveModalOpen && SelectedLesson != null)
 {
-    <div class="modal-overlay active" @onclick="OnClose">
-        <div class="modal-content" @onclick:stopPropagation="true">
+    <div class="modal-overlay active" @onpointerdown="() => _overlayPointerDown = true" @onclick="HandleOverlayClick">
+        <div class="modal-content" @onpointerdown:stopPropagation="true" @onclick:stopPropagation="true">
             <div class="modal-sheet-handle"></div>
             <button class="close-modal" @onclick="OnClose">&times;</button>
             <h2 class="modal-title">@(CurrentLang == "en-US" ? "Reschedule class" : "Przesuń termin")</h2>
             <div class="form-group" style="margin-bottom: 12px;">
                 <label style="font-weight: 600; font-size: 0.82rem; color: var(--text-muted); display: block; margin-bottom: 4px;">@(CurrentLang == "en-US" ? "New date:" : "Nowa data:")</label>
-                <input type="date" class="form-control" style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px; border-radius: 10px; width: 100%;" @bind="moveDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+                <input type="date" class="form-control" style="background: var(--input-bg); border: 1px solid var(--border-color); color: var(--text-main); padding: 10px; border-radius: 10px; width: 100%;" value="@ScheduleLogic.FormatIsoDate(moveDate)" @onchange="OnMoveDateChanged" min="2024-01-01" max="2035-12-31" />
             </div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px;">
                 <div class="form-group" style="margin-bottom: 0;">
@@ -228,10 +254,10 @@
     </div>
 }
 
-@if (IsRoomModalOpen)
+@if (IsRoomModalOpen && SelectedLesson != null)
 {
-    <div class="modal-overlay active" @onclick="OnClose">
-        <div class="modal-content" @onclick:stopPropagation="true">
+    <div class="modal-overlay active" @onpointerdown="() => _overlayPointerDown = true" @onclick="HandleOverlayClick">
+        <div class="modal-content" @onpointerdown:stopPropagation="true" @onclick:stopPropagation="true">
             <div class="modal-sheet-handle"></div>
             <button class="close-modal" @onclick="OnClose">&times;</button>
             <h2 class="modal-title">@(CurrentLang == "en-US" ? "Change room" : "Zmień salę")</h2>
@@ -263,7 +289,8 @@
     [Parameter] public Func<Lesson, string> GetTypePillClass { get; set; } = _ => "type-pill";
 
     [Parameter] public EventCallback OnClose { get; set; }
-    [Parameter] public EventCallback OnRemoveTaskOrExam { get; set; }
+    [Parameter] public EventCallback OnRemoveExam { get; set; }
+    [Parameter] public EventCallback OnRemoveTask { get; set; }
     [Parameter] public EventCallback OnOpenNotesForLesson { get; set; }
     [Parameter] public EventCallback OnDeleteEvent { get; set; }
     [Parameter] public EventCallback OnToggleCancelLesson { get; set; }
@@ -275,6 +302,7 @@
 
     private bool _wasMoveModalOpen;
     private bool _wasRoomModalOpen;
+    private bool _overlayPointerDown;
     private DateOnly moveDate = DateOnly.FromDateTime(DateTime.Today);
     private TimeOnly moveStartTime = new(10, 0);
     private TimeOnly moveEndTime = new(11, 30);
@@ -297,28 +325,44 @@
         _wasRoomModalOpen = IsRoomModalOpen;
     }
 
+    private void OnMoveDateChanged(ChangeEventArgs e)
+    {
+        if (ScheduleLogic.TryParseIsoDate(e.Value, out var parsed))
+            moveDate = parsed;
+    }
+
     private void OnMoveStartHourChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int h))
-            moveStartTime = new TimeOnly(h, moveStartTime.Minute);
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int h))
+            moveStartTime = new TimeOnly(Math.Clamp(h, 0, 23), moveStartTime.Minute);
     }
 
     private void OnMoveStartMinuteChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int m))
-            moveStartTime = new TimeOnly(moveStartTime.Hour, m);
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int m))
+            moveStartTime = new TimeOnly(moveStartTime.Hour, Math.Clamp(m, 0, 59));
     }
 
     private void OnMoveEndHourChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int h))
-            moveEndTime = new TimeOnly(h, moveEndTime.Minute);
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int h))
+            moveEndTime = new TimeOnly(Math.Clamp(h, 0, 23), moveEndTime.Minute);
     }
 
     private void OnMoveEndMinuteChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int m))
-            moveEndTime = new TimeOnly(moveEndTime.Hour, m);
+        if (int.TryParse(e.Value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int m))
+            moveEndTime = new TimeOnly(moveEndTime.Hour, Math.Clamp(m, 0, 59));
+    }
+
+    private async Task HandleOverlayClick()
+    {
+        bool shouldClose = _overlayPointerDown;
+        _overlayPointerDown = false;
+        if (shouldClose)
+        {
+            await OnClose.InvokeAsync();
+        }
     }
 
     private Task ConfirmMoveAsync() => OnConfirmMove.InvokeAsync((moveDate, moveStartTime, moveEndTime));

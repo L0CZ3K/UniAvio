@@ -20,6 +20,8 @@ namespace Portal_Studenta.Services
         private readonly AppState _appState;
         private readonly UsosApiService? _usosApiService;
         private readonly UsosAuthService? _usosAuthService;
+        private readonly AnnouncementService? _announcementService;
+        private readonly NotificationService? _notificationService;
         private readonly BackgroundSyncScheduler _scheduler;
 
         private readonly SemaphoreSlim _pollsLock = new(1, 1);
@@ -32,13 +34,17 @@ namespace Portal_Studenta.Services
             FirebaseService firebaseService,
             AppState appState,
             UsosApiService? usosApiService = null,
-            UsosAuthService? usosAuthService = null)
+            UsosAuthService? usosAuthService = null,
+            AnnouncementService? announcementService = null,
+            NotificationService? notificationService = null)
         {
             _scheduleService = scheduleService ?? throw new ArgumentNullException(nameof(scheduleService));
             _firebaseService = firebaseService ?? throw new ArgumentNullException(nameof(firebaseService));
             _appState = appState ?? throw new ArgumentNullException(nameof(appState));
             _usosApiService = usosApiService;
             _usosAuthService = usosAuthService;
+            _announcementService = announcementService;
+            _notificationService = notificationService;
 
             _scheduler = new BackgroundSyncScheduler(
                 TimeSpan.FromSeconds(15),
@@ -151,6 +157,7 @@ namespace Portal_Studenta.Services
                 var polls = await _firebaseService.GetGroupPollsAsync(groupCode);
                 LatestPolls = polls;
                 _latestPollsGroupCode = groupCode;
+                _notificationService?.ProcessIncomingGroupPolls(groupCode, polls);
                 InvokePollsUpdated(LatestPolls);
                 return LatestPolls;
             }
@@ -256,7 +263,7 @@ namespace Portal_Studenta.Services
             {
                 await _scheduleService.SyncCloudEventsAsync(ct);
 
-                if (OnPollsUpdated != null && !string.IsNullOrWhiteSpace(_appState.GroupCode))
+                if (!string.IsNullOrWhiteSpace(_appState.GroupCode) && (OnPollsUpdated != null || _notificationService != null))
                 {
                     await RefreshPollsNowAsync(ct);
                 }
@@ -268,9 +275,21 @@ namespace Portal_Studenta.Services
                 await _firebaseService.PollActiveSubscriptionsAsync(ct);
             }
 
-            // Co 60s: sprawdzenie godzinnego okna ważności cache USOS
+            // Co 60s: sprawdzenie ogłoszeń grupy oraz godzinnego okna ważności cache USOS
             if (tick % 4 == 0)
             {
+                if (_announcementService != null && !string.IsNullOrWhiteSpace(_appState.GroupCode))
+                {
+                    try
+                    {
+                        await _announcementService.GetAnnouncementsAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[BackgroundSyncService] Błąd synchronizacji ogłoszeń: {ex.Message}");
+                    }
+                }
+
                 if (_scheduleService.IsLoaded && !_scheduleService.IsCacheFresh && !_scheduleService.HasUsosAuthError)
                 {
                     await TriggerHourlyUsosRefreshIfNeededAsync(ct);

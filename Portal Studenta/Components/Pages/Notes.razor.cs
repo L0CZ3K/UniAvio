@@ -254,7 +254,11 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     private void RefreshHierarchy()
     {
         var scheduleData = ScheduleService.GetPreparedData();
-        folderHierarchy = NoteService.BuildFolderHierarchy(scheduleData);
+        folderHierarchy = NoteService.BuildFolderHierarchy(scheduleData, CurrentLang);
+        if (selectedFolder != null)
+        {
+            selectedFolder = FindNodeById(folderHierarchy, selectedFolder.Id) ?? folderHierarchy.FirstOrDefault();
+        }
     }
 
     private void SelectInitialFolder()
@@ -394,7 +398,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             Content = "",
             CreatedAt = DateTime.Now,
             UpdatedAt = DateTime.Now,
-            Author = string.IsNullOrWhiteSpace(AppState.UserName) ? "Ja" : AppState.UserName,
+            Author = string.IsNullOrWhiteSpace(AppState.UserName) ? (CurrentLang == "en-US" ? "Me" : "Ja") : AppState.UserName,
             AuthorAlbum = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber),
             SharingMode = selectedFolder?.FolderType == NoteFolderType.LocalOnly
                 ? NoteSharingMode.LocalOnly
@@ -418,7 +422,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             Content = "",
             CreatedAt = DateTime.Now,
             UpdatedAt = DateTime.Now,
-            Author = string.IsNullOrWhiteSpace(AppState.UserName) ? "Ja" : AppState.UserName,
+            Author = string.IsNullOrWhiteSpace(AppState.UserName) ? (CurrentLang == "en-US" ? "Me" : "Ja") : AppState.UserName,
             AuthorAlbum = FirebaseService.ResolveCurrentUserUid(ProfileService.StudentNumber),
             SharingMode = selectedFolder?.FolderType == NoteFolderType.LocalOnly
                 ? NoteSharingMode.LocalOnly
@@ -752,13 +756,13 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     // POMOCNICZE FORMATOWANIE I CYKL ŻYCIA
     // ==============================================================================
 
-    private static string GetCleanSnippet(string? html)
+    private string GetCleanSnippet(string? html)
     {
         return NoteHtmlSanitizer.CreatePlainTextSnippet(
             html,
             maxLength: 70,
-            emptyHtmlFallback: "Brak dodatkowego tekstu",
-            emptyTextFallback: "Brak tekstu",
+            emptyHtmlFallback: CurrentLang == "en-US" ? "No additional text" : "Brak dodatkowego tekstu",
+            emptyTextFallback: CurrentLang == "en-US" ? "No text" : "Brak tekstu",
             imagePlaceholder: " 🖼️ ");
     }
 
@@ -768,12 +772,12 @@ public partial class Notes : ComponentBase, IAsyncDisposable
     private static string FormatNoteTimestamp(DateTime date)
         => ToDisplayLocalTime(date).ToString("dd.MM.yyyy HH:mm");
 
-    private static string FormatNoteDate(DateTime date)
+    private string FormatNoteDate(DateTime date)
     {
         var localDate = ToDisplayLocalTime(date);
         var now = DateTime.Now;
         if (localDate.Date == now.Date) return localDate.ToString("HH:mm");
-        if (localDate.Date == now.Date.AddDays(-1)) return "Wczoraj";
+        if (localDate.Date == now.Date.AddDays(-1)) return CurrentLang == "en-US" ? "Yesterday" : "Wczoraj";
         if (localDate.Year == now.Year) return localDate.ToString("dd.MM");
         return localDate.ToString("dd.MM.yyyy");
     }
@@ -800,6 +804,7 @@ public partial class Notes : ComponentBase, IAsyncDisposable
             try
             {
                 CurrentLang = AppState.Language;
+                RefreshHierarchy();
                 if (AppState.PendingOpenNoteId.HasValue)
                 {
                     var pendingId = AppState.PendingOpenNoteId.Value;

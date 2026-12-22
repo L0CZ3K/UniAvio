@@ -314,14 +314,15 @@
                             var ev = r.Lesson;
                             var actPlace = EffectiveShowModified ? ev.Place : (!string.IsNullOrEmpty(ev.OriginalPlace) ? ev.OriginalPlace : ev.Place);
                             var isCanceled = EffectiveShowModified && ev.IsCanceled;
-                            var showTaskOrExam = ShouldDisplayTaskOrExamBadges(ev);
+                            var showExam = ShouldDisplayExamBadge(ev);
+                            var showTask = ShouldDisplayTaskBadge(ev);
                             var actStart = EffectiveShowModified ? ev.Start : (ev.OriginalStart != default ? ev.OriginalStart : ev.Start);
                             var actEnd = EffectiveShowModified ? ev.End : (ev.OriginalEnd != default ? ev.OriginalEnd : ev.End);
 
                             var topPx = CalendarHeaderHeight + (r.EffectiveStart.Hour - StartHour) * CalendarHourHeight + (int)(r.EffectiveStart.Minute * CalendarHourHeight / 60.0);
                             var heightPx = Math.Max(26, (int)((r.EffectiveEnd - r.EffectiveStart).TotalMinutes * (CalendarHourHeight / 60.0)));
                             var colorTuple = ScheduleLogic.GetCalendarEventColor(ev.Type, ev.IsHighPriority, ev.IsPersonal);
-                            var calCssClass = GetCalendarEventCssClass(ev, ev.IsHighPriority || (ev.HasExam && showTaskOrExam));
+                            var calCssClass = GetCalendarEventCssClass(ev, ev.IsHighPriority || (ev.HasExam && showExam));
                             var compactRoom = ScheduleLogic.GetCompactRoom(actPlace);
 
                             var widthPct = 100.0 / r.TotalColumns;
@@ -338,9 +339,9 @@
                                     {
                                         <span class="usos-event-group-badge">(@ev.Group)</span>
                                     }
-                                    @if (ev.HasExam && showTaskOrExam) { <span title="KOLOKWIUM">🚨</span> }
-                                    @if (ev.HasTask && showTaskOrExam) { <span title="ZADANIE">📝</span> }
-                                    @if (ev.IsHighPriority && !ev.HasExam && showTaskOrExam) { <span title="WAŻNE">❗</span> }
+                                    @if (ev.HasExam && showExam) { <span title="KOLOKWIUM">🚨</span> }
+                                    @if (ev.HasTask && showTask) { <span title="ZADANIE">📝</span> }
+                                    @if (ev.IsHighPriority && !(ev.HasExam && showExam) && EffectiveShowModified) { <span title="WAŻNE">❗</span> }
                                 </div>
                                 @if (!string.IsNullOrEmpty(compactRoom))
                                 {
@@ -410,7 +411,8 @@
                                     var actEnd = EffectiveShowModified ? ev.End : (ev.OriginalEnd != default ? ev.OriginalEnd : ev.End);
                                     var actPlace = EffectiveShowModified ? ev.Place : (!string.IsNullOrEmpty(ev.OriginalPlace) ? ev.OriginalPlace : ev.Place);
                                     var isCanceled = EffectiveShowModified && ev.IsCanceled;
-                                    var showTaskOrExam = ShouldDisplayTaskOrExamBadges(ev);
+                                    var showExam = ShouldDisplayExamBadge(ev);
+                                    var showTask = ShouldDisplayTaskBadge(ev);
                                     <div class="event-widget @(isCanceled ? "accent-danger" : GetAccentClass(ev))"
                                          style="opacity: @(isCanceled ? "0.65" : "1");"
                                          @onclick="() => OpenLessonModal(ev)">
@@ -426,9 +428,9 @@
                                                             Gr. @ev.Group
                                                         </span>
                                                     }
-                                                    @if(ev.HasExam && showTaskOrExam) { <span class="status-pill exam">🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolos")</span> }
-                                                    @if(ev.HasTask && showTaskOrExam) { <span class="status-pill task">📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")</span> }
-                                                    @if(ev.IsHighPriority && !ev.HasExam && showTaskOrExam) { <span class="status-pill important">@(CurrentLang == "en-US" ? "Important" : "Ważne")</span> }
+                                                    @if(ev.HasExam && showExam) { <span class="status-pill exam">🚨 @(CurrentLang == "en-US" ? "Exam" : "Kolos")</span> }
+                                                    @if(ev.HasTask && showTask) { <span class="status-pill task">📝 @(CurrentLang == "en-US" ? "Task" : "Zadanie")</span> }
+                                                    @if(ev.IsHighPriority && !(ev.HasExam && showExam) && EffectiveShowModified) { <span class="status-pill important">@(CurrentLang == "en-US" ? "Important" : "Ważne")</span> }
                                                 </div>
                                                 @if (actEnd.Date > actStart.Date)
                                                 {
@@ -511,7 +513,9 @@
 {
     <ScheduleLessonDetailsModal Lesson="SelectedLesson"
                                 CurrentLang="@CurrentLang"
-                                ShowModified="@(EffectiveShowModified || (!HasGroup && !SelectedLesson.IsTaskOrExamGlobal))"
+                                ShowModified="@EffectiveShowModified"
+                                ShowExamBadge="@ShouldDisplayExamBadge(SelectedLesson)"
+                                ShowTaskBadge="@ShouldDisplayTaskBadge(SelectedLesson)"
                                 BorderColor="@GetBorderColor(SelectedLesson)"
                                 IsBusy="isModalActionInProgress"
                                 HasManagementPrivileges="AppState.HasManagementPrivileges"
@@ -520,7 +524,8 @@
                                 OnOpenTask="OpenTaskModal"
                                 OnOpenExam="OpenExamModal"
                                 OnOpenNotes="OpenNotesForLesson"
-                                OnRemoveTaskOrExam="ActionRemoveTaskOrExam"
+                                OnRemoveExam="() => ActionRemoveTaskOrExam(true)"
+                                OnRemoveTask="() => ActionRemoveTaskOrExam(false)"
                                 OnDeleteEvent="ActionDelete"
                                 OnCancelOrRestore="ActionCancel"
                                 OnOpenMove="OpenMoveModal"
@@ -537,7 +542,7 @@
                            OnSave="ActionSaveEvent" />
 }
 
-@if (IsTaskExamModalOpen)
+@if (IsTaskExamModalOpen && SelectedLesson != null)
 {
     <ScheduleTaskExamModal Lesson="SelectedLesson"
                            TaskType="@TaskType"
@@ -549,7 +554,7 @@
                            OnSave="ActionSaveTask" />
 }
 
-@if (IsMoveModalOpen)
+@if (IsMoveModalOpen && SelectedLesson != null)
 {
     <ScheduleMoveModal Lesson="SelectedLesson"
                        CurrentLang="@CurrentLang"
@@ -558,7 +563,7 @@
                        OnSave="ActionMove" />
 }
 
-@if (IsRoomModalOpen)
+@if (IsRoomModalOpen && SelectedLesson != null)
 {
     <ScheduleRoomModal InitialRoom="@(SelectedLesson?.Place ?? string.Empty)"
                        CurrentLang="@CurrentLang"

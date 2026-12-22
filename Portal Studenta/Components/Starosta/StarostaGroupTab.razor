@@ -133,7 +133,7 @@
             if (result == FirebaseService.ChangeGroupResult.Success)
             {
                 HapticHelper.TriggerSuccess();
-                AppState.SetGroupCode(targetCode);
+                AppState.MigrateGroupCode(currentCode, targetCode);
                 newGroupCodeInput = "";
                 Layout?.ShowToast(CurrentLang == "en-US"
                     ? $"Room code changed to {targetCode}! Lobby redirect active for members."

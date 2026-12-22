@@ -281,6 +281,7 @@ public partial class Profile : ComponentBase, IDisposable
         bool publishedAnnouncement = false;
         try
         {
+            AnnouncementService.MarkAnnouncementAsKnown(transferAnnouncement.Uid);
             await FirebaseService.PublishAnnouncementAsync(groupCode, transferAnnouncement);
             publishedAnnouncement = true;
         }

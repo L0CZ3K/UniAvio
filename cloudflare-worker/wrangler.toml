@@ -2,6 +2,12 @@ name = "uniavio-auth-proxy"
 main = "src/index.js"
 compatibility_date = "2026-01-01"
 
+# Limitowanie zapytań per adres IP dla endpointów autoryzacyjnych (/oauth/* oraz /firebase/token)
+[[ratelimits]]
+name = "AUTH_RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 20, period = 60 }
+
 # Wszystkie sekrety muszą być ustawione przez `npx wrangler secret put <NAZWA>`
 # (lub lokalnie w niecommitowanym pliku `.dev.vars`):
 # - USOS_POLSL_KEY

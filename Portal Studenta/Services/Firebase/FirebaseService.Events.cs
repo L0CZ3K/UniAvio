@@ -64,11 +64,6 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task<List<FirebaseEvent>> GetGroupEventsAsync(string groupCode)
-        {
-            return (await TryGetGroupEventsAsync(groupCode)) ?? new List<FirebaseEvent>();
-        }
-
         // --- WYDARZENIA OSOBISTE (SYNC MIĘDZY URZĄDZENIAMI) ---
 
         public async Task PublishPersonalEventAsync(string albumNumber, FirebaseEvent ev)
@@ -132,11 +127,6 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task<List<FirebaseEvent>> GetPersonalEventsAsync(string albumNumber)
-        {
-            return (await TryGetPersonalEventsAsync(albumNumber)) ?? new List<FirebaseEvent>();
-        }
-
         // --- MODYFIKACJE GRUPOWE I OSOBISTE ORAZ OBECNOŚCI ---
 
         public async Task PublishGroupModificationAsync(string groupCode, string key, object mod)
@@ -168,11 +158,6 @@ namespace Portal_Studenta.Services
                 Console.WriteLine($"[FirebaseService] Błąd pobierania modyfikacji grupowych: {FormatFirebaseError(ex)}");
                 return null;
             }
-        }
-
-        public async Task<List<T>> GetGroupModificationsAsync<T>(string groupCode)
-        {
-            return (await TryGetGroupModificationsAsync<T>(groupCode)) ?? new List<T>();
         }
 
         public async Task DeleteGroupModificationAsync(string groupCode, string key)
@@ -220,11 +205,6 @@ namespace Portal_Studenta.Services
                 Console.WriteLine($"[FirebaseService] Błąd pobierania modyfikacji osobistych: {FormatFirebaseError(ex)}");
                 return null;
             }
-        }
-
-        public async Task<List<T>> GetPersonalModificationsAsync<T>(string albumNumber)
-        {
-            return (await TryGetPersonalModificationsAsync<T>(albumNumber)) ?? new List<T>();
         }
 
         public async Task DeletePersonalModificationAsync(string albumNumber, string key)

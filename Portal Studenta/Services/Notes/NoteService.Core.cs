@@ -318,14 +318,6 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task RecordLocalTombstoneAsync(Guid id)
-        {
-            if (IsDisposed) return;
-            var deletedAt = DateTime.UtcNow;
-            _locallyDeletedNoteIds[id] = deletedAt;
-            await ExecutePersistenceAsync(() => RecordLocalTombstoneCoreAsync(id, deletedAt)).ConfigureAwait(false);
-        }
-
         private async Task RecordLocalTombstoneCoreAsync(Guid id, DateTime deletedAtUtc)
         {
             if (IsDisposed) return;
@@ -393,14 +385,6 @@ namespace Portal_Studenta.Services
                     ReleaseLockSafely(_dbLock);
                 }
             }
-        }
-
-        internal async Task RecordPendingCloudUploadAsync(Guid id)
-        {
-            if (IsDisposed) return;
-            var queuedAt = DateTime.UtcNow;
-            _pendingCloudUploads[id] = queuedAt;
-            await ExecutePersistenceAsync(() => RecordPendingCloudUploadCoreAsync(id, queuedAt)).ConfigureAwait(false);
         }
 
         private async Task RecordPendingCloudUploadCoreAsync(Guid id, DateTime queuedAtUtc)

@@ -397,7 +397,7 @@ namespace PortalStudenta.Tests
                 Start = new DateTime(2026, 10, 15, 10, 0, 0),
                 End = new DateTime(2026, 10, 15, 11, 30, 0),
                 HasTask = true,
-                IsTaskOrExamGlobal = false
+                IsTaskGlobal = false
             };
             var personalEvent = new Lesson
             {

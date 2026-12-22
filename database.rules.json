@@ -56,6 +56,9 @@
             },
             "TaskDetails": {
               ".validate": "newData.isString() && newData.val().length <= 2000"
+            },
+            "ExamDetails": {
+              ".validate": "newData.isString() && newData.val().length <= 2000"
             }
           }
         },
@@ -292,6 +295,9 @@
               ".validate": "newData.isString() && newData.val().length <= 250"
             },
             "TaskDetails": {
+              ".validate": "newData.isString() && newData.val().length <= 2000"
+            },
+            "ExamDetails": {
               ".validate": "newData.isString() && newData.val().length <= 2000"
             }
           }

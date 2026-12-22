@@ -67,10 +67,15 @@ namespace Portal_Studenta.Services
                     }
 
                     l.HasExam = mod.HasExam;
+                    l.ExamDetails = mod.HasExam ? mod.GetEffectiveExamDetails() : string.Empty;
+                    l.IsExamGlobal = mod.HasExam && mod.GetEffectiveIsExamGlobal();
+                    l.ExamAuthorId = mod.HasExam ? (mod.ExamAuthorId ?? string.Empty) : string.Empty;
+
                     l.HasTask = mod.HasTask;
-                    l.TaskDetails = (mod.HasExam || mod.HasTask) ? (mod.TaskDetails ?? string.Empty) : string.Empty;
-                    l.IsTaskOrExamGlobal = (mod.HasExam || mod.HasTask) && mod.GetEffectiveIsTaskOrExamGlobal();
-                    l.TaskAuthorId = (mod.HasExam || mod.HasTask) ? (mod.TaskAuthorId ?? string.Empty) : string.Empty;
+                    l.TaskDetails = mod.HasTask ? (mod.TaskDetails ?? string.Empty) : string.Empty;
+                    l.IsTaskGlobal = mod.HasTask && mod.GetEffectiveIsTaskGlobal();
+                    l.TaskAuthorId = mod.HasTask ? (mod.TaskAuthorId ?? string.Empty) : string.Empty;
+
                     if (!isCustomEvent)
                     {
                         l.IsHighPriority = mod.HasExam;
@@ -84,9 +89,12 @@ namespace Portal_Studenta.Services
                     if (l.OriginalEnd != default) l.End = l.OriginalEnd;
                     if (!string.IsNullOrEmpty(l.OriginalPlace)) l.Place = l.OriginalPlace;
                     l.HasExam = false;
+                    l.ExamDetails = string.Empty;
+                    l.IsExamGlobal = false;
+                    l.ExamAuthorId = string.Empty;
                     l.HasTask = false;
                     l.TaskDetails = string.Empty;
-                    l.IsTaskOrExamGlobal = false;
+                    l.IsTaskGlobal = false;
                     l.TaskAuthorId = string.Empty;
                     l.IsHighPriority = false;
                 }
@@ -99,34 +107,41 @@ namespace Portal_Studenta.Services
             return safe.Length > 250 ? safe.Substring(0, 250) : safe;
         }
 
-        private static LessonModification BuildGroupModificationPayload(LessonModification source, Lesson? lesson = null)
+        private static LessonModification? BuildGroupModificationPayload(LessonModification source, Lesson? lesson = null)
         {
-            bool hasGlobalTask = source.GetEffectiveIsTaskOrExamGlobal() && (source.HasExam || source.HasTask);
-            return new LessonModification
+            bool hasGlobalExam = source.HasExam && source.GetEffectiveIsExamGlobal();
+            bool hasGlobalTask = source.HasTask && source.GetEffectiveIsTaskGlobal();
+            bool includeGroupStructural = source.IsGroupModification;
+            var payload = new LessonModification
             {
                 LessonKey = source.LessonKey,
                 Title = BuildSafeModificationTitle(!string.IsNullOrWhiteSpace(source.Title) ? source.Title : lesson?.Title),
                 OriginalStart = source.OriginalStart != default ? source.OriginalStart : (lesson != null && lesson.OriginalStart != default ? lesson.OriginalStart : lesson?.Start ?? default),
-                IsCanceled = source.IsCanceled,
-                CancelReason = source.CancelReason,
-                ModifiedStart = source.ModifiedStart,
-                ModifiedEnd = source.ModifiedEnd,
-                ModifiedPlace = source.ModifiedPlace,
-                HasExam = hasGlobalTask && source.HasExam,
-                HasTask = hasGlobalTask && source.HasTask,
+                IsCanceled = includeGroupStructural && source.IsCanceled,
+                CancelReason = includeGroupStructural ? source.CancelReason : null,
+                ModifiedStart = includeGroupStructural ? source.ModifiedStart : null,
+                ModifiedEnd = includeGroupStructural ? source.ModifiedEnd : null,
+                ModifiedPlace = includeGroupStructural ? source.ModifiedPlace : null,
+                HasExam = hasGlobalExam,
+                ExamDetails = hasGlobalExam ? source.GetEffectiveExamDetails() : null,
+                IsExamGlobal = hasGlobalExam ? true : null,
+                ExamAuthorId = hasGlobalExam ? source.ExamAuthorId : null,
+                HasTask = hasGlobalTask,
                 TaskDetails = hasGlobalTask ? source.TaskDetails : null,
-                IsTaskOrExamGlobal = hasGlobalTask ? true : null,
+                IsTaskGlobal = hasGlobalTask ? true : null,
                 TaskAuthorId = hasGlobalTask ? source.TaskAuthorId : null,
                 IsGroupModification = true,
                 GroupCode = source.GroupCode
             };
+            return payload.HasActiveModifications() ? payload : null;
         }
 
-        private static LessonModification BuildPersonalModificationPayload(LessonModification source, Lesson? lesson = null)
+        private static LessonModification? BuildPersonalModificationPayload(LessonModification source, Lesson? lesson = null)
         {
-            bool hasPersonalTask = !source.GetEffectiveIsTaskOrExamGlobal() && (source.HasExam || source.HasTask);
+            bool hasPersonalExam = source.HasExam && !source.GetEffectiveIsExamGlobal();
+            bool hasPersonalTask = source.HasTask && !source.GetEffectiveIsTaskGlobal();
             bool includePersonalStructural = !source.IsGroupModification;
-            return new LessonModification
+            var payload = new LessonModification
             {
                 LessonKey = source.LessonKey,
                 Title = BuildSafeModificationTitle(!string.IsNullOrWhiteSpace(source.Title) ? source.Title : lesson?.Title),
@@ -136,14 +151,26 @@ namespace Portal_Studenta.Services
                 ModifiedStart = includePersonalStructural ? source.ModifiedStart : null,
                 ModifiedEnd = includePersonalStructural ? source.ModifiedEnd : null,
                 ModifiedPlace = includePersonalStructural ? source.ModifiedPlace : null,
-                HasExam = hasPersonalTask && source.HasExam,
-                HasTask = hasPersonalTask && source.HasTask,
+                HasExam = hasPersonalExam,
+                ExamDetails = hasPersonalExam ? source.GetEffectiveExamDetails() : null,
+                IsExamGlobal = hasPersonalExam ? false : null,
+                ExamAuthorId = hasPersonalExam ? source.ExamAuthorId : null,
+                HasTask = hasPersonalTask,
                 TaskDetails = hasPersonalTask ? source.TaskDetails : null,
-                IsTaskOrExamGlobal = hasPersonalTask ? false : null,
+                IsTaskGlobal = hasPersonalTask ? false : null,
                 TaskAuthorId = hasPersonalTask ? source.TaskAuthorId : null,
                 IsGroupModification = false,
                 GroupCode = null
             };
+            return payload.HasActiveModifications() ? payload : null;
+        }
+
+        private void RecordOwnLessonNotificationSignatureLocked(string key, LessonModification mod, Lesson lesson)
+        {
+            var effectiveStart = mod.ModifiedStart ?? lesson.Start;
+            var effectivePlace = mod.ModifiedPlace ?? lesson.Place;
+            var sig = BuildLessonNotificationSignature(key, mod.IsCanceled, effectiveStart, effectivePlace);
+            RecordKnownLessonNotificationSignatureLocked(sig, persist: true);
         }
 
         public async Task CancelLessonAsync(Lesson lesson, string? reason = null)
@@ -172,6 +199,12 @@ namespace Portal_Studenta.Services
 
                 lesson.IsCanceled = true;
                 if (!string.IsNullOrWhiteSpace(reason)) lesson.Desc = reason;
+                ApplyModificationsLocked(_lessons);
+                if (_godModeLessons.Count > 0) ApplyModificationsLocked(_godModeLessons);
+                if (isGroup)
+                {
+                    RecordOwnLessonNotificationSignatureLocked(key, mod, lesson);
+                }
             }
 
             SaveModificationsToDisk();
@@ -196,6 +229,12 @@ namespace Portal_Studenta.Services
                     mod.GroupCode = _appState?.GroupCode;
                 }
                 lesson.IsCanceled = false;
+                ApplyModificationsLocked(_lessons);
+                if (_godModeLessons.Count > 0) ApplyModificationsLocked(_godModeLessons);
+                if (isGroup && mod != null)
+                {
+                    RecordOwnLessonNotificationSignatureLocked(key, mod, lesson);
+                }
             }
 
             SaveModificationsToDisk();
@@ -233,6 +272,12 @@ namespace Portal_Studenta.Services
                 mod.ModifiedEnd = newEnd;
                 mod.IsGroupModification = isGroup;
                 mod.GroupCode = _appState?.GroupCode;
+                ApplyModificationsLocked(_lessons);
+                if (_godModeLessons.Count > 0) ApplyModificationsLocked(_godModeLessons);
+                if (isGroup)
+                {
+                    RecordOwnLessonNotificationSignatureLocked(key, mod, lesson);
+                }
             }
 
             SaveModificationsToDisk();
@@ -276,8 +321,14 @@ namespace Portal_Studenta.Services
                         mod.ModifiedPlace = newPlace;
                         mod.IsGroupModification = isGroup;
                         mod.GroupCode = grpCode;
+                        if (isGroup)
+                        {
+                            RecordOwnLessonNotificationSignatureLocked(key, mod, fl);
+                        }
                         toSync.Add((mod, fl));
                     }
+                    ApplyModificationsLocked(_lessons);
+                    if (_godModeLessons.Count > 0) ApplyModificationsLocked(_godModeLessons);
                 }
 
                 foreach (var item in toSync)
@@ -309,6 +360,12 @@ namespace Portal_Studenta.Services
                     mod.ModifiedPlace = newPlace;
                     mod.IsGroupModification = isGroup;
                     mod.GroupCode = grpCode;
+                    ApplyModificationsLocked(_lessons);
+                    if (_godModeLessons.Count > 0) ApplyModificationsLocked(_godModeLessons);
+                    if (isGroup)
+                    {
+                        RecordOwnLessonNotificationSignatureLocked(key, mod, lesson);
+                    }
                 }
 
                 await SyncModificationToFirebaseAsync(mod, lesson);
@@ -358,26 +415,32 @@ namespace Portal_Studenta.Services
                     }
                 }
 
+                var safeDetails = details ?? string.Empty;
                 if (isExam)
                 {
                     lesson.HasExam = true;
+                    lesson.ExamDetails = safeDetails;
+                    lesson.IsExamGlobal = isGlobal;
+                    lesson.ExamAuthorId = currentUserKey;
                     lesson.IsHighPriority = true;
+
                     mod.HasExam = true;
+                    mod.ExamDetails = safeDetails;
+                    mod.IsExamGlobal = isGlobal;
+                    mod.ExamAuthorId = currentUserKey;
                 }
                 else
                 {
                     lesson.HasTask = true;
+                    lesson.TaskDetails = safeDetails;
+                    lesson.IsTaskGlobal = isGlobal;
+                    lesson.TaskAuthorId = currentUserKey;
+
                     mod.HasTask = true;
+                    mod.TaskDetails = safeDetails;
+                    mod.IsTaskGlobal = isGlobal;
+                    mod.TaskAuthorId = currentUserKey;
                 }
-
-                var safeDetails = details ?? string.Empty;
-                lesson.TaskDetails = safeDetails;
-                lesson.IsTaskOrExamGlobal = isGlobal;
-                lesson.TaskAuthorId = currentUserKey;
-
-                mod.TaskDetails = safeDetails;
-                mod.IsTaskOrExamGlobal = isGlobal;
-                mod.TaskAuthorId = currentUserKey;
 
                 if (isGlobal)
                 {
@@ -422,20 +485,36 @@ namespace Portal_Studenta.Services
             string? groupCode = _appState?.GroupCode;
             bool hasManagement = _appState?.HasManagementPrivileges == true;
 
-            bool wasGlobalEntry;
-            bool shouldDeleteCloudNode = false;
-            LessonModification? updatedPayload = null;
+            bool touchGlobal = false;
+            bool touchPersonal = false;
+            bool deleteGroupNode = false;
+            bool deletePersonalNode = false;
+            LessonModification? updatedGroupPayload = null;
+            LessonModification? updatedPersonalPayload = null;
             FirebaseEvent? updatedGroupEvent = null;
 
             lock (_collectionsLock)
             {
                 _modifications.TryGetValue(key, out var mod);
-                wasGlobalEntry = mod != null ? mod.GetEffectiveIsTaskOrExamGlobal() : lesson.IsTaskOrExamGlobal;
 
-                if (!LessonModification.CanDeleteTaskOrExam(wasGlobalEntry, hasManagement))
+                bool targetExam = isExam != false && (mod != null ? mod.HasExam : lesson.HasExam);
+                bool targetTask = isExam != true && (mod != null ? mod.HasTask : lesson.HasTask);
+                if (!targetExam && !targetTask)
                 {
                     return false;
                 }
+
+                bool examIsGlobal = targetExam && (mod != null ? mod.GetEffectiveIsExamGlobal() : lesson.IsExamGlobal);
+                bool taskIsGlobal = targetTask && (mod != null ? mod.GetEffectiveIsTaskGlobal() : lesson.IsTaskGlobal);
+
+                if ((targetExam && !LessonModification.CanDeleteTaskOrExam(examIsGlobal, hasManagement))
+                    || (targetTask && !LessonModification.CanDeleteTaskOrExam(taskIsGlobal, hasManagement)))
+                {
+                    return false;
+                }
+
+                touchGlobal = examIsGlobal || taskIsGlobal;
+                touchPersonal = (targetExam && !examIsGlobal) || (targetTask && !taskIsGlobal);
 
                 if (mod != null)
                 {
@@ -448,81 +527,68 @@ namespace Portal_Studenta.Services
 
                     mod.ClearTaskOrExam(isExam);
 
-                    if (wasGlobalEntry)
+                    if (touchGlobal)
                     {
-                        if (mod.HasActiveModifications())
+                        updatedGroupPayload = BuildGroupModificationPayload(mod, lesson);
+                        if (updatedGroupPayload == null)
                         {
-                            updatedPayload = BuildGroupModificationPayload(mod, lesson);
-                            if (mod.HasNonTaskModifications())
+                            deleteGroupNode = true;
+                        }
+                        else if (mod.HasNonTaskModifications() && mod.IsGroupModification)
+                        {
+                            updatedGroupEvent = new FirebaseEvent
                             {
-                                updatedGroupEvent = new FirebaseEvent
-                                {
-                                    Uid = FirebaseService.SanitizeKey(mod.LessonKey),
-                                    Title = lesson.Title,
-                                    Type = lesson.Type,
-                                    Start = mod.ModifiedStart ?? lesson.Start,
-                                    End = mod.ModifiedEnd ?? lesson.End,
-                                    Place = mod.ModifiedPlace ?? lesson.Place,
-                                    Desc = mod.CancelReason ?? lesson.Desc,
-                                    TargetGroup = lesson.Group,
-                                    IsCanceled = mod.IsCanceled,
-                                    IsPersonal = false,
-                                    IsHighPriority = mod.HasExam,
-                                    OriginalStart = mod.OriginalStart,
-                                    OriginalEnd = lesson.OriginalEnd != default ? lesson.OriginalEnd : lesson.End,
-                                    OriginalPlace = !string.IsNullOrEmpty(lesson.OriginalPlace) ? lesson.OriginalPlace : lesson.Place
-                                };
-                            }
-                        }
-                        else
-                        {
-                            _modifications.Remove(key);
-                            shouldDeleteCloudNode = true;
+                                Uid = FirebaseService.SanitizeKey(mod.LessonKey),
+                                Title = lesson.Title,
+                                Type = lesson.Type,
+                                Start = mod.ModifiedStart ?? lesson.Start,
+                                End = mod.ModifiedEnd ?? lesson.End,
+                                Place = mod.ModifiedPlace ?? lesson.Place,
+                                Desc = mod.CancelReason ?? lesson.Desc,
+                                TargetGroup = lesson.Group,
+                                IsCanceled = mod.IsCanceled,
+                                IsPersonal = false,
+                                IsHighPriority = mod.HasExam && mod.GetEffectiveIsExamGlobal(),
+                                OriginalStart = mod.OriginalStart,
+                                OriginalEnd = lesson.OriginalEnd != default ? lesson.OriginalEnd : lesson.End,
+                                OriginalPlace = !string.IsNullOrEmpty(lesson.OriginalPlace) ? lesson.OriginalPlace : lesson.Place
+                            };
                         }
                     }
-                    else
+
+                    if (touchPersonal)
                     {
-                        if (mod.IsGroupModification && mod.HasNonTaskModifications())
+                        updatedPersonalPayload = BuildPersonalModificationPayload(mod, lesson);
+                        if (updatedPersonalPayload == null)
                         {
-                            // Zachowujemy modyfikację grupową starosty (np. zmiana sali), kasujemy tylko prywatny węzeł studenta
-                            shouldDeleteCloudNode = true;
+                            deletePersonalNode = true;
                         }
-                        else if (mod.HasActiveModifications())
-                        {
-                            updatedPayload = BuildPersonalModificationPayload(mod, lesson);
-                        }
-                        else
-                        {
-                            _modifications.Remove(key);
-                            shouldDeleteCloudNode = true;
-                        }
+                    }
+
+                    if (!mod.HasActiveModifications())
+                    {
+                        _modifications.Remove(key);
                     }
                 }
                 else
                 {
-                    shouldDeleteCloudNode = true;
+                    deleteGroupNode = touchGlobal;
+                    deletePersonalNode = touchPersonal;
                 }
 
-                if (isExam == true)
+                if (isExam != false)
                 {
                     lesson.HasExam = false;
+                    lesson.ExamDetails = string.Empty;
+                    lesson.IsExamGlobal = false;
+                    lesson.ExamAuthorId = string.Empty;
                     lesson.IsHighPriority = false;
                 }
-                else if (isExam == false)
+                if (isExam != true)
                 {
                     lesson.HasTask = false;
-                }
-                else
-                {
-                    lesson.HasExam = false;
-                    lesson.HasTask = false;
-                    lesson.IsHighPriority = false;
-                }
-
-                if (!lesson.HasExam && !lesson.HasTask)
-                {
                     lesson.TaskDetails = string.Empty;
-                    lesson.IsTaskOrExamGlobal = false;
+                    lesson.IsTaskGlobal = false;
                     lesson.TaskAuthorId = string.Empty;
                 }
 
@@ -535,18 +601,18 @@ namespace Portal_Studenta.Services
 
             if (_firebaseService != null)
             {
-                if (wasGlobalEntry && !string.IsNullOrWhiteSpace(groupCode))
+                if (touchGlobal && !string.IsNullOrWhiteSpace(groupCode))
                 {
-                    if (shouldDeleteCloudNode)
+                    if (deleteGroupNode)
                     {
                         await _firebaseService.DeleteGroupModificationAsync(groupCode, key);
                         await _firebaseService.DeleteGroupEventAsync(groupCode, FirebaseService.SanitizeKey(key));
                     }
                     else
                     {
-                        if (updatedPayload != null)
+                        if (updatedGroupPayload != null)
                         {
-                            await _firebaseService.PublishGroupModificationAsync(groupCode, key, updatedPayload);
+                            await _firebaseService.PublishGroupModificationAsync(groupCode, key, updatedGroupPayload);
                         }
                         if (updatedGroupEvent != null)
                         {
@@ -554,15 +620,16 @@ namespace Portal_Studenta.Services
                         }
                     }
                 }
-                else if (!wasGlobalEntry && !string.IsNullOrWhiteSpace(currentUserKey))
+
+                if (touchPersonal && !string.IsNullOrWhiteSpace(currentUserKey))
                 {
-                    if (shouldDeleteCloudNode)
+                    if (deletePersonalNode)
                     {
                         await _firebaseService.DeletePersonalModificationAsync(currentUserKey, key);
                     }
-                    else if (updatedPayload != null)
+                    else if (updatedPersonalPayload != null)
                     {
-                        await _firebaseService.PublishPersonalModificationAsync(currentUserKey, key, updatedPayload);
+                        await _firebaseService.PublishPersonalModificationAsync(currentUserKey, key, updatedPersonalPayload);
                     }
                 }
             }
@@ -712,15 +779,19 @@ namespace Portal_Studenta.Services
                         TargetGroup = lesson.Group,
                         IsCanceled = mod.IsCanceled,
                         IsPersonal = false,
-                        IsHighPriority = mod.HasExam && mod.GetEffectiveIsTaskOrExamGlobal(),
+                        IsHighPriority = mod.HasExam && mod.GetEffectiveIsExamGlobal(),
                         OriginalStart = lesson.OriginalStart != default ? lesson.OriginalStart : lesson.Start,
                         OriginalEnd = lesson.OriginalEnd != default ? lesson.OriginalEnd : lesson.End,
                         OriginalPlace = !string.IsNullOrEmpty(lesson.OriginalPlace) ? lesson.OriginalPlace : lesson.Place
                     };
                     await _firebaseService.PublishGroupEventAsync(_appState.GroupCode, fbEvent);
-                    if (mod.GetEffectiveIsTaskOrExamGlobal() && (mod.HasExam || mod.HasTask))
+                    if ((mod.HasExam && mod.GetEffectiveIsExamGlobal()) || (mod.HasTask && mod.GetEffectiveIsTaskGlobal()))
                     {
-                        await _firebaseService.PublishGroupModificationAsync(_appState.GroupCode, mod.LessonKey, BuildGroupModificationPayload(mod, lesson));
+                        var groupPayload = BuildGroupModificationPayload(mod, lesson);
+                        if (groupPayload != null)
+                        {
+                            await _firebaseService.PublishGroupModificationAsync(_appState.GroupCode, mod.LessonKey, groupPayload);
+                        }
                     }
                 }
                 catch (Exception ex)

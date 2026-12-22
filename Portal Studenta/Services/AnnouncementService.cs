@@ -1,10 +1,15 @@
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.Maui.Storage;
 
 namespace Portal_Studenta.Services
 {
     public class AnnouncementService
     {
+        internal const string KnownAnnouncementsPrefKey = "known_announcements";
+        internal const string DevBaselineSeededPrefKey = "notif_baseline_dev_announcements";
+        internal const string AnnouncementsBaselineGroupPrefKey = "notif_baseline_group_announcements";
+
         private readonly FirebaseService _firebaseService;
         private readonly AppState _appState;
         private readonly NotificationService? _notificationService;
@@ -16,6 +21,26 @@ namespace Portal_Studenta.Services
             _notificationService = notificationService;
         }
 
+        public static void MarkAnnouncementAsKnown(string? uid)
+        {
+            if (string.IsNullOrWhiteSpace(uid)) return;
+            try
+            {
+                var knownRaw = Preferences.Default.Get(KnownAnnouncementsPrefKey, "");
+                var knownIds = (knownRaw ?? "")
+                    .Split(';', StringSplitOptions.RemoveEmptyEntries)
+                    .ToHashSet(StringComparer.Ordinal);
+                if (knownIds.Add(uid))
+                {
+                    Preferences.Default.Set(KnownAnnouncementsPrefKey, string.Join(";", knownIds.TakeLast(100)));
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[AnnouncementService] MarkAnnouncementAsKnown error: {ex.Message}");
+            }
+        }
+
         public async Task<List<AnnouncementItem>> GetAnnouncementsAsync()
         {
             var allNews = new List<AnnouncementItem>();
@@ -24,14 +49,19 @@ namespace Portal_Studenta.Services
             var systemNews = await _firebaseService.GetSystemAnnouncementsAsync();
             allNews.AddRange(systemNews);
 
+            var nowUtc = DateTime.UtcNow;
+
             // 2. Jeśli student jest w grupie, pobierz ogłoszenia Starosty
-            if (!string.IsNullOrEmpty(_appState.GroupCode))
+            string normalizedGroup = string.IsNullOrWhiteSpace(_appState.GroupCode)
+                ? string.Empty
+                : FirebaseService.SanitizeKey(_appState.GroupCode).ToUpperInvariant();
+            if (!string.IsNullOrEmpty(normalizedGroup))
             {
                 var groupNews = await _firebaseService.GetAnnouncementsAsync(_appState.GroupCode);
-                
+
                 foreach (var item in groupNews)
                 {
-                    if (item.ExpireDate != default && item.ExpireDate < DateTime.Now)
+                    if (item.ExpireDate != default && AnnouncementLogic.NormalizeToUtc(item.ExpireDate) < nowUtc)
                     {
                         // Autousuwanie wygasłych ogłoszeń wyłącznie z uprawnieniami zarządzania
                         if (_appState.HasManagementPrivileges)
@@ -46,35 +76,73 @@ namespace Portal_Studenta.Services
                 }
             }
 
-            // Powiadomienia o nowych ogłoszeniach
+            // Powiadomienia o nowych ogłoszeniach (oddzielny baseline dla Dev i dla każdej grupy)
+            ProcessIncomingAnnouncements(normalizedGroup, allNews);
+
+            return AnnouncementLogic.FilterAndSort(allNews, DateTime.UtcNow);
+        }
+
+        internal void ProcessIncomingAnnouncements(string? normalizedGroupCode, IEnumerable<AnnouncementItem> items)
+        {
             try
             {
-                var knownRaw = Microsoft.Maui.Storage.Preferences.Default.Get("known_announcements", "");
+                var knownRaw = Preferences.Default.Get(KnownAnnouncementsPrefKey, "");
                 var knownIds = (knownRaw ?? "")
                     .Split(';', StringSplitOptions.RemoveEmptyEntries)
-                    .ToHashSet();
+                    .ToHashSet(StringComparer.Ordinal);
 
-                bool isFirstRun = knownIds.Count == 0;
+                bool devBaselineSeeded = Preferences.Default.Get(DevBaselineSeededPrefKey, false);
+                string groupBaseline = Preferences.Default.Get(AnnouncementsBaselineGroupPrefKey, string.Empty);
+                var currentGroup = normalizedGroupCode?.Trim().ToUpperInvariant() ?? string.Empty;
 
-                foreach (var item in allNews)
+                var itemList = items.Where(i => i != null && !string.IsNullOrEmpty(i.Uid)).ToList();
+                var systemItems = itemList.Where(i => i.IsSystem).ToList();
+                foreach (var item in systemItems)
                 {
-                    if (!string.IsNullOrEmpty(item.Uid) && !knownIds.Contains(item.Uid))
+                    if (knownIds.Add(item.Uid) && devBaselineSeeded)
                     {
-                        knownIds.Add(item.Uid);
-                        if (!isFirstRun && (item.IsPriority || item.IsSystem))
+                        _notificationService?.NotifyUrgentAnnouncement(item);
+                    }
+                }
+                if (!devBaselineSeeded && systemItems.Count > 0)
+                {
+                    Preferences.Default.Set(DevBaselineSeededPrefKey, true);
+                }
+
+                if (!string.IsNullOrEmpty(currentGroup))
+                {
+                    var groupByUid = itemList
+                        .Where(i => !i.IsSystem)
+                        .GroupBy(i => i.Uid, StringComparer.Ordinal)
+                        .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+                    var (toNotify, updatedBaseline, _) = NotificationScheduleLogic.EvaluateGroupNotificationBatch(
+                        currentGroup,
+                        groupBaseline,
+                        knownIds,
+                        groupByUid.Keys,
+                        canCommitBaseline: true);
+
+                    foreach (var uid in toNotify)
+                    {
+                        if (groupByUid.TryGetValue(uid, out var item))
                         {
                             _notificationService?.NotifyUrgentAnnouncement(item);
                         }
                     }
+
+                    if (!string.Equals(groupBaseline, updatedBaseline, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Preferences.Default.Set(AnnouncementsBaselineGroupPrefKey, updatedBaseline);
+                    }
                 }
-                Microsoft.Maui.Storage.Preferences.Default.Set("known_announcements", string.Join(";", knownIds.TakeLast(60)));
+
+                Preferences.Default.Set(KnownAnnouncementsPrefKey, string.Join(";", knownIds.TakeLast(200)));
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[AnnouncementService] Notification check error: {ex.Message}");
             }
-
-            return AnnouncementLogic.FilterAndSort(allNews, DateTime.Now);
         }
 
         public async Task AddAnnouncementAsync(AnnouncementItem item)
@@ -88,7 +156,12 @@ namespace Portal_Studenta.Services
             }
 
             item.IsSystem = false;
-            item.CreatedAt = DateTime.Now;
+            item.CreatedAt = DateTime.UtcNow;
+            if (item.ExpireDate != default)
+            {
+                item.ExpireDate = AnnouncementLogic.NormalizeToUtc(item.ExpireDate);
+            }
+            MarkAnnouncementAsKnown(item.Uid);
             await _firebaseService.PublishAnnouncementAsync(_appState.GroupCode, item);
         }
 

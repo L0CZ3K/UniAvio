@@ -257,6 +257,79 @@ namespace Portal_Studenta.Services
         }
 
         /// <summary>
+        /// Formatuje datę w formacie ISO (yyyy-MM-dd) niezależnie od kultury systemu (bezpieczne dla &lt;input type="date"&gt;).
+        /// </summary>
+        public static string FormatIsoDate(DateOnly date)
+            => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        /// <summary>
+        /// Bezpiecznie parsuje wartość ISO (yyyy-MM-dd) z elementu &lt;input type="date"&gt; niezależnie od kultury.
+        /// Ignoruje puste/częściowe napisy oraz lata spoza zakresu 2020–2100.
+        /// </summary>
+        public static bool TryParseIsoDate(object? rawValue, out DateOnly date)
+        {
+            date = default;
+            var str = rawValue?.ToString()?.Trim();
+            if (string.IsNullOrEmpty(str)) return false;
+
+            if (!DateOnly.TryParseExact(str, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+                return false;
+
+            if (parsed.Year is < 2020 or > 2100)
+                return false;
+
+            date = parsed;
+            return true;
+        }
+
+        /// <summary>
+        /// Wylicza bezpieczny początkowy termin dla modalu przesuwania zajęć (bez zawijania końca po północy).
+        /// </summary>
+        public static (DateOnly Date, TimeOnly Start, TimeOnly End) ResolveInitialMoveDateTime(Lesson? lesson, DateTime fallbackNow)
+        {
+            if (lesson == null)
+            {
+                var safeNow = fallbackNow.Year < 2024 ? DateTime.Today.AddHours(10) : fallbackNow;
+                var defaultStart = new TimeOnly(Math.Clamp(safeNow.Hour, 0, 23), Math.Clamp(safeNow.Minute, 0, 59));
+                var defaultEnd = defaultStart.Hour < 22 || (defaultStart.Hour == 22 && defaultStart.Minute <= 29)
+                    ? defaultStart.AddMinutes(90)
+                    : new TimeOnly(23, 59);
+                if (defaultEnd <= defaultStart) defaultEnd = new TimeOnly(23, 59);
+                return (DateOnly.FromDateTime(safeNow), defaultStart, defaultEnd);
+            }
+
+            var fallbackDate = fallbackNow.Year < 2024 ? DateTime.Today : fallbackNow.Date;
+            var start = lesson.Start.Year < 2024
+                ? fallbackDate.AddHours(Math.Clamp(lesson.Start.Hour, 0, 23)).AddMinutes(Math.Clamp(lesson.Start.Minute, 0, 59))
+                : lesson.Start;
+
+            var startDate = DateOnly.FromDateTime(start);
+            var startTime = TimeOnly.FromDateTime(start);
+
+            DateTime endCandidate = lesson.End.Year < 2024
+                ? start.AddMinutes(90)
+                : lesson.End;
+
+            TimeOnly endTime;
+            if (endCandidate.Date > start.Date || endCandidate <= start)
+            {
+                endTime = startTime.Hour < 22 || (startTime.Hour == 22 && startTime.Minute <= 29)
+                    ? startTime.AddMinutes(90)
+                    : new TimeOnly(23, 59);
+                if (endTime <= startTime)
+                {
+                    endTime = new TimeOnly(23, 59);
+                }
+            }
+            else
+            {
+                endTime = TimeOnly.FromDateTime(endCandidate);
+            }
+
+            return (startDate, startTime, endTime);
+        }
+
+        /// <summary>
         /// Aplikuje modyfikacje starosty/użytkownika do listy zajęć (odwołania, sale, godziny, zadania/egzaminy).
         /// </summary>
         public static void ApplyModifications(List<Lesson> lessons, IDictionary<string, LessonModification>? modifications)
@@ -278,10 +351,16 @@ namespace Portal_Studenta.Services
                         l.End = mod.ModifiedEnd.Value;
                     if (!string.IsNullOrEmpty(mod.ModifiedPlace))
                         l.Place = mod.ModifiedPlace;
+
                     l.HasExam = mod.HasExam;
+                    l.ExamDetails = mod.HasExam ? mod.GetEffectiveExamDetails() : string.Empty;
+                    l.IsExamGlobal = mod.HasExam && mod.GetEffectiveIsExamGlobal();
+                    l.ExamAuthorId = mod.HasExam ? (mod.ExamAuthorId ?? string.Empty) : string.Empty;
+
                     l.HasTask = mod.HasTask;
-                    if (!string.IsNullOrEmpty(mod.TaskDetails))
-                        l.TaskDetails = mod.TaskDetails;
+                    l.TaskDetails = mod.HasTask ? (mod.TaskDetails ?? string.Empty) : string.Empty;
+                    l.IsTaskGlobal = mod.HasTask && mod.GetEffectiveIsTaskGlobal();
+                    l.TaskAuthorId = mod.HasTask ? (mod.TaskAuthorId ?? string.Empty) : string.Empty;
                 }
             }
         }

@@ -289,20 +289,6 @@ namespace Portal_Studenta.Services
             return true;
         }
 
-        public bool RemoveStarosta(string? memberId)
-        {
-            if (string.IsNullOrWhiteSpace(memberId) || Starostas == null)
-            {
-                SyncRoleMapsFromLists();
-                return false;
-            }
-
-            var targets = BuildMatchSet(memberId);
-            int removed = Starostas.RemoveAll(s => IsMemberMatch(s, targets));
-            SyncRoleMapsFromLists();
-            return removed > 0;
-        }
-
         public bool RemoveMemberFromAllRoles(IEnumerable<string>? memberIds)
         {
             if (memberIds == null) return false;

@@ -169,22 +169,25 @@ namespace PortalStudenta.Tests
                 Title = "Algorytmy",
                 OriginalStart = new DateTime(2026, 11, 20, 8, 30, 0),
                 HasExam = true,
-                TaskDetails = "Kolokwium z grafów",
-                IsTaskOrExamGlobal = true,
-                TaskAuthorId = "1001",
+                ExamDetails = "Kolokwium z grafów",
+                IsExamGlobal = true,
+                ExamAuthorId = "1001",
                 IsGroupModification = true,
                 GroupCode = "INFA_2026"
             };
 
-            Assert.True(mod.GetEffectiveIsTaskOrExamGlobal());
-            Assert.True(LessonModification.CanDeleteTaskOrExam(mod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: true));
+            Assert.True(mod.GetEffectiveIsExamGlobal());
+            Assert.True(LessonModification.CanDeleteTaskOrExam(mod.GetEffectiveIsExamGlobal(), hasManagementPrivileges: true));
 
             mod.ClearTaskOrExam();
 
             Assert.False(mod.HasExam);
             Assert.False(mod.HasTask);
+            Assert.Null(mod.ExamDetails);
+            Assert.Null(mod.IsExamGlobal);
+            Assert.Null(mod.ExamAuthorId);
             Assert.Null(mod.TaskDetails);
-            Assert.Null(mod.IsTaskOrExamGlobal);
+            Assert.Null(mod.IsTaskGlobal);
             Assert.Null(mod.TaskAuthorId);
             Assert.False(mod.HasActiveModifications());
         }
@@ -199,8 +202,8 @@ namespace PortalStudenta.Tests
                 LessonKey = "FIZYKA_LAB_202611211000_1",
                 Title = "Fizyka",
                 HasExam = true,
-                TaskDetails = "Kolokwium grupowe",
-                IsTaskOrExamGlobal = true,
+                ExamDetails = "Kolokwium grupowe",
+                IsExamGlobal = true,
                 IsGroupModification = true,
                 GroupCode = "INFA_2026"
             };
@@ -210,24 +213,24 @@ namespace PortalStudenta.Tests
                 LessonKey = "FIZYKA_LAB_202611221000_1",
                 Title = "Fizyka",
                 HasExam = true,
-                IsTaskOrExamGlobal = null,
+                IsExamGlobal = null,
                 IsGroupModification = true,
                 GroupCode = "INFA_2026"
             };
 
-            Assert.True(groupMod.GetEffectiveIsTaskOrExamGlobal());
-            Assert.True(legacyGroupMod.GetEffectiveIsTaskOrExamGlobal());
-            Assert.False(LessonModification.CanDeleteTaskOrExam(groupMod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: false));
-            Assert.False(LessonModification.CanDeleteTaskOrExam(legacyGroupMod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: false));
+            Assert.True(groupMod.GetEffectiveIsExamGlobal());
+            Assert.True(legacyGroupMod.GetEffectiveIsExamGlobal());
+            Assert.False(LessonModification.CanDeleteTaskOrExam(groupMod.GetEffectiveIsExamGlobal(), hasManagementPrivileges: false));
+            Assert.False(LessonModification.CanDeleteTaskOrExam(legacyGroupMod.GetEffectiveIsExamGlobal(), hasManagementPrivileges: false));
 
             var personalMod = new LessonModification
             {
                 LessonKey = "MATEMATYKA_CW_202611231200_2",
                 Title = "Matematyka",
                 HasExam = true,
-                TaskDetails = "Moje kolokwium indywidualne",
-                IsTaskOrExamGlobal = false,
-                TaskAuthorId = "s222333",
+                ExamDetails = "Moje kolokwium indywidualne",
+                IsExamGlobal = false,
+                ExamAuthorId = "s222333",
                 IsGroupModification = false
             };
 
@@ -237,15 +240,15 @@ namespace PortalStudenta.Tests
                 Title = "Matematyka",
                 HasTask = true,
                 TaskDetails = "Zadanie bez nowej flagi",
-                IsTaskOrExamGlobal = null,
+                IsTaskGlobal = null,
                 IsGroupModification = false,
                 GroupCode = null
             };
 
-            Assert.False(personalMod.GetEffectiveIsTaskOrExamGlobal());
-            Assert.False(legacyPersonalMod.GetEffectiveIsTaskOrExamGlobal());
-            Assert.True(LessonModification.CanDeleteTaskOrExam(personalMod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: false));
-            Assert.True(LessonModification.CanDeleteTaskOrExam(legacyPersonalMod.GetEffectiveIsTaskOrExamGlobal(), hasManagementPrivileges: false));
+            Assert.False(personalMod.GetEffectiveIsExamGlobal());
+            Assert.False(legacyPersonalMod.GetEffectiveIsTaskGlobal());
+            Assert.True(LessonModification.CanDeleteTaskOrExam(personalMod.GetEffectiveIsExamGlobal(), hasManagementPrivileges: false));
+            Assert.True(LessonModification.CanDeleteTaskOrExam(legacyPersonalMod.GetEffectiveIsTaskGlobal(), hasManagementPrivileges: false));
 
             personalMod.ClearTaskOrExam();
             legacyPersonalMod.ClearTaskOrExam();
@@ -286,9 +289,9 @@ namespace PortalStudenta.Tests
                 ModifiedStart = newStart,
                 ModifiedEnd = newEnd,
                 HasExam = true,
-                TaskDetails = "Kolokwium z SQL",
-                IsTaskOrExamGlobal = true,
-                TaskAuthorId = "starosta_1",
+                ExamDetails = "Kolokwium z SQL",
+                IsExamGlobal = true,
+                ExamAuthorId = "starosta_1",
                 IsGroupModification = true,
                 GroupCode = "INFA_2026"
             };
@@ -297,8 +300,11 @@ namespace PortalStudenta.Tests
 
             Assert.False(mod.HasExam);
             Assert.False(mod.HasTask);
+            Assert.Null(mod.ExamDetails);
+            Assert.Null(mod.IsExamGlobal);
+            Assert.Null(mod.ExamAuthorId);
             Assert.Null(mod.TaskDetails);
-            Assert.Null(mod.IsTaskOrExamGlobal);
+            Assert.Null(mod.IsTaskGlobal);
             Assert.Null(mod.TaskAuthorId);
             Assert.True(mod.HasNonTaskModifications());
             Assert.True(mod.HasActiveModifications());

@@ -9,8 +9,8 @@
     var actPlace = ShowModified ? Lesson.Place : (!string.IsNullOrEmpty(Lesson.OriginalPlace) ? Lesson.OriginalPlace : Lesson.Place);
     var lecturers = ScheduleLogic.GetLessonLecturers(Lesson);
 
-    <div class="modal-overlay active" @onclick="OnClose">
-        <div class="modal-content lesson-details-sheet" @onclick:stopPropagation="true">
+    <div class="modal-overlay active" @onpointerdown="() => _overlayPointerDown = true" @onclick="HandleOverlayClick">
+        <div class="modal-content lesson-details-sheet" @onpointerdown:stopPropagation="true" @onclick:stopPropagation="true">
             <div class="modal-sheet-handle"></div>
             <button class="close-modal" @onclick="OnClose">&times;</button>
 
@@ -70,27 +70,52 @@
                 </div>
             }
 
-            @if ((Lesson.HasTask || Lesson.HasExam) && ShowModified)
+            @if (Lesson.HasExam && ShowExamBadge)
             {
-                bool isGlobalEntry = Lesson.IsTaskOrExamGlobal;
-                bool canDeleteTaskOrExam = LessonModification.CanDeleteTaskOrExam(isGlobalEntry, HasManagementPrivileges);
-                <div style="background: rgba(255, 159, 10, 0.1); border-left: 3px solid @(Lesson.HasExam ? "var(--danger-color)" : "var(--warning-color)"); padding: 12px 14px; border-radius: 10px; margin-bottom: 16px;">
+                bool isGlobalExam = Lesson.IsExamGlobal;
+                bool canDeleteExam = LessonModification.CanDeleteTaskOrExam(isGlobalExam, HasManagementPrivileges);
+                <div style="background: rgba(255, 69, 58, 0.1); border-left: 3px solid var(--danger-color); padding: 12px 14px; border-radius: 10px; margin-bottom: 12px;">
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
                         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                            <h4 style="color: @(Lesson.HasExam ? "var(--danger-color)" : "var(--warning-color)"); margin: 0; font-size: 0.95rem;">
-                                @(Lesson.HasExam
-                                    ? (CurrentLang == "en-US" ? "🚨 Exam!" : "🚨 Kolokwium!")
-                                    : (CurrentLang == "en-US" ? "📝 Homework / Task" : "📝 Zadanie domowe"))
+                            <h4 style="color: var(--danger-color); margin: 0; font-size: 0.95rem;">
+                                @(CurrentLang == "en-US" ? "🚨 Exam!" : "🚨 Kolokwium!")
                             </h4>
-                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalEntry ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalEntry ? "var(--color-starosta)" : "var(--primary-color)");">
-                                @(isGlobalEntry
+                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalExam ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalExam ? "var(--color-starosta)" : "var(--primary-color)");">
+                                @(isGlobalExam
                                     ? (CurrentLang == "en-US" ? "👑 Starosta / Group" : "👑 Starosta / Grupa")
                                     : (CurrentLang == "en-US" ? "👤 Private" : "👤 Prywatne"))
                             </span>
                         </div>
-                        @if (canDeleteTaskOrExam)
+                        @if (canDeleteExam)
                         {
-                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="OnRemoveTaskOrExam" @onclick:stopPropagation="true" disabled="@IsBusy">
+                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="OnRemoveExam" @onclick:stopPropagation="true" disabled="@IsBusy">
+                                🗑️ @(CurrentLang == "en-US" ? "Delete" : "Usuń")
+                            </button>
+                        }
+                    </div>
+                    <p style="margin: 0; color: var(--text-main); font-size: 0.88rem; white-space: pre-wrap;">@Lesson.ExamDetails</p>
+                </div>
+            }
+
+            @if (Lesson.HasTask && ShowTaskBadge)
+            {
+                bool isGlobalTask = Lesson.IsTaskGlobal;
+                bool canDeleteTask = LessonModification.CanDeleteTaskOrExam(isGlobalTask, HasManagementPrivileges);
+                <div style="background: rgba(255, 159, 10, 0.1); border-left: 3px solid var(--warning-color); padding: 12px 14px; border-radius: 10px; margin-bottom: 16px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <h4 style="color: var(--warning-color); margin: 0; font-size: 0.95rem;">
+                                @(CurrentLang == "en-US" ? "📝 Homework / Task" : "📝 Zadanie domowe")
+                            </h4>
+                            <span style="font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: @(isGlobalTask ? "rgba(249, 115, 22, 0.16)" : "rgba(10, 132, 255, 0.14)"); color: @(isGlobalTask ? "var(--color-starosta)" : "var(--primary-color)");">
+                                @(isGlobalTask
+                                    ? (CurrentLang == "en-US" ? "👑 Starosta / Group" : "👑 Starosta / Grupa")
+                                    : (CurrentLang == "en-US" ? "👤 Private" : "👤 Prywatne"))
+                            </span>
+                        </div>
+                        @if (canDeleteTask)
+                        {
+                            <button type="button" class="btn btn-sm btn-danger" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem; font-weight: 600;" @onclick="OnRemoveTask" @onclick:stopPropagation="true" disabled="@IsBusy">
                                 🗑️ @(CurrentLang == "en-US" ? "Delete" : "Usuń")
                             </button>
                         }
@@ -193,6 +218,8 @@
     [Parameter] public Lesson? Lesson { get; set; }
     [Parameter] public string CurrentLang { get; set; } = "pl-PL";
     [Parameter] public bool ShowModified { get; set; } = true;
+    [Parameter] public bool ShowExamBadge { get; set; } = true;
+    [Parameter] public bool ShowTaskBadge { get; set; } = true;
     [Parameter] public string BorderColor { get; set; } = "var(--border-color, #334155)";
     [Parameter] public bool IsBusy { get; set; }
     [Parameter] public bool HasManagementPrivileges { get; set; }
@@ -202,9 +229,22 @@
     [Parameter] public EventCallback OnOpenTask { get; set; }
     [Parameter] public EventCallback OnOpenExam { get; set; }
     [Parameter] public EventCallback OnOpenNotes { get; set; }
-    [Parameter] public EventCallback OnRemoveTaskOrExam { get; set; }
+    [Parameter] public EventCallback OnRemoveExam { get; set; }
+    [Parameter] public EventCallback OnRemoveTask { get; set; }
     [Parameter] public EventCallback OnDeleteEvent { get; set; }
     [Parameter] public EventCallback OnCancelOrRestore { get; set; }
     [Parameter] public EventCallback OnOpenMove { get; set; }
     [Parameter] public EventCallback OnOpenRoom { get; set; }
+
+    private bool _overlayPointerDown;
+
+    private async Task HandleOverlayClick()
+    {
+        bool shouldClose = _overlayPointerDown && !IsBusy;
+        _overlayPointerDown = false;
+        if (shouldClose)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
 }

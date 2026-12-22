@@ -16,7 +16,9 @@ namespace Portal_Studenta.Services
         public DateTime CreatedAt { get; set; }
         public DateTime ExpireDate { get; set; }
 
-        public string DisplayTime => AnnouncementLogic.FormatDisplayTime(CreatedAt, DateTime.Today);
+        public string DisplayTime => AnnouncementLogic.FormatDisplayTime(
+            AnnouncementLogic.ToDisplayLocalTime(CreatedAt),
+            DateTime.Today);
     }
 
     /// <summary>
@@ -25,15 +27,40 @@ namespace Portal_Studenta.Services
     /// </summary>
     public static class AnnouncementLogic
     {
+        public static DateTime NormalizeToUtc(DateTime dt)
+        {
+            if (dt == default) return default;
+            return dt.Kind switch
+            {
+                DateTimeKind.Utc => dt,
+                DateTimeKind.Local => dt.ToUniversalTime(),
+                _ => DateTime.SpecifyKind(dt, DateTimeKind.Local).ToUniversalTime()
+            };
+        }
+
+        public static DateTime ToDisplayLocalTime(DateTime dt)
+        {
+            if (dt == default) return default;
+            return dt.Kind == DateTimeKind.Utc ? dt.ToLocalTime() : dt;
+        }
+
         public static List<AnnouncementItem> FilterAndSort(IEnumerable<AnnouncementItem>? items, DateTime now)
         {
             if (items == null) return new List<AnnouncementItem>();
 
+            bool compareInUtc = now.Kind == DateTimeKind.Utc;
+
             return items
-                .Where(n => n != null && (n.ExpireDate == default || n.ExpireDate > now))
+                .Where(n => n != null && (n.ExpireDate == default || ToComparable(n.ExpireDate, compareInUtc) > now))
                 .OrderByDescending(n => n.IsPriority)
-                .ThenByDescending(n => n.CreatedAt)
+                .ThenByDescending(n => ToComparable(n.CreatedAt, compareInUtc))
                 .ToList();
+        }
+
+        private static DateTime ToComparable(DateTime dt, bool inUtc)
+        {
+            if (dt == default) return default;
+            return inUtc ? NormalizeToUtc(dt) : ToDisplayLocalTime(dt);
         }
 
         /// <summary>
@@ -57,9 +84,10 @@ namespace Portal_Studenta.Services
         {
             if (createdAt == default) return string.Empty;
 
-            return createdAt.Date == today.Date
-                ? $"Dzisiaj {createdAt:HH:mm}"
-                : $"{createdAt:dd.MM} {createdAt:HH:mm}";
+            var localCreated = ToDisplayLocalTime(createdAt);
+            return localCreated.Date == today.Date
+                ? $"Dzisiaj {localCreated:HH:mm}"
+                : $"{localCreated:dd.MM} {localCreated:HH:mm}";
         }
     }
 }

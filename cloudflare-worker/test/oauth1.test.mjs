@@ -9,6 +9,7 @@ import {
   sanitizeFirebaseKey,
 } from '../src/firebaseJwt.js';
 import {
+  buildScopedFirebaseUid,
   handleRequest,
   isValidCallbackUrl,
   resolveUniversity,
@@ -409,4 +410,87 @@ test('Router HTTP obsługuje /health, OPTIONS CORS, walidację /oauth/request-to
   );
   assert.equal(crashRes.status, 500);
   assert.deepEqual(await crashRes.json(), { error: 'Internal Server Error' });
+});
+
+test('generateOAuthHeader zachowuje duplikaty kluczy query zgodnie z RFC 5849 i sortuje po wartościach', async () => {
+  const baseArgs = {
+    method: 'GET',
+    consumerKey: 'ck_dup',
+    consumerSecret: 'cs_dup',
+    token: 'tok_dup',
+    tokenSecret: 'sec_dup',
+    nonce: 'nonce_dup',
+    timestamp: 1700000999,
+  };
+
+  const h1 = await generateOAuthHeader({
+    ...baseArgs,
+    url: 'https://usosapi.polsl.pl/services/courses/course_edition?tag=z&tag=a&tag=m',
+  });
+  const h2 = await generateOAuthHeader({
+    ...baseArgs,
+    url: 'https://usosapi.polsl.pl/services/courses/course_edition?tag=a&tag=m&tag=z',
+  });
+  const hSingle = await generateOAuthHeader({
+    ...baseArgs,
+    url: 'https://usosapi.polsl.pl/services/courses/course_edition?tag=z',
+  });
+  const hComma = await generateOAuthHeader({
+    ...baseArgs,
+    url: 'https://usosapi.polsl.pl/services/courses/course_edition?tag=z,a,m',
+  });
+
+  const sig1 = extractOAuthParam(h1, 'oauth_signature');
+  const sig2 = extractOAuthParam(h2, 'oauth_signature');
+  assert.equal(sig1, sig2);
+  assert.notEqual(sig1, extractOAuthParam(hSingle, 'oauth_signature'));
+  assert.notEqual(sig1, extractOAuthParam(hComma, 'oauth_signature'));
+  assert.ok(!h1.includes('tag='));
+});
+
+test('buildScopedFirebaseUid izoluje UID pomiędzy uczelniami z zachowaniem wstecznej kompatybilności POLSL', () => {
+  assert.equal(buildScopedFirebaseUid('polsl', '312.456/A', '88123'), '312_456_A');
+  assert.equal(buildScopedFirebaseUid('POLSL', '', '88123'), 'usos_88123');
+  assert.equal(buildScopedFirebaseUid('pw', '312456', '88123'), 'pw_312456');
+  assert.equal(buildScopedFirebaseUid('pw', '', '88123'), 'pw_usos_88123');
+  assert.equal(buildScopedFirebaseUid('uj', '312456', ''), 'uj_312456');
+  assert.notEqual(
+    buildScopedFirebaseUid('polsl', '312456', '1'),
+    buildScopedFirebaseUid('pw', '312456', '1'),
+  );
+  assert.equal(buildScopedFirebaseUid('polsl', '', ''), '');
+});
+
+test('Rate limiter na IP blokuje nadmiarowe żądania do /oauth/* oraz /firebase/token kodem 429 z Retry-After', async () => {
+  const seenKeys = [];
+  const rateLimitedEnv = {
+    AUTH_RATE_LIMITER: {
+      async limit({ key }) {
+        seenKeys.push(key);
+        return { success: false };
+      },
+    },
+  };
+
+  for (const path of ['/oauth/request-token', '/oauth/access-token', '/firebase/token']) {
+    const res = await handleRequest(
+      new Request(`https://worker.test${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.42',
+        },
+        body: '{}',
+      }),
+      rateLimitedEnv,
+    );
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get('Retry-After'), '60');
+  }
+
+  assert.deepEqual(seenKeys, [
+    'oauth_request_token:198.51.100.42',
+    'oauth_access_token:198.51.100.42',
+    'firebase_token:198.51.100.42',
+  ]);
 });

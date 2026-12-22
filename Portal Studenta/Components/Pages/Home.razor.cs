@@ -36,6 +36,7 @@ public partial class Home : ComponentBase, IDisposable
     private GroupPoll? ActivePoll;
 
     private Lesson? SelectedLesson;
+    private string? _selectedLessonKey;
     private AnnouncementItem? SelectedAnnouncement;
     private bool IsLessonModalOpen = false;
     private bool IsNewsModalOpen = false;
@@ -221,6 +222,14 @@ public partial class Home : ComponentBase, IDisposable
         var allEvents = ScheduleLogic.IsChangesModeAvailable(AppState.GroupCode)
             ? ScheduleService.GetAllEvents()
             : ScheduleService.GetUsosWithPersonalEvents();
+        if (!string.IsNullOrEmpty(_selectedLessonKey))
+        {
+            var relinked = allEvents.FirstOrDefault(e => ScheduleLogic.GetLessonKey(e) == _selectedLessonKey);
+            if (relinked != null)
+            {
+                SelectedLesson = relinked;
+            }
+        }
         var now = DateTime.Now;
 
         OngoingEvent = allEvents.FirstOrDefault(e => !e.IsCanceled && e.Start <= now && e.End > now);
@@ -267,18 +276,22 @@ public partial class Home : ComponentBase, IDisposable
         }
     }
 
-    private void OpenLessonModal(Lesson lesson) { SelectedLesson = lesson; IsLessonModalOpen = true; }
+    private void OpenLessonModal(Lesson lesson)
+    {
+        SelectedLesson = lesson;
+        _selectedLessonKey = ScheduleLogic.GetLessonKey(lesson);
+        IsLessonModalOpen = true;
+    }
     private void OpenNewsModal(AnnouncementItem item) { SelectedAnnouncement = item; IsNewsModalOpen = true; }
 
     private void OpenMoveModal()
     {
         if (SelectedLesson != null)
         {
-            var start = SelectedLesson.Start.Year < 2024 ? DateTime.Today.AddHours(SelectedLesson.Start.Hour).AddMinutes(SelectedLesson.Start.Minute) : SelectedLesson.Start;
-            var end = SelectedLesson.End.Year < 2024 ? start.AddHours(1.5) : SelectedLesson.End;
-            moveDate = DateOnly.FromDateTime(start);
-            moveStartTime = TimeOnly.FromDateTime(start);
-            moveEndTime = TimeOnly.FromDateTime(end);
+            var initial = ScheduleLogic.ResolveInitialMoveDateTime(SelectedLesson, DateTime.Now);
+            moveDate = initial.Date;
+            moveStartTime = initial.Start;
+            moveEndTime = initial.End;
         }
         IsLessonModalOpen = false;
         IsMoveModalOpen = true;
@@ -300,6 +313,7 @@ public partial class Home : ComponentBase, IDisposable
         IsNewsModalOpen = false;
         IsMoveModalOpen = false;
         IsRoomModalOpen = false;
+        _selectedLessonKey = null;
     }
 
     private async Task ToggleCancelLesson()
@@ -353,10 +367,10 @@ public partial class Home : ComponentBase, IDisposable
         }
     }
 
-    private async Task ActionRemoveTaskOrExam()
+    private async Task ActionRemoveTaskOrExam(bool isExam)
     {
         if (SelectedLesson == null) return;
-        bool removed = await ScheduleService.RemoveTaskOrExamAsync(SelectedLesson);
+        bool removed = await ScheduleService.RemoveTaskOrExamAsync(SelectedLesson, isExam);
         if (!removed)
         {
             Layout?.ShowToast(
@@ -368,7 +382,9 @@ public partial class Home : ComponentBase, IDisposable
         }
 
         Layout?.ShowToast(
-            CurrentLang == "en-US" ? "Exam / task removed." : "Kolokwium / zadanie zostało usunięte.",
+            isExam
+                ? (CurrentLang == "en-US" ? "Exam removed." : "Kolokwium zostało usunięte.")
+                : (CurrentLang == "en-US" ? "Task removed." : "Zadanie zostało usunięte."),
             MainLayout.ToastType.Info);
         await LoadDataAsync();
         AppState.NotifyStateChanged();
@@ -432,20 +448,7 @@ public partial class Home : ComponentBase, IDisposable
         try
         {
             ActivePoll = polls.FirstOrDefault(p => !p.IsClosed);
-            if (ActivePoll != null)
-            {
-                var knownPollsRaw = Preferences.Default.Get("known_group_polls", "");
-                var knownPolls = (knownPollsRaw ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
-                if (!knownPolls.Contains(ActivePoll.Id))
-                {
-                    knownPolls.Add(ActivePoll.Id);
-                    Preferences.Default.Set("known_group_polls", string.Join(";", knownPolls.TakeLast(30)));
-                    if (!string.IsNullOrEmpty(knownPollsRaw))
-                    {
-                        NotificationService.NotifyNewPoll(ActivePoll);
-                    }
-                }
-            }
+            NotificationService.ProcessIncomingGroupPolls(AppState.GroupCode, polls);
         }
         catch (Exception ex)
         {

@@ -560,6 +560,70 @@ namespace Portal_Studenta.Services
             _ = SendNotificationAsync(title, body, NotificationCategory.Poll, NotificationScheduleLogic.RouteHome);
         }
 
+        public const string KnownGroupPollsPrefKey = "known_group_polls";
+        public const string PollsBaselineGroupPrefKey = "notif_baseline_group_polls";
+
+        public static void MarkPollAsKnown(string? pollId)
+        {
+            if (string.IsNullOrWhiteSpace(pollId)) return;
+            try
+            {
+                var knownPollsRaw = Preferences.Default.Get(KnownGroupPollsPrefKey, "");
+                var knownPolls = (knownPollsRaw ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+                if (knownPolls.Add(pollId))
+                {
+                    Preferences.Default.Set(KnownGroupPollsPrefKey, string.Join(";", knownPolls.TakeLast(60)));
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[NotificationService] MarkPollAsKnown error: {ex.Message}");
+            }
+        }
+
+        public void ProcessIncomingGroupPolls(string? groupCode, IEnumerable<GroupPoll>? polls)
+        {
+            if (string.IsNullOrWhiteSpace(groupCode) || polls == null) return;
+
+            try
+            {
+                var normalizedGroup = FirebaseService.SanitizeKey(groupCode).ToUpperInvariant();
+                var knownPollsRaw = Preferences.Default.Get(KnownGroupPollsPrefKey, "");
+                var knownPolls = (knownPollsRaw ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+                var baselineGroup = Preferences.Default.Get(PollsBaselineGroupPrefKey, string.Empty);
+
+                var pollsById = polls
+                    .Where(p => p != null && !string.IsNullOrWhiteSpace(p.Id))
+                    .GroupBy(p => p.Id, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+                var (toNotify, updatedBaseline, _) = NotificationScheduleLogic.EvaluateGroupNotificationBatch(
+                    normalizedGroup,
+                    baselineGroup,
+                    knownPolls,
+                    pollsById.Keys,
+                    canCommitBaseline: true);
+
+                foreach (var id in toNotify)
+                {
+                    if (pollsById.TryGetValue(id, out var poll) && !poll.IsClosed)
+                    {
+                        NotifyNewPoll(poll);
+                    }
+                }
+
+                if (!string.Equals(baselineGroup, updatedBaseline, StringComparison.OrdinalIgnoreCase))
+                {
+                    Preferences.Default.Set(PollsBaselineGroupPrefKey, updatedBaseline);
+                }
+                Preferences.Default.Set(KnownGroupPollsPrefKey, string.Join(";", knownPolls.TakeLast(100)));
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[NotificationService] ProcessIncomingGroupPolls error: {ex.Message}");
+            }
+        }
+
         public async Task ScheduleClassReminderAsync(Lesson lesson, int? minutesBefore = null)
         {
             if (Volatile.Read(ref _disposed) != 0 || !IsEnabled || !NotifyUpcomingClasses || lesson == null || lesson.IsCanceled) return;

@@ -53,6 +53,7 @@ namespace Portal_Studenta.Services
                 var exportDir = Path.Combine(Path.GetTempPath(), "UniAvio_Export");
 #endif
                 if (!Directory.Exists(exportDir)) Directory.CreateDirectory(exportDir);
+                CleanupExpiredExportFiles(exportDir);
                 var targetPdfPath = Path.Combine(exportDir, fileName);
 
                 var html = await GeneratePrintableHtmlAsync(note, noteService);
@@ -199,6 +200,32 @@ namespace Portal_Studenta.Services
 
         internal const string AutoPrintScriptBody =
             "window.onload = function() { setTimeout(function() { window.print(); }, 350); };";
+
+        internal static void CleanupExpiredExportFiles(string exportDir, DateTime? utcNow = null)
+        {
+            if (string.IsNullOrWhiteSpace(exportDir) || !Directory.Exists(exportDir)) return;
+
+            var cutoffUtc = (utcNow ?? DateTime.UtcNow).AddHours(-24);
+            try
+            {
+                foreach (var filePath in Directory.EnumerateFiles(exportDir))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTimeUtc(filePath) < cutoffUtc)
+                        {
+                            File.Delete(filePath);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
 
         internal static readonly string AutoPrintScriptSha256Source =
             $"'sha256-{Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(AutoPrintScriptBody)))}'";
@@ -582,7 +609,6 @@ namespace Portal_Studenta.Services
 
     <div class=""footer"">
         <span>Wygenerowano z aplikacji Portal Studenta</span>
-        <span>Strona 1</span>
     </div>
 </body>
 </html>";
@@ -626,6 +652,7 @@ namespace Portal_Studenta.Services
                 var exportDir = Path.Combine(Path.GetTempPath(), "UniAvio_Export");
 #endif
                 if (!Directory.Exists(exportDir)) Directory.CreateDirectory(exportDir);
+                CleanupExpiredExportFiles(exportDir);
                 var targetPdfPath = Path.Combine(exportDir, fileName);
 
                 var html = await GenerateSubjectCompilationHtmlAsync(subjectTitle, notes, noteService);

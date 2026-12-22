@@ -1,7 +1,7 @@
 @namespace Portal_Studenta.Components.Schedule
 
-<div class="modal-overlay active" @onclick="OnClose">
-    <div class="modal-content" @onclick:stopPropagation="true">
+<div class="modal-overlay active" @onpointerdown="() => _overlayPointerDown = true" @onclick="HandleOverlayClick">
+    <div class="modal-content" @onpointerdown:stopPropagation="true" @onclick:stopPropagation="true">
         <div class="modal-sheet-handle"></div>
         <button class="close-modal" @onclick="OnClose">&times;</button>
 
@@ -50,10 +50,21 @@
 
     private string newRoom = "";
     private string roomModalScope = "one";
+    private bool _overlayPointerDown;
 
     protected override void OnInitialized()
     {
         newRoom = InitialRoom;
+    }
+
+    private async Task HandleOverlayClick()
+    {
+        bool shouldClose = _overlayPointerDown && !IsBusy;
+        _overlayPointerDown = false;
+        if (shouldClose)
+        {
+            await OnClose.InvokeAsync();
+        }
     }
 
     private async Task HandleSaveAsync()

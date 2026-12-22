@@ -20,7 +20,7 @@
                 {
                     @if (FilteredNotes.Any())
                     {
-                        <button class="btn btn-sm btn-outline-danger" @onclick="OnEmptyTrash" title="Trwale opróżnij kosz" style="border-radius: 8px; font-weight: 600; padding: 4px 8px; font-size: 0.78rem;">
+                        <button class="btn btn-sm btn-outline-danger" @onclick="OnEmptyTrash" title='@(CurrentLang == "en-US" ? "Permanently empty trash" : "Trwale opróżnij kosz")' style="border-radius: 8px; font-weight: 600; padding: 4px 8px; font-size: 0.78rem;">
                             🔥 @(CurrentLang == "en-US" ? "Empty" : "Opróżnij")
                         </button>
                     }
@@ -29,11 +29,11 @@
                 {
                     @if (FilteredNotes.Any())
                     {
-                        <button class="btn btn-sm" @onclick="OnExportSubjectPdf" disabled="@IsExportingSubjectPdf" title="Eksportuj wszystkie notatki z tego folderu/przedmiotu jako jeden skrypt PDF ze spisem treści" style="background: rgba(120, 120, 128, 0.14); border: 1px solid var(--border-color); color: var(--text-main); border-radius: 8px; font-weight: 600; padding: 4px 8px; font-size: 0.78rem;">
+                        <button class="btn btn-sm" @onclick="OnExportSubjectPdf" disabled="@IsExportingSubjectPdf" title='@(CurrentLang == "en-US" ? "Export all notes in this folder/course as a single PDF script with table of contents" : "Eksportuj wszystkie notatki z tego folderu/przedmiotu jako jeden skrypt PDF ze spisem treści")' style="background: rgba(120, 120, 128, 0.14); border: 1px solid var(--border-color); color: var(--text-main); border-radius: 8px; font-weight: 600; padding: 4px 8px; font-size: 0.78rem;">
                             @(IsExportingSubjectPdf ? "⏳" : "📚 PDF")
                         </button>
                     }
-                    <button class="btn btn-sm btn-primary" @onclick="OnCreateNewNote" title="Dodaj notatkę do tego folderu" style="border-radius: 8px; font-weight: 600; padding: 4px 10px; font-size: 0.82rem;">
+                    <button class="btn btn-sm btn-primary" @onclick="OnCreateNewNote" title='@(CurrentLang == "en-US" ? "Add note to this folder" : "Dodaj notatkę do tego folderu")' style="border-radius: 8px; font-weight: 600; padding: 4px 10px; font-size: 0.82rem;">
                         + @(CurrentLang == "en-US" ? "New" : "Nowa")
                     </button>
                 }
@@ -71,11 +71,11 @@
                     </h4>
                     @if (note.IsPinned)
                     {
-                        <span style="font-size: 0.8rem;" title="Przypięta">📌</span>
+                        <span style="font-size: 0.8rem;" title='@(CurrentLang == "en-US" ? "Pinned" : "Przypięta")'>📌</span>
                     }
                     @if (note.SharingMode == NoteSharingMode.SharedWithAll && note.IsReadOnlyForGroup)
                     {
-                        <span style="font-size: 0.78rem;" title="Tylko do odczytu dla grupy">🛡️</span>
+                        <span style="font-size: 0.78rem;" title='@(CurrentLang == "en-US" ? "Read-only for group" : "Tylko do odczytu dla grupy")'>🛡️</span>
                     }
                 </div>
                 <div class="note-card-snippet">
@@ -90,15 +90,15 @@
                         }
                         @if (note.SharingMode == NoteSharingMode.LocalOnly)
                         {
-                            <span class="note-badge-pill" title="Lokalnie na tym urządzeniu" style="color: var(--text-muted);">🔒</span>
+                            <span class="note-badge-pill" title='@(CurrentLang == "en-US" ? "Local on this device" : "Lokalnie na tym urządzeniu")' style="color: var(--text-muted);">🔒</span>
                         }
                         else if (note.SharingMode == NoteSharingMode.BetweenDevices)
                         {
-                            <span class="note-badge-pill" title="Synchronizowana między Twoimi urządzeniami" style="color: #0284c7;">📱💻</span>
+                            <span class="note-badge-pill" title='@(CurrentLang == "en-US" ? "Synced across your devices" : "Synchronizowana między Twoimi urządzeniami")' style="color: #0284c7;">📱💻</span>
                         }
                         else if (note.SharingMode == NoteSharingMode.SharedWithAll || note.IsSharedWithGroup)
                         {
-                            <span class="note-badge-pill" title="Udostępniona wszystkim w grupie" style="color: var(--primary-color);">👥</span>
+                            <span class="note-badge-pill" title='@(CurrentLang == "en-US" ? "Shared with everyone in group" : "Udostępniona wszystkim w grupie")' style="color: var(--primary-color);">👥</span>
                         }
                     </div>
                 </div>

@@ -49,18 +49,18 @@
                     <div class="editor-header-actions">
                         @if (!activeNote.IsDeleted)
                         {
-                            <div class="sharing-mode-selector" title="Zakres synchronizacji notatki">
+                            <div class="sharing-mode-selector" title='@(CurrentLang == "en-US" ? "Note sync scope" : "Zakres synchronizacji notatki")'>
                                 <button type="button" class="sharing-pill local @(activeNote.SharingMode == NoteSharingMode.LocalOnly ? "active" : "")"
                                         disabled="@(!canEditActive)"
                                         @onclick="() => SetSharingModeAsync(NoteSharingMode.LocalOnly)"
-                                        title="Lokalnie: Notatka zapisana wyłącznie na tym urządzeniu (SQLite)">
-                                    🔒 <span class="sharing-pill-label">Lokalnie</span>
+                                        title='@(CurrentLang == "en-US" ? "Local: Stored on this device only (SQLite)" : "Lokalnie: Notatka zapisana wyłącznie na tym urządzeniu (SQLite)")'>
+                                    🔒 <span class="sharing-pill-label">@(CurrentLang == "en-US" ? "Local" : "Lokalnie")</span>
                                 </button>
                                 <button type="button" class="sharing-pill devices @(activeNote.SharingMode == NoteSharingMode.BetweenDevices ? "active" : "")"
                                         disabled="@(!canEditActive)"
                                         @onclick="() => SetSharingModeAsync(NoteSharingMode.BetweenDevices)"
-                                        title="Między urządzeniami: Prywatna chmura – dostępna na Twoim komputerze i telefonie">
-                                    📱💻 <span class="sharing-pill-label">Urządzenia</span>
+                                        title='@(CurrentLang == "en-US" ? "Between devices: Private cloud – available on your computer and phone" : "Między urządzeniami: Prywatna chmura – dostępna na Twoim komputerze i telefonie")'>
+                                    📱💻 <span class="sharing-pill-label">@(CurrentLang == "en-US" ? "Devices" : "Urządzenia")</span>
                                 </button>
                                 @{
                                     var sharedPillTitle = !HasActiveGroup
@@ -83,23 +83,23 @@
                             {
                                 <button type="button" class="toolbar-tool-btn @(activeNote.IsReadOnlyForGroup ? "active" : "")"
                                         @onclick="ToggleGroupReadOnlyAsync"
-                                        title="Zablokuj edycję i usuwanie tej notatki przez innych członków grupy (Tylko do odczytu dla grupy)">
-                                    🛡️ <span class="sharing-pill-label">@(activeNote.IsReadOnlyForGroup ? "Zablokowana" : "Ochrona")</span>
+                                        title='@(CurrentLang == "en-US" ? "Prevent other group members from editing or deleting this note (Read-only for group)" : "Zablokuj edycję i usuwanie tej notatki przez innych członków grupy (Tylko do odczytu dla grupy)")'>
+                                    🛡️ <span class="sharing-pill-label">@(activeNote.IsReadOnlyForGroup ? (CurrentLang == "en-US" ? "Locked" : "Zablokowana") : (CurrentLang == "en-US" ? "Protect" : "Ochrona"))</span>
                                 </button>
                             }
                         }
-                        <button type="button" class="toolbar-tool-btn" @onclick="ExportActiveNoteToPdfAsync" title="Eksportuj notatkę do PDF" disabled="@isExportingPdf">
+                        <button type="button" class="toolbar-tool-btn" @onclick="ExportActiveNoteToPdfAsync" title='@(CurrentLang == "en-US" ? "Export note to PDF" : "Eksportuj notatkę do PDF")' disabled="@isExportingPdf">
                             @(isExportingPdf ? "⏳ PDF..." : "📄 PDF")
                         </button>
                         @if (!activeNote.IsDeleted)
                         {
-                            <button class="toolbar-tool-btn @(activeNote.IsPinned ? "active" : "")" @onclick="TogglePinActiveNote" title="Przypnij notatkę">
+                            <button class="toolbar-tool-btn @(activeNote.IsPinned ? "active" : "")" @onclick="TogglePinActiveNote" title='@(CurrentLang == "en-US" ? "Pin note" : "Przypnij notatkę")'>
                                 📌
                             </button>
                         }
                         @if (canEditActive || activeNote.IsDeleted)
                         {
-                            <button class="toolbar-tool-btn" @onclick="DeleteActiveNote" title="@(activeNote.IsDeleted ? "Usuń trwale" : "Przenieś do kosza (7 dni)")" style="color: var(--danger-color);">
+                            <button class="toolbar-tool-btn" @onclick="DeleteActiveNote" title='@(activeNote.IsDeleted ? (CurrentLang == "en-US" ? "Delete permanently" : "Usuń trwale") : (CurrentLang == "en-US" ? "Move to trash (7 days)" : "Przenieś do kosza (7 dni)"))' style="color: var(--danger-color);">
                                 🗑️
                             </button>
                         }
@@ -174,8 +174,8 @@
                         <button type="button" class="toolbar-tool-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="PickDocumentAsync" title='@(CurrentLang == "en-US" ? "Attach PDF document (cloud sync limit: 4 MB)" : "Załącz dokument PDF (synchronizacja z chmurą do 4 MB)")'>
                             📎
                         </button>
-                        <button type="button" class="toolbar-tool-btn desktop-only-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="StartRemoteCameraSessionAsync" title="Aparat zdalny: Zrób zdjęcie telefonem (Skrót: Cmd+Shift+C)">
-                            📱 Z telefonu
+                        <button type="button" class="toolbar-tool-btn desktop-only-btn" onmousedown="event.preventDefault(); window.notesEditor.saveSelection();" @onclick="StartRemoteCameraSessionAsync" title='@(CurrentLang == "en-US" ? "Remote camera: Take a photo with your phone (Cmd+Shift+C)" : "Aparat zdalny: Zrób zdjęcie telefonem (Skrót: Cmd+Shift+C)")'>
+                            @(CurrentLang == "en-US" ? "📱 From phone" : "📱 Z telefonu")
                         </button>
                     </div>
                 }
@@ -185,13 +185,13 @@
                 @if (activeNote.IsDeleted)
                 {
                     <div class="note-status-banner trash">
-                        <span>🗑️ Ta notatka znajduje się w Koszu (zostanie automatycznie usunięta po 7 dniach).</span>
+                        <span>@(CurrentLang == "en-US" ? "🗑️ This note is in Trash (automatically deleted after 7 days)." : "🗑️ Ta notatka znajduje się w Koszu (zostanie automatycznie usunięta po 7 dniach).")</span>
                         <div style="display: flex; gap: 8px; flex-shrink: 0;">
                             <button type="button" class="btn btn-sm btn-outline-light" @onclick="RestoreActiveNoteAsync" style="border-radius: 7px; font-weight: 700; font-size: 0.78rem; padding: 3px 10px;">
-                                ♻️ Przywróć
+                                @(CurrentLang == "en-US" ? "♻️ Restore" : "♻️ Przywróć")
                             </button>
                             <button type="button" class="btn btn-sm btn-danger" @onclick="PermanentDeleteActiveNoteAsync" style="border-radius: 7px; font-weight: 700; font-size: 0.78rem; padding: 3px 10px;">
-                                🔥 Usuń trwale
+                                @(CurrentLang == "en-US" ? "🔥 Delete permanently" : "🔥 Usuń trwale")
                             </button>
                         </div>
                     </div>
@@ -199,7 +199,7 @@
                 else if (!canEditActive)
                 {
                     <div class="note-status-banner readonly">
-                        <span>🛡️ Tryb tylko do odczytu — notatka udostępniona przez autora (@activeNote.Author) z ochroną przed edycją.</span>
+                        <span>@(CurrentLang == "en-US" ? $"🛡️ Read-only mode — shared by {activeNote.Author} with edit protection." : $"🛡️ Tryb tylko do odczytu — notatka udostępniona przez autora ({activeNote.Author}) z ochroną przed edycją.")</span>
                     </div>
                 }
                 else if (activeNote.SharingMode == NoteSharingMode.SharedWithAll && !HasActiveGroup)
@@ -312,6 +312,7 @@
                     OnOpenInSystem="OpenAttachmentInSystem" />
 
 <NotesRemoteCameraModal IsOpen="showRemoteCameraModal"
+                        CurrentLang="@CurrentLang"
                         EndpointUrl="@wifiServer?.EndpointUrl"
                         IsWaiting="isCameraWaiting"
                         OnClose="CloseRemoteCameraModal"
@@ -326,6 +327,7 @@
                          OnCapturePhoto="CaptureDesktopWebcamPhotoAsync" />
 
 <NotesPhoneTransmitModal IsOpen="showPhoneTransmitModal"
+                         CurrentLang="@CurrentLang"
                          IsCheckingPcStatus="isCheckingPcStatus"
                          IsTargetPcOnline="isTargetPcOnline"
                          IsTargetPcListening="isTargetPcListening"

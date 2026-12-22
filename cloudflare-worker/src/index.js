@@ -44,6 +44,46 @@ function jsonResponse(payload, status = 200, extraHeaders = {}) {
   });
 }
 
+export function buildScopedFirebaseUid(uniCode, studentNumber, usosId) {
+  const trimmedStudent =
+    studentNumber !== null && studentNumber !== undefined ? String(studentNumber).trim() : '';
+  const trimmedUsosId =
+    usosId !== null && usosId !== undefined ? String(usosId).trim() : '';
+  const baseId = trimmedStudent || (trimmedUsosId ? `usos_${trimmedUsosId}` : '');
+  const normalizedUni = typeof uniCode === 'string' ? uniCode.trim().toLowerCase() : '';
+  if (!baseId || !normalizedUni) {
+    return '';
+  }
+
+  // Zachowaj dotychczasowe UID bez prefiksu dla POLSL; izoluj kolejne uczelnie prefiksem `${uni}_`
+  const scopedRawUid = normalizedUni === 'polsl' ? baseId : `${normalizedUni}_${baseId}`;
+  const sanitized = sanitizeFirebaseKey(scopedRawUid);
+  return sanitized === 'EMPTY' ? '' : sanitized;
+}
+
+const RATE_LIMIT_RETRY_AFTER_SECONDS = '60';
+
+async function enforceIpRateLimit(request, env, bucketPrefix) {
+  if (!env || !env.AUTH_RATE_LIMITER || typeof env.AUTH_RATE_LIMITER.limit !== 'function') {
+    return null;
+  }
+
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  const forwardedIp = request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim();
+  const clientIp = cfIp?.trim() || forwardedIp || 'unknown';
+  const result = await env.AUTH_RATE_LIMITER.limit({ key: `${bucketPrefix}:${clientIp}` });
+
+  if (!result || result.success === false) {
+    return jsonResponse(
+      { error: 'Too Many Requests. Please try again later.' },
+      429,
+      { 'Retry-After': RATE_LIMIT_RETRY_AFTER_SECONDS },
+    );
+  }
+
+  return null;
+}
+
 export function resolveUniversity(uni) {
   if (typeof uni !== 'string') return null;
   const normalized = uni.trim().toLowerCase();
@@ -468,14 +508,9 @@ async function handleFirebaseToken(request, env, fetchImpl) {
       ? String(profile.student_number).trim()
       : '';
 
-  const rawUid = studentNumber || (usosId ? `usos_${usosId}` : '');
-  if (!rawUid) {
-    return jsonResponse({ error: 'USOS user profile did not include an identifier.' }, 401);
-  }
-
-  const uid = sanitizeFirebaseKey(rawUid);
-  if (uid === 'EMPTY') {
-    return jsonResponse({ error: 'USOS user identifier could not be sanitized.' }, 401);
+  const uid = buildScopedFirebaseUid(uniConfig.code, studentNumber, usosId);
+  if (!uid) {
+    return jsonResponse({ error: 'USOS user profile did not include a valid identifier.' }, 401);
   }
 
   const effectiveUsosId = usosId || uid;
@@ -516,6 +551,8 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
       if (request.method !== 'POST') {
         return jsonResponse({ error: 'Method Not Allowed' }, 405);
       }
+      const rateLimitResponse = await enforceIpRateLimit(request, env, 'oauth_request_token');
+      if (rateLimitResponse) return rateLimitResponse;
       return await handleRequestToken(request, env, fetchImpl);
     }
 
@@ -523,6 +560,8 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
       if (request.method !== 'POST') {
         return jsonResponse({ error: 'Method Not Allowed' }, 405);
       }
+      const rateLimitResponse = await enforceIpRateLimit(request, env, 'oauth_access_token');
+      if (rateLimitResponse) return rateLimitResponse;
       return await handleAccessToken(request, env, fetchImpl);
     }
 
@@ -537,6 +576,8 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
       if (request.method !== 'POST') {
         return jsonResponse({ error: 'Method Not Allowed' }, 405);
       }
+      const rateLimitResponse = await enforceIpRateLimit(request, env, 'firebase_token');
+      if (rateLimitResponse) return rateLimitResponse;
       return await handleFirebaseToken(request, env, fetchImpl);
     }
 

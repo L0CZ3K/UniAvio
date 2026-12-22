@@ -184,6 +184,7 @@
                 CreatedAt = DateTime.UtcNow
             };
 
+            NotificationService.MarkPollAsKnown(poll.Id);
             bool success = await FirebaseService.CreateGroupPollAsync(AppState.GroupCode, poll);
             if (success)
             {

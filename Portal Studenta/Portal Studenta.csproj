@@ -105,6 +105,7 @@
 
     <ItemGroup>
         <PackageReference Include="FirebaseDatabase.net" Version="5.0.0" />
+        <PackageReference Include="HtmlSanitizer" Version="11.0.90" />
         <PackageReference Include="Markdig" Version="1.4.0" />
         <PackageReference Include="Microsoft.Extensions.Localization" Version="10.0.6" />
         <PackageReference Include="Microsoft.Extensions.Validation" Version="10.0.16" />

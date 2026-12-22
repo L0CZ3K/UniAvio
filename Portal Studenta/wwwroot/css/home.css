@@ -35,6 +35,18 @@
     gap: 12px;
 }
 
+.home-poll-card {
+    background: var(--card-bg);
+    border: 1px solid rgba(191, 90, 242, 0.35);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    margin-top: 26px;
+    margin-bottom: 26px;
+    box-shadow: 0 4px 16px rgba(191, 90, 242, 0.08);
+    position: relative;
+    clear: both;
+}
+
 /* Skeleton na Pulpicie */
 .home-dashboard .skeleton-card {
     position: relative;

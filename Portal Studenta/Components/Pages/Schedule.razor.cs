@@ -35,8 +35,11 @@ public partial class Schedule : ComponentBase, IDisposable
     private bool HasGroup => ScheduleLogic.IsChangesModeAvailable(AppState.GroupCode);
     private bool EffectiveShowModified => ScheduleLogic.ResolveEffectiveShowModified(ShowModified, AppState.GroupCode);
 
-    private bool ShouldDisplayTaskOrExamBadges(Lesson ev)
-        => EffectiveShowModified || (!HasGroup && !ev.IsTaskOrExamGlobal);
+    private bool ShouldDisplayExamBadge(Lesson ev)
+        => EffectiveShowModified || (!HasGroup && !ev.IsExamGlobal);
+
+    private bool ShouldDisplayTaskBadge(Lesson ev)
+        => EffectiveShowModified || (!HasGroup && !ev.IsTaskGlobal);
 
     private string CurrentView = "List";
 
@@ -129,6 +132,7 @@ public partial class Schedule : ComponentBase, IDisposable
 
     private bool IsLessonModalOpen = false;
     private Lesson? SelectedLesson;
+    private string? _selectedLessonKey;
     private bool IsAddEventModalOpen = false;
     private bool IsTaskExamModalOpen = false;
     private string TaskType = "";
@@ -432,6 +436,14 @@ public partial class Schedule : ComponentBase, IDisposable
     {
         bool effModified = EffectiveShowModified;
         var allData = GetActiveSourceLessons();
+        if (!string.IsNullOrEmpty(_selectedLessonKey))
+        {
+            var relinked = allData.FirstOrDefault(l => ScheduleLogic.GetLessonKey(l) == _selectedLessonKey);
+            if (relinked != null)
+            {
+                SelectedLesson = relinked;
+            }
+        }
         LessonsInWeek = allData.Where(l =>
         {
             var effStart = effModified ? l.Start : (l.OriginalStart != default ? l.OriginalStart : l.Start);
@@ -557,6 +569,7 @@ public partial class Schedule : ComponentBase, IDisposable
     {
         HapticHelper.TriggerSelection();
         SelectedLesson = lesson;
+        _selectedLessonKey = ScheduleLogic.GetLessonKey(lesson);
         IsLessonModalOpen = true;
     }
 
@@ -605,6 +618,7 @@ public partial class Schedule : ComponentBase, IDisposable
         IsMoveModalOpen = false;
         IsRoomModalOpen = false;
         IsExportModalOpen = false;
+        _selectedLessonKey = null;
         RecalculateWeekMetrics();
     }
 
@@ -755,13 +769,13 @@ public partial class Schedule : ComponentBase, IDisposable
         }
     }
 
-    private async Task ActionRemoveTaskOrExam()
+    private async Task ActionRemoveTaskOrExam(bool isExam)
     {
         if (isModalActionInProgress || SelectedLesson == null) return;
         isModalActionInProgress = true;
         try
         {
-            bool removed = await ScheduleService.RemoveTaskOrExamAsync(SelectedLesson);
+            bool removed = await ScheduleService.RemoveTaskOrExamAsync(SelectedLesson, isExam);
             if (!removed)
             {
                 Layout?.ShowToast(
@@ -774,7 +788,9 @@ public partial class Schedule : ComponentBase, IDisposable
 
             HapticHelper.TriggerWarning();
             Layout?.ShowToast(
-                CurrentLang == "en-US" ? "Exam / task removed." : "Kolokwium / zadanie zostało usunięte.",
+                isExam
+                    ? (CurrentLang == "en-US" ? "Exam removed." : "Kolokwium zostało usunięte.")
+                    : (CurrentLang == "en-US" ? "Task removed." : "Zadanie zostało usunięte."),
                 MainLayout.ToastType.Info);
             RecalculateWeekMetrics();
             StateHasChanged();

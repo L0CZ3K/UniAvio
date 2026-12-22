@@ -16,25 +16,33 @@ namespace Portal_Studenta.Services
         public DateTime? ModifiedEnd { get; set; }
         public string? ModifiedPlace { get; set; }
         public bool HasExam { get; set; }
+        public string? ExamDetails { get; set; }
+        public bool? IsExamGlobal { get; set; }
+        public string? ExamAuthorId { get; set; }
+
         public bool HasTask { get; set; }
         public string? TaskDetails { get; set; }
-        public bool? IsTaskOrExamGlobal { get; set; }
+        public bool? IsTaskGlobal { get; set; }
         public string? TaskAuthorId { get; set; }
+
         public bool IsGroupModification { get; set; }
         public string? GroupCode { get; set; }
 
-        /// <summary>
-        /// Określa, czy wpis kolokwium/zadania ma charakter grupowy (Starosta/Admin),
-        /// z kompatybilnością wsteczną dla starszych rekordów bez ustawionej flagi.
-        /// </summary>
-        public bool GetEffectiveIsTaskOrExamGlobal()
-        {
-            if (IsTaskOrExamGlobal.HasValue)
-            {
-                return IsTaskOrExamGlobal.Value;
-            }
+        public bool GetEffectiveIsExamGlobal()
+            => IsExamGlobal ?? (IsGroupModification || !string.IsNullOrEmpty(GroupCode));
 
-            return IsGroupModification || !string.IsNullOrEmpty(GroupCode);
+        public bool GetEffectiveIsTaskGlobal()
+            => IsTaskGlobal ?? (IsGroupModification || !string.IsNullOrEmpty(GroupCode));
+
+        /// <summary>
+        /// Zwraca treść kolokwium (z bezpiecznym odczytem starszych rekordów JSON, gdzie opis kolokwium był zapisany w TaskDetails).
+        /// </summary>
+        public string GetEffectiveExamDetails()
+        {
+            if (!string.IsNullOrEmpty(ExamDetails))
+                return ExamDetails;
+
+            return HasExam && !HasTask ? (TaskDetails ?? string.Empty) : string.Empty;
         }
 
         public static bool CanPublishGlobalTaskOrExam(bool hasManagementPrivileges, string? groupCode)
@@ -58,28 +66,23 @@ namespace Portal_Studenta.Services
             || !string.IsNullOrWhiteSpace(ModifiedPlace);
 
         /// <summary>
-        /// Czyści flagi kolokwium/zadania bez naruszania odwołania, zmiany sali ani przesuniętego terminu.
+        /// Czyści wybrany wpis (kolokwium, zadanie lub oba) bez naruszania drugiego wpisu, odwołania, zmiany sali ani przesuniętego terminu.
         /// </summary>
         public void ClearTaskOrExam(bool? clearExamOnly = null)
         {
-            if (clearExamOnly == true)
+            if (clearExamOnly != false)
             {
                 HasExam = false;
-            }
-            else if (clearExamOnly == false)
-            {
-                HasTask = false;
-            }
-            else
-            {
-                HasExam = false;
-                HasTask = false;
+                ExamDetails = null;
+                IsExamGlobal = null;
+                ExamAuthorId = null;
             }
 
-            if (!HasExam && !HasTask)
+            if (clearExamOnly != true)
             {
+                HasTask = false;
                 TaskDetails = null;
-                IsTaskOrExamGlobal = null;
+                IsTaskGlobal = null;
                 TaskAuthorId = null;
             }
         }

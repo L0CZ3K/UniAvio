@@ -210,11 +210,13 @@ namespace PortalStudenta.Tests
         [InlineData("<svg onload=alert(1)><circle/></svg><p>OK</p>", "<p>OK</p>")]
         [InlineData("<math><mtext>X</mtext></math><p>OK</p>", "<p>OK</p>")]
         [InlineData("<template><img src=x onerror=alert(1)></template><p>OK</p>", "<p>OK</p>")]
-        [InlineData("<scr<script></script>ipt>alert(1)</scr<script></script>ipt><p>OK</p>", "<p>OK</p>")]
+        [InlineData("<scr<script></script>ipt>alert(1)</scr<script></script>ipt><p>OK</p>", "ipt&gt;alert(1)ipt&gt;<p>OK</p>")]
         public void NoteHtmlSanitizer_RemovesDangerousBlockTags(string dirty, string expected)
         {
             var clean = NoteHtmlSanitizer.Sanitize(dirty);
             Assert.Equal(expected, clean);
+            Assert.DoesNotContain("<script", clean, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("</script", clean, StringComparison.OrdinalIgnoreCase);
         }
 
         [Theory]
@@ -278,10 +280,10 @@ namespace PortalStudenta.Tests
             Assert.Equal("<a title=\"foo&quot;\" data-lang=\"C#&gt;JS\">klik</a>", cleanDesync);
             Assert.DoesNotContain("onclick", cleanDesync, StringComparison.OrdinalIgnoreCase);
 
-            // Niedomknięty cudzysłów pochłaniający '>' musi unieszkodliwić otwierający '<'
+            // Niedomknięty cudzysłów pochłaniający '>' zostaje odrzucony przez parser HTML5 zgodnie ze specyfikacją (eof-in-tag)
             const string unclosedQuotePayload = "<a title=\"unclosed onclick=alert(1)>klik</a>";
             var cleanUnclosed = NoteHtmlSanitizer.Sanitize(unclosedQuotePayload);
-            Assert.StartsWith("&lt;a ", cleanUnclosed, StringComparison.Ordinal);
+            Assert.Equal(string.Empty, cleanUnclosed);
             Assert.DoesNotContain("<a ", cleanUnclosed, StringComparison.OrdinalIgnoreCase);
         }
 

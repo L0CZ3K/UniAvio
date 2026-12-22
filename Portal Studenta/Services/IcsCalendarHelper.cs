@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using System.Text;
 using Portal_Studenta.Models;
 
@@ -11,24 +12,67 @@ namespace Portal_Studenta.Services
     /// </summary>
     public static class IcsCalendarHelper
     {
+        private static readonly TimeZoneInfo WarsawTimeZone = ResolveWarsawTimeZone();
+
+        private static TimeZoneInfo ResolveWarsawTimeZone()
+        {
+            foreach (var id in new[] { "Europe/Warsaw", "Central European Standard Time" })
+            {
+                try
+                {
+                    return TimeZoneInfo.FindSystemTimeZoneById(id);
+                }
+                catch
+                {
+                }
+            }
+
+            return TimeZoneInfo.Utc;
+        }
+
+        public static string GenerateDeterministicUid(Lesson lesson)
+        {
+            var lessonKey = ScheduleLogic.GetLessonKey(lesson);
+            var hashHex = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(lessonKey)))[..32].ToLowerInvariant();
+            return $"uniavio_{hashHex}@uniavio.app";
+        }
+
+        public static DateTime ConvertLessonTimeToUtc(DateTime dateTime)
+        {
+            if (dateTime.Kind == DateTimeKind.Utc)
+            {
+                return dateTime;
+            }
+
+            var unspecified = DateTime.SpecifyKind(dateTime, DateTimeKind.Unspecified);
+            if (WarsawTimeZone.IsInvalidTime(unspecified))
+            {
+                unspecified = unspecified.AddHours(1);
+            }
+
+            return TimeZoneInfo.ConvertTimeToUtc(unspecified, WarsawTimeZone);
+        }
+
+        private static void AppendCrLf(StringBuilder sb, string line) => sb.Append(line).Append("\r\n");
+
         public static string GenerateIcs(
-            IEnumerable<Lesson>? lessons, 
-            string calendarName = "UniAvio - Plan Zajęć", 
-            bool includeAlarms = true, 
+            IEnumerable<Lesson>? lessons,
+            string calendarName = "UniAvio - Plan Zajęć",
+            bool includeAlarms = true,
             bool includeCanceled = false)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("BEGIN:VCALENDAR");
-            sb.AppendLine("VERSION:2.0");
-            sb.AppendLine("PRODID:-//UniAvio//Portal Studenta//PL");
-            sb.AppendLine("CALSCALE:GREGORIAN");
-            sb.AppendLine("METHOD:PUBLISH");
-            sb.AppendLine($"X-WR-CALNAME:{EscapeIcs(calendarName)}");
-            sb.AppendLine("X-WR-TIMEZONE:Europe/Warsaw");
+            AppendCrLf(sb, "BEGIN:VCALENDAR");
+            AppendCrLf(sb, "VERSION:2.0");
+            AppendCrLf(sb, "PRODID:-//UniAvio//Portal Studenta//PL");
+            AppendCrLf(sb, "CALSCALE:GREGORIAN");
+            AppendCrLf(sb, "METHOD:PUBLISH");
+            AppendCrLf(sb, $"X-WR-CALNAME:{EscapeIcs(calendarName)}");
+            AppendCrLf(sb, "X-WR-TIMEZONE:Europe/Warsaw");
 
             if (lessons == null)
             {
-                sb.AppendLine("END:VCALENDAR");
+                AppendCrLf(sb, "END:VCALENDAR");
                 return sb.ToString();
             }
 
@@ -40,47 +84,52 @@ namespace Portal_Studenta.Services
                 if (lesson.IsCanceled && !includeCanceled)
                     continue;
 
-                var startUtc = lesson.Start.ToUniversalTime().ToString("yyyyMMddTHHmmssZ");
-                var endUtc = lesson.End.ToUniversalTime().ToString("yyyyMMddTHHmmssZ");
-                var uid = $"uniavio_{lesson.Id}_{lesson.Start:yyyyMMddHHmm}@uniavio.app";
+                var startUtc = ConvertLessonTimeToUtc(lesson.Start).ToString("yyyyMMddTHHmmssZ");
+                var endUtc = ConvertLessonTimeToUtc(lesson.End).ToString("yyyyMMddTHHmmssZ");
+                var uid = GenerateDeterministicUid(lesson);
 
                 var summary = $"{lesson.Title} ({lesson.Type})";
                 if (lesson.IsCanceled) summary = $"[ODWOŁANE] {summary}";
 
-                var descBuilder = new StringBuilder();
-                if (!string.IsNullOrWhiteSpace(lesson.Person)) descBuilder.AppendLine($"Prowadzący: {lesson.Person}");
-                if (!string.IsNullOrWhiteSpace(lesson.Group)) descBuilder.AppendLine($"Grupa: Gr. {lesson.Group}");
-                if (!string.IsNullOrWhiteSpace(lesson.Place)) descBuilder.AppendLine($"Sala: {lesson.Place}");
-                if (!string.IsNullOrWhiteSpace(lesson.Desc)) descBuilder.AppendLine($"Uwagi: {lesson.Desc}");
-                if (lesson.HasExam) descBuilder.AppendLine("⚠️ EGZAMIN / KOLOKWIUM");
-                if (lesson.HasTask) descBuilder.AppendLine($"Zadanie: {lesson.TaskDetails}");
+                var descLines = new List<string>();
+                if (!string.IsNullOrWhiteSpace(lesson.Person)) descLines.Add($"Prowadzący: {lesson.Person}");
+                if (!string.IsNullOrWhiteSpace(lesson.Group)) descLines.Add($"Grupa: Gr. {lesson.Group}");
+                if (!string.IsNullOrWhiteSpace(lesson.Place)) descLines.Add($"Sala: {lesson.Place}");
+                if (!string.IsNullOrWhiteSpace(lesson.Desc)) descLines.Add($"Uwagi: {lesson.Desc}");
+                if (lesson.HasExam)
+                {
+                    descLines.Add(string.IsNullOrWhiteSpace(lesson.ExamDetails)
+                        ? "⚠️ EGZAMIN / KOLOKWIUM"
+                        : $"⚠️ EGZAMIN / KOLOKWIUM: {lesson.ExamDetails}");
+                }
+                if (lesson.HasTask) descLines.Add($"Zadanie: {lesson.TaskDetails}");
 
-                sb.AppendLine("BEGIN:VEVENT");
-                sb.AppendLine($"UID:{uid}");
-                sb.AppendLine($"DTSTAMP:{nowUtc}");
-                sb.AppendLine($"DTSTART:{startUtc}");
-                sb.AppendLine($"DTEND:{endUtc}");
-                sb.AppendLine($"SUMMARY:{EscapeIcs(summary)}");
+                AppendCrLf(sb, "BEGIN:VEVENT");
+                AppendCrLf(sb, $"UID:{uid}");
+                AppendCrLf(sb, $"DTSTAMP:{nowUtc}");
+                AppendCrLf(sb, $"DTSTART:{startUtc}");
+                AppendCrLf(sb, $"DTEND:{endUtc}");
+                AppendCrLf(sb, $"SUMMARY:{EscapeIcs(summary)}");
                 if (!string.IsNullOrWhiteSpace(lesson.Place))
                 {
-                    sb.AppendLine($"LOCATION:{EscapeIcs(lesson.Place)}");
+                    AppendCrLf(sb, $"LOCATION:{EscapeIcs(lesson.Place)}");
                 }
-                sb.AppendLine($"DESCRIPTION:{EscapeIcs(descBuilder.ToString().TrimEnd())}");
-                sb.AppendLine(lesson.IsCanceled ? "STATUS:CANCELLED" : "STATUS:CONFIRMED");
+                AppendCrLf(sb, $"DESCRIPTION:{EscapeIcs(string.Join("\n", descLines))}");
+                AppendCrLf(sb, lesson.IsCanceled ? "STATUS:CANCELLED" : "STATUS:CONFIRMED");
 
                 if (includeAlarms && !lesson.IsCanceled)
                 {
-                    sb.AppendLine("BEGIN:VALARM");
-                    sb.AppendLine("TRIGGER:-PT15M");
-                    sb.AppendLine("ACTION:DISPLAY");
-                    sb.AppendLine($"DESCRIPTION:Zajęcia {EscapeIcs(lesson.Title)} za 15 minut");
-                    sb.AppendLine("END:VALARM");
+                    AppendCrLf(sb, "BEGIN:VALARM");
+                    AppendCrLf(sb, "TRIGGER:-PT15M");
+                    AppendCrLf(sb, "ACTION:DISPLAY");
+                    AppendCrLf(sb, $"DESCRIPTION:Zajęcia {EscapeIcs(lesson.Title)} za 15 minut");
+                    AppendCrLf(sb, "END:VALARM");
                 }
 
-                sb.AppendLine("END:VEVENT");
+                AppendCrLf(sb, "END:VEVENT");
             }
 
-            sb.AppendLine("END:VCALENDAR");
+            AppendCrLf(sb, "END:VCALENDAR");
             return sb.ToString();
         }
 
@@ -88,7 +137,6 @@ namespace Portal_Studenta.Services
         {
             if (string.IsNullOrEmpty(text)) return string.Empty;
 
-            // Szybka ścieżka (Zero Alloc): jeśli brak znaków wymagających ucieczki, zwracamy bez kopiowania
             bool needsEscape = false;
             foreach (char c in text)
             {

@@ -227,5 +227,53 @@ namespace PortalStudenta.Tests
             Assert.Contains("[Lab] Temat &lt;1&gt;", chapterHtml);
             Assert.Contains("<p>Treść</p>", chapterHtml);
         }
+
+        [Fact]
+        public async Task GeneratePrintableHtmlAsync_DoesNotContainHardcodedPageOneInFooter()
+        {
+            var note = new Note
+            {
+                Id = Guid.NewGuid(),
+                Title = "Notatka wielostronicowa",
+                Author = "Tester",
+                Content = "<p>Długa treść notatki wielostronicowej</p>"
+            };
+
+            var html = await PdfExportService.GeneratePrintableHtmlAsync(note);
+
+            Assert.Contains("Wygenerowano z aplikacji Portal Studenta", html);
+            Assert.DoesNotContain("Strona 1", html);
+        }
+
+        [Fact]
+        public void CleanupExpiredExportFiles_DeletesOnlyFilesOlderThan24Hours()
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), $"UniAvio_CleanupTest_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                var nowUtc = DateTime.UtcNow;
+                var expiredFile = Path.Combine(tempDir, "old.pdf");
+                var recentFile = Path.Combine(tempDir, "fresh.pdf");
+
+                File.WriteAllText(expiredFile, "old");
+                File.WriteAllText(recentFile, "fresh");
+                File.SetLastWriteTimeUtc(expiredFile, nowUtc.AddHours(-25));
+                File.SetLastWriteTimeUtc(recentFile, nowUtc.AddHours(-2));
+
+                PdfExportService.CleanupExpiredExportFiles(tempDir, nowUtc);
+
+                Assert.False(File.Exists(expiredFile));
+                Assert.True(File.Exists(recentFile));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
     }
 }

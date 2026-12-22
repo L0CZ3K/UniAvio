@@ -564,5 +564,75 @@ namespace Portal_Studenta.Services
                 ? "Notifications permission denied in system settings."
                 : "Brak uprawnień do powiadomień w Ustawieniach systemu.";
         }
+
+        /// <summary>
+        /// Buduje stabilną sygnaturę zmiany zajęć używaną do deduplikacji powiadomień i migracji kodu pokoju.
+        /// </summary>
+        public static string BuildLessonNotificationSignature(string key, bool isCanceled, DateTime start, string? place)
+        {
+            var safePlace = (place ?? string.Empty).Replace(";", ",");
+            return $"{key}|C:{isCanceled}|S:{start:yyyyMMddHHmm}|P:{safePlace}";
+        }
+
+        /// <summary>
+        /// Przenosi zapisany baseline powiadomień grupy przy zmianie kodu pokoju (OLD -> NEW).
+        /// </summary>
+        public static string MigrateGroupBaseline(string? currentBaselineGroup, string? oldGroupCode, string? newGroupCode)
+        {
+            var normNew = newGroupCode?.Trim().ToUpperInvariant() ?? string.Empty;
+            if (string.IsNullOrEmpty(normNew))
+            {
+                return currentBaselineGroup?.Trim().ToUpperInvariant() ?? string.Empty;
+            }
+
+            var normOld = oldGroupCode?.Trim().ToUpperInvariant() ?? string.Empty;
+            var normBaseline = currentBaselineGroup?.Trim().ToUpperInvariant() ?? string.Empty;
+            if (string.IsNullOrEmpty(normBaseline) || string.Equals(normBaseline, normOld, StringComparison.OrdinalIgnoreCase))
+            {
+                return normNew;
+            }
+
+            return normNew;
+        }
+
+        /// <summary>
+        /// Czysta ewaluacja paczki zdarzeń grupowych dla powiadomień (plan, ogłoszenia, ankiety):
+        /// przy pierwszym wejściu do grupy lub przełączeniu na inny pokój zapisuje cichy baseline bez wysypu powiadomień.
+        /// </summary>
+        public static (IReadOnlyList<string> ItemsToNotify, string UpdatedBaselineGroup, bool IsInitialSeed) EvaluateGroupNotificationBatch(
+            string? currentGroupCode,
+            string? storedBaselineGroup,
+            ISet<string> knownSignatures,
+            IEnumerable<string> incomingSignatures,
+            bool canCommitBaseline = true)
+        {
+            ArgumentNullException.ThrowIfNull(knownSignatures);
+            ArgumentNullException.ThrowIfNull(incomingSignatures);
+
+            var normGroup = currentGroupCode?.Trim().ToUpperInvariant() ?? string.Empty;
+            var normStored = storedBaselineGroup?.Trim().ToUpperInvariant() ?? string.Empty;
+            if (string.IsNullOrEmpty(normGroup))
+            {
+                return (Array.Empty<string>(), normStored, false);
+            }
+
+            bool isInitialSeed = !string.Equals(normStored, normGroup, StringComparison.OrdinalIgnoreCase);
+            if (!canCommitBaseline)
+            {
+                return (Array.Empty<string>(), normStored, isInitialSeed);
+            }
+
+            var itemsToNotify = new List<string>();
+            foreach (var sig in incomingSignatures)
+            {
+                if (string.IsNullOrWhiteSpace(sig)) continue;
+                if (knownSignatures.Add(sig) && !isInitialSeed)
+                {
+                    itemsToNotify.Add(sig);
+                }
+            }
+
+            return (itemsToNotify, normGroup, isInitialSeed);
+        }
     }
 }

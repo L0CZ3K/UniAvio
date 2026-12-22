@@ -10,16 +10,16 @@
             <span>@(CurrentLang == "en-US" ? "Folders" : "Foldery")</span>
         </h2>
         <div style="display: flex; gap: 6px; align-items: center;">
-            <button class="btn btn-sm" @onclick="OnSyncManual" title="Synchronizuj notatki z chmurą" style="background: rgba(120, 120, 128, 0.15); border-radius: 8px; padding: 4px 8px; font-size: 0.82rem; color: var(--text-main);">
+            <button class="btn btn-sm" @onclick="OnSyncManual" title='@(CurrentLang == "en-US" ? "Sync notes with cloud" : "Synchronizuj notatki z chmurą")' style="background: rgba(120, 120, 128, 0.15); border-radius: 8px; padding: 4px 8px; font-size: 0.82rem; color: var(--text-main);">
                 @(IsSyncingNotes ? "⏳" : "🔄")
             </button>
             @if (IsPhone)
             {
-                <button class="btn btn-sm remote-cam-header-btn" @onclick="OnOpenPhoneTransmit" title="Prześlij zdjęcie z telefonu do komputera">
-                    📸 Wyślij do PC
+                <button class="btn btn-sm remote-cam-header-btn" @onclick="OnOpenPhoneTransmit" title='@(CurrentLang == "en-US" ? "Send photo from phone to PC" : "Prześlij zdjęcie z telefonu do komputera")'>
+                    @(CurrentLang == "en-US" ? "📸 Send to PC" : "📸 Wyślij do PC")
                 </button>
             }
-            <button class="btn btn-sm" @onclick="OnCreateUncategorized" title="Nowa szybka notatka" style="background: rgba(120, 120, 128, 0.15); border-radius: 8px; padding: 4px 10px; font-weight: 700; color: var(--text-main);">
+            <button class="btn btn-sm" @onclick="OnCreateUncategorized" title='@(CurrentLang == "en-US" ? "New quick note" : "Nowa szybka notatka")' style="background: rgba(120, 120, 128, 0.15); border-radius: 8px; padding: 4px 10px; font-weight: 700; color: var(--text-main);">
                 +
             </button>
         </div>

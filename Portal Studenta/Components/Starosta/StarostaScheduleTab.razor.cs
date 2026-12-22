@@ -136,64 +136,75 @@ public partial class StarostaScheduleTab : ComponentBase
         selectedLesson = lesson;
         isLessonListOpen = false;
 
-        var start = lesson.Start.Year < 2024 ? DateTime.Today.AddHours(lesson.Start.Hour).AddMinutes(lesson.Start.Minute) : lesson.Start;
-        var end = lesson.End.Year < 2024 ? start.AddHours(1.5) : lesson.End;
+        var initial = ScheduleLogic.ResolveInitialMoveDateTime(lesson, DateTime.Now);
 
         // Synchronizacja pól przesunięcia
-        moveDate = DateOnly.FromDateTime(start);
-        moveStartTime = TimeOnly.FromDateTime(start);
-        moveEndTime = TimeOnly.FromDateTime(end);
+        moveDate = initial.Date;
+        moveStartTime = initial.Start;
+        moveEndTime = initial.End;
 
         // Pre-fill pokoju
         roomNewPlace = "";
     }
 
+    private void OnMoveDateChanged(ChangeEventArgs e)
+    {
+        if (ScheduleLogic.TryParseIsoDate(e.Value, out var parsed))
+            moveDate = parsed;
+    }
+
+    private void OnEvDateChanged(ChangeEventArgs e)
+    {
+        if (ScheduleLogic.TryParseIsoDate(e.Value, out var parsed))
+            evDate = parsed;
+    }
+
     private void OnMoveStartHourChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int h))
-            moveStartTime = new TimeOnly(h, moveStartTime.Minute);
+        if (int.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int h))
+            moveStartTime = new TimeOnly(Math.Clamp(h, 0, 23), moveStartTime.Minute);
     }
 
     private void OnMoveStartMinuteChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int m))
-            moveStartTime = new TimeOnly(moveStartTime.Hour, m);
+        if (int.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int m))
+            moveStartTime = new TimeOnly(moveStartTime.Hour, Math.Clamp(m, 0, 59));
     }
 
     private void OnMoveEndHourChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int h))
-            moveEndTime = new TimeOnly(h, moveEndTime.Minute);
+        if (int.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int h))
+            moveEndTime = new TimeOnly(Math.Clamp(h, 0, 23), moveEndTime.Minute);
     }
 
     private void OnMoveEndMinuteChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int m))
-            moveEndTime = new TimeOnly(moveEndTime.Hour, m);
+        if (int.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int m))
+            moveEndTime = new TimeOnly(moveEndTime.Hour, Math.Clamp(m, 0, 59));
     }
 
     private void OnEvStartHourChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int h))
-            evStartTime = new TimeOnly(h, evStartTime.Minute);
+        if (int.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int h))
+            evStartTime = new TimeOnly(Math.Clamp(h, 0, 23), evStartTime.Minute);
     }
 
     private void OnEvStartMinuteChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int m))
-            evStartTime = new TimeOnly(evStartTime.Hour, m);
+        if (int.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int m))
+            evStartTime = new TimeOnly(evStartTime.Hour, Math.Clamp(m, 0, 59));
     }
 
     private void OnEvEndHourChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int h))
-            evEndTime = new TimeOnly(h, evEndTime.Minute);
+        if (int.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int h))
+            evEndTime = new TimeOnly(Math.Clamp(h, 0, 23), evEndTime.Minute);
     }
 
     private void OnEvEndMinuteChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out int m))
-            evEndTime = new TimeOnly(evEndTime.Hour, m);
+        if (int.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int m))
+            evEndTime = new TimeOnly(evEndTime.Hour, Math.Clamp(m, 0, 59));
     }
 
     private async Task CancelClass()

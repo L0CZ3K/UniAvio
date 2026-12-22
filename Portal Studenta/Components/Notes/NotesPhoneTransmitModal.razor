@@ -4,7 +4,7 @@
     <div class="remote-cam-overlay" @onclick="OnClose">
         <div class="remote-cam-dialog" @onclick:stopPropagation="true">
             <div class="remote-cam-header">
-                <h4 style="margin: 0; font-size: 1.15rem; font-weight: 700;">📱 Prześlij zdjęcie tablicy do PC</h4>
+                <h4 style="margin: 0; font-size: 1.15rem; font-weight: 700;">@(CurrentLang == "en-US" ? "📱 Send whiteboard photo to PC" : "📱 Prześlij zdjęcie tablicy do PC")</h4>
                 <button class="lightbox-close-btn" @onclick="OnClose">✕</button>
             </div>
             <div class="remote-cam-body">
@@ -13,7 +13,7 @@
                     <div class="remote-cam-code-card" style="margin-bottom: 16px;">
                         <div class="spinner-border spinner-border-sm text-primary" role="status" style="margin-bottom: 8px;"></div>
                         <div style="font-size: 0.92rem; font-weight: 600; color: var(--text-main);">
-                            Łączenie z komputerem Mac...
+                            @(CurrentLang == "en-US" ? "Connecting to computer..." : "Łączenie z komputerem Mac...")
                         </div>
                     </div>
                 }
@@ -22,54 +22,63 @@
                     <div class="remote-cam-code-card" style="margin-bottom: 16px; border: 1px dashed rgba(255, 59, 48, 0.4); background: rgba(255, 59, 48, 0.05);">
                         <div style="font-size: 1.5rem; margin-bottom: 4px;">💻 ✕ 📱</div>
                         <span style="font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted);">
-                            Status połączenia:
+                            @(CurrentLang == "en-US" ? "Connection status:" : "Status połączenia:")
                         </span>
                         <div style="font-size: 1.05rem; font-weight: 700; color: #ff3b30; margin-top: 2px;">
-                            Komputer jest wyłączony lub uśpiony
+                            @(CurrentLang == "en-US" ? "Computer is offline or asleep" : "Komputer jest wyłączony lub uśpiony")
                         </div>
                         <div style="margin-top: 6px; font-size: 0.8rem; color: var(--text-muted); line-height: 1.4;">
-                            Uruchom aplikację na Macu i wejdź w Notatki, aby połączyć.
+                            @(CurrentLang == "en-US" ? "Open the app on your computer and go to Notes to connect." : "Uruchom aplikację na Macu i wejdź w Notatki, aby połączyć.")
                         </div>
                         <button type="button" class="btn btn-sm btn-outline-primary" @onclick="OnCheckPcStatus" style="margin-top: 10px; border-radius: 8px; font-weight: 600;">
-                            🔄 Sprawdź ponownie
+                            @(CurrentLang == "en-US" ? "🔄 Check again" : "🔄 Sprawdź ponownie")
                         </button>
                     </div>
                 }
                 else if (!IsTargetPcListening)
                 {
-                    <!-- TRYB ŻÓŁTY: Komputer online, ale nie kliknięto «Z telefonu» na PC -->
                     <div class="remote-cam-code-card" style="margin-bottom: 16px; border: 1.5px solid #eab308; background: rgba(234, 179, 8, 0.1);">
                         <div style="font-size: 1.5rem; margin-bottom: 4px;">💻 ⏳ 📱</div>
                         <span style="font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #ca8a04; font-weight: 700;">
-                            Oczekiwanie na komputer:
+                            @(CurrentLang == "en-US" ? "Waiting for computer:" : "Oczekiwanie na komputer:")
                         </span>
                         <div style="font-size: 1.05rem; font-weight: 700; color: #ca8a04; margin-top: 2px;">
-                            Kliknij «Z telefonu» na komputerze
+                            @(CurrentLang == "en-US" ? "Click «From phone» on your PC" : "Kliknij «Z telefonu» na komputerze")
                         </div>
                         <div style="margin-top: 6px; font-size: 0.82rem; color: var(--text-muted); line-height: 1.45;">
-                            Komputer jest połączony, ale oczekuje na otwarcie notatki i kliknięcie przycisku <b>«📱 Z telefonu»</b> w pasku narzędzi.
+                            @if (CurrentLang == "en-US")
+                            {
+                                <text>Computer is connected, waiting for you to open a note and click <b>«📱 From phone»</b> in the toolbar.</text>
+                            }
+                            else
+                            {
+                                <text>Komputer jest połączony, ale oczekuje na otwarcie notatki i kliknięcie przycisku <b>«📱 Z telefonu»</b> w pasku narzędzi.</text>
+                            }
                         </div>
                         <div style="margin-top: 8px; font-size: 0.78rem; color: #ca8a04; font-weight: 600;">
-                            @(TargetPcConnectionMode == "wifi" ? "⚡ Połączono przez Wi-Fi (oczekiwanie na kliknięcie na PC)" : "☁️ Połączono przez chmurę (oczekiwanie na kliknięcie na PC)")
+                            @(TargetPcConnectionMode == "wifi"
+                                ? (CurrentLang == "en-US" ? "⚡ Connected via Wi-Fi (waiting for PC click)" : "⚡ Połączono przez Wi-Fi (oczekiwanie na kliknięcie na PC)")
+                                : (CurrentLang == "en-US" ? "☁️ Connected via cloud (waiting for PC click)" : "☁️ Połączono przez chmurę (oczekiwanie na kliknięcie na PC)"))
                         </div>
                         <button type="button" class="btn btn-sm" @onclick="OnCheckPcStatus" style="margin-top: 10px; border-radius: 8px; font-weight: 600; background: rgba(234, 179, 8, 0.22); color: #ca8a04; border: 1px solid rgba(234, 179, 8, 0.45);">
-                            🔄 Sprawdź ponownie
+                            @(CurrentLang == "en-US" ? "🔄 Check again" : "🔄 Sprawdź ponownie")
                         </button>
                     </div>
                 }
                 else
                 {
-                    <!-- TRYB ZIELONY: Komputer gotowy i aktywnie nasłuchuje na zdjęcie -->
                     <div class="remote-cam-code-card" style="margin-bottom: 16px; border: 1px solid rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.08);">
                         <div style="font-size: 1.5rem; margin-bottom: 4px;">💻 ➔ 📄</div>
                         <span style="font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #10b981; font-weight: 700;">
-                            Komputer gotowy do odbioru:
+                            @(CurrentLang == "en-US" ? "Computer ready to receive:" : "Komputer gotowy do odbioru:")
                         </span>
                         <div style="font-size: 1.05rem; font-weight: 700; color: var(--text-main); margin-top: 2px;">
-                            @(string.IsNullOrWhiteSpace(RemoteTargetNoteTitle) ? "Aktywna notatka na PC" : RemoteTargetNoteTitle)
+                            @(string.IsNullOrWhiteSpace(RemoteTargetNoteTitle) ? (CurrentLang == "en-US" ? "Active note on PC" : "Aktywna notatka na PC") : RemoteTargetNoteTitle)
                         </div>
                         <div style="margin-top: 6px; font-size: 0.78rem; color: #10b981; font-weight: 600;">
-                            @(TargetPcConnectionMode == "wifi" ? "⚡ Gotowy do odbioru przez Wi-Fi (<50ms)" : "☁️ Gotowy do odbioru przez chmurę")
+                            @(TargetPcConnectionMode == "wifi"
+                                ? (CurrentLang == "en-US" ? "⚡ Ready to receive via Wi-Fi (<50ms)" : "⚡ Gotowy do odbioru przez Wi-Fi (<50ms)")
+                                : (CurrentLang == "en-US" ? "☁️ Ready to receive via cloud" : "☁️ Gotowy do odbioru przez chmurę"))
                         </div>
                     </div>
                 }
@@ -89,17 +98,17 @@
                 {
                     <div style="background: rgba(255, 59, 48, 0.12); border: 1px solid rgba(255, 59, 48, 0.3); border-radius: 10px; padding: 12px; margin-bottom: 14px; text-align: center;">
                         <p style="margin: 0 0 6px 0; font-size: 0.88rem; color: #ff3b30; font-weight: 700;">
-                            ⚠️ Brak uprawnień do aparatu w iOS
+                            @(CurrentLang == "en-US" ? "⚠️ Camera permission denied" : "⚠️ Brak uprawnień do aparatu w iOS")
                         </p>
                         <p style="margin: 0 0 10px 0; font-size: 0.82rem; color: var(--text-muted); line-height: 1.4;">
-                            System iOS wymaga włączenia uprawnienia w Ustawieniach telefonu dla aplikacji UniAvio.
+                            @(CurrentLang == "en-US" ? "Enable camera access for UniAvio in your device Settings." : "System iOS wymaga włączenia uprawnienia w Ustawieniach telefonu dla aplikacji UniAvio.")
                         </p>
                         <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
                             <button type="button" class="btn btn-sm btn-danger" @onclick="OnOpenDeviceSettings" style="border-radius: 8px; font-weight: 600;">
-                                ⚙️ Otwórz Ustawienia iPhone'a
+                                @(CurrentLang == "en-US" ? "⚙️ Open Settings" : "⚙️ Otwórz Ustawienia iPhone'a")
                             </button>
                             <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OnPickFromGallery" style="border-radius: 8px; font-weight: 600;">
-                                🖼️ Wybierz z galerii
+                                @(CurrentLang == "en-US" ? "🖼️ Pick from gallery" : "🖼️ Wybierz z galerii")
                             </button>
                         </div>
                     </div>
@@ -113,19 +122,19 @@
                             style="padding: 10px; font-weight: 700; font-size: 0.95rem; border-radius: 10px; @(!IsTargetPcListening && IsTargetPcOnline ? "background: rgba(234, 179, 8, 0.2); color: #ca8a04; border: 1px solid rgba(234, 179, 8, 0.45); cursor: not-allowed;" : "")">
                         @if (IsTransmittingPhoto)
                         {
-                            <span>⏳ Przesyłanie...</span>
+                            <span>@(CurrentLang == "en-US" ? "⏳ Sending..." : "⏳ Przesyłanie...")</span>
                         }
                         else if (!IsTargetPcOnline)
                         {
-                            <span>❌ Komputer niepołączony</span>
+                            <span>@(CurrentLang == "en-US" ? "❌ Computer disconnected" : "❌ Komputer niepołączony")</span>
                         }
                         else if (!IsTargetPcListening)
                         {
-                            <span>🔒 Najpierw kliknij «Z telefonu» na PC</span>
+                            <span>@(CurrentLang == "en-US" ? "🔒 Click «From phone» on PC first" : "🔒 Najpierw kliknij «Z telefonu» na PC")</span>
                         }
                         else
                         {
-                            <span>📸 Zrób i wyślij zdjęcie na PC</span>
+                            <span>@(CurrentLang == "en-US" ? "📸 Take & send photo to PC" : "📸 Zrób i wyślij zdjęcie na PC")</span>
                         }
                     </button>
                     <button type="button"
@@ -133,7 +142,7 @@
                             @onclick="OnPickFromGallery"
                             disabled="@(IsTransmittingPhoto || !IsTargetPcOnline || !IsTargetPcListening || IsCheckingPcStatus)"
                             style="border-radius: 10px; font-size: 0.88rem; @(!IsTargetPcListening && IsTargetPcOnline ? "opacity: 0.5; cursor: not-allowed;" : "")">
-                        🖼️ Wybierz z galerii telefonu
+                        @(CurrentLang == "en-US" ? "🖼️ Choose from phone gallery" : "🖼️ Wybierz z galerii telefonu")
                     </button>
                 </div>
             </div>
@@ -143,6 +152,7 @@
 
 @code {
     [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string CurrentLang { get; set; } = "pl-PL";
     [Parameter] public bool IsCheckingPcStatus { get; set; }
     [Parameter] public bool IsTargetPcOnline { get; set; }
     [Parameter] public bool IsTargetPcListening { get; set; }

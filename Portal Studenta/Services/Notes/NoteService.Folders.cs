@@ -12,8 +12,9 @@ namespace Portal_Studenta.Services
         /// Builds hierarchical folder tree combining default system folders (All, Pinned, Shared, Uncategorized, Trash)
         /// with academic subjects and groups retrieved from USOS timetable.
         /// </summary>
-        public List<NoteFolderNode> BuildFolderHierarchy(IEnumerable<Lesson>? scheduleLessons)
+        public List<NoteFolderNode> BuildFolderHierarchy(IEnumerable<Lesson>? scheduleLessons, string? language = null)
         {
+            bool isEn = !string.IsNullOrEmpty(language) && language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
             var rootFolders = new List<NoteFolderNode>();
 
             List<Note> allNotesRaw;
@@ -29,7 +30,7 @@ namespace Portal_Studenta.Services
             rootFolders.Add(new NoteFolderNode
             {
                 Id = "system_all",
-                Name = "Wszystkie notatki",
+                Name = isEn ? "All notes" : "Wszystkie notatki",
                 Icon = "📝",
                 FolderType = NoteFolderType.All,
                 NoteCount = allNotesSnapshot.Count
@@ -38,7 +39,7 @@ namespace Portal_Studenta.Services
             rootFolders.Add(new NoteFolderNode
             {
                 Id = "system_pinned",
-                Name = "Przypięte",
+                Name = isEn ? "Pinned" : "Przypięte",
                 Icon = "📌",
                 FolderType = NoteFolderType.Pinned,
                 NoteCount = allNotesSnapshot.Count(n => n.IsPinned)
@@ -47,7 +48,7 @@ namespace Portal_Studenta.Services
             rootFolders.Add(new NoteFolderNode
             {
                 Id = "system_devices",
-                Name = "Moje urządzenia",
+                Name = isEn ? "My devices" : "Moje urządzenia",
                 Icon = "📱💻",
                 FolderType = NoteFolderType.BetweenDevices,
                 NoteCount = allNotesSnapshot.Count(n => n.SharingMode == NoteSharingMode.BetweenDevices)
@@ -56,7 +57,7 @@ namespace Portal_Studenta.Services
             rootFolders.Add(new NoteFolderNode
             {
                 Id = "system_local",
-                Name = "Tylko lokalnie",
+                Name = isEn ? "Local only" : "Tylko lokalnie",
                 Icon = "🔒",
                 FolderType = NoteFolderType.LocalOnly,
                 NoteCount = allNotesSnapshot.Count(n => n.SharingMode == NoteSharingMode.LocalOnly)
@@ -65,7 +66,7 @@ namespace Portal_Studenta.Services
             rootFolders.Add(new NoteFolderNode
             {
                 Id = "system_shared",
-                Name = "Udostępnione w grupie",
+                Name = isEn ? "Shared with group" : "Udostępnione w grupie",
                 Icon = "👥",
                 FolderType = NoteFolderType.Shared,
                 NoteCount = allNotesSnapshot.Count(n => n.SharingMode == NoteSharingMode.SharedWithAll || n.IsSharedWithGroup)
@@ -74,7 +75,7 @@ namespace Portal_Studenta.Services
             rootFolders.Add(new NoteFolderNode
             {
                 Id = "system_uncategorized",
-                Name = "Własne / Luźne notatki",
+                Name = isEn ? "Personal / Loose notes" : "Własne / Luźne notatki",
                 Icon = "📁",
                 FolderType = NoteFolderType.Uncategorized,
                 NoteCount = allNotesSnapshot.Count(n => string.IsNullOrWhiteSpace(n.Subject))
@@ -83,7 +84,7 @@ namespace Portal_Studenta.Services
             rootFolders.Add(new NoteFolderNode
             {
                 Id = "system_trash",
-                Name = "Kosz (7 dni)",
+                Name = isEn ? "Trash (7 days)" : "Kosz (7 dni)",
                 Icon = "🗑️",
                 FolderType = NoteFolderType.Trash,
                 NoteCount = trashedCount
@@ -134,7 +135,7 @@ namespace Portal_Studenta.Services
                     var typeNode = new NoteFolderNode
                     {
                         Id = $"type_{subject}_{lessonType}",
-                        Name = FormatLessonTypeName(lessonType),
+                        Name = FormatLessonTypeName(lessonType, isEn),
                         Icon = GetLessonTypeIcon(lessonType),
                         Subject = subject,
                         LessonType = lessonType,
@@ -198,8 +199,22 @@ namespace Portal_Studenta.Services
             return trimmed;
         }
 
-        private static string FormatLessonTypeName(string typeCode)
+        private static string FormatLessonTypeName(string typeCode, bool isEn = false)
         {
+            if (isEn)
+            {
+                return typeCode switch
+                {
+                    "WYK" => "Lecture",
+                    "LAB" => "Laboratory",
+                    "CW" => "Exercises",
+                    "PROJ" => "Project",
+                    "LEKT" => "Language course",
+                    "SEM" => "Seminar",
+                    _ => typeCode
+                };
+            }
+
             return typeCode switch
             {
                 "WYK" => "Wykład",

@@ -215,7 +215,7 @@
         <div class="form-row-3">
             <div>
                 <label class="form-label">@(CurrentLang == "en-US" ? "New Date" : "Nowa data zajęć")</label>
-                <input type="date" @bind="moveDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+                <input type="date" value="@ScheduleLogic.FormatIsoDate(moveDate)" @onchange="OnMoveDateChanged" min="2024-01-01" max="2035-12-31" />
             </div>
             <div>
                 <label class="form-label">@(CurrentLang == "en-US" ? "Start Hour & Minute" : "Godzina rozpoczęcia")</label>
@@ -356,7 +356,7 @@
         <div class="form-row-3">
             <div>
                 <label class="form-label">@(CurrentLang == "en-US" ? "Date" : "Data wydarzenia")</label>
-                <input type="date" @bind="evDate" @bind:format="yyyy-MM-dd" min="2024-01-01" max="2035-12-31" />
+                <input type="date" value="@ScheduleLogic.FormatIsoDate(evDate)" @onchange="OnEvDateChanged" min="2024-01-01" max="2035-12-31" />
             </div>
             <div>
                 <label class="form-label">@(CurrentLang == "en-US" ? "Start Time" : "Godzina startu")</label>

@@ -23,9 +23,13 @@ namespace Portal_Studenta.Models
 
         // --- DODATKI DO ZAJĘĆ ---
         public bool HasExam { get; set; }
+        public string ExamDetails { get; set; } = string.Empty;
+        public bool IsExamGlobal { get; set; }
+        public string ExamAuthorId { get; set; } = string.Empty;
+
         public bool HasTask { get; set; }
         public string TaskDetails { get; set; } = string.Empty;
-        public bool IsTaskOrExamGlobal { get; set; }
+        public bool IsTaskGlobal { get; set; }
         public string TaskAuthorId { get; set; } = string.Empty;
 
         // --- ID KURSU I JEDNOSTKI USOS ---

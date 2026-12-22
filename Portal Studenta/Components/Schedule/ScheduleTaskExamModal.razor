@@ -10,8 +10,8 @@
         : (CurrentLang == "en-US" ? "Task" : "Zadanie");
 }
 
-<div class="modal-overlay active" @onclick="OnClose">
-    <div class="modal-content" @onclick:stopPropagation="true">
+<div class="modal-overlay active" @onpointerdown="() => _overlayPointerDown = true" @onclick="HandleOverlayClick">
+    <div class="modal-content" @onpointerdown:stopPropagation="true" @onclick:stopPropagation="true">
         <div class="modal-sheet-handle"></div>
         <button class="close-modal" @onclick="OnClose">&times;</button>
 
@@ -85,6 +85,56 @@
     private string taskTitle = "";
     private string taskDesc = "";
     private bool taskGlobal = false;
+    private string? _initializedKey;
+    private bool _overlayPointerDown;
+
+    protected override void OnParametersSet()
+    {
+        if (Lesson == null)
+        {
+            _initializedKey = null;
+            return;
+        }
+
+        bool isExam = TaskType == "Kolokwium";
+        string currentKey = $"{ScheduleLogic.GetLessonKey(Lesson)}|{isExam}";
+        if (_initializedKey == currentKey) return;
+        _initializedKey = currentKey;
+
+        bool hasExisting = isExam ? Lesson.HasExam : Lesson.HasTask;
+        if (hasExisting)
+        {
+            var rawDetails = (isExam ? Lesson.ExamDetails : Lesson.TaskDetails) ?? string.Empty;
+            var splitIdx = rawDetails.IndexOf('\n');
+            if (splitIdx >= 0)
+            {
+                taskTitle = rawDetails[..splitIdx].Trim();
+                taskDesc = rawDetails[(splitIdx + 1)..].Trim();
+            }
+            else
+            {
+                taskTitle = rawDetails.Trim();
+                taskDesc = "";
+            }
+            taskGlobal = HasManagementPrivileges && (isExam ? Lesson.IsExamGlobal : Lesson.IsTaskGlobal);
+        }
+        else
+        {
+            taskTitle = "";
+            taskDesc = "";
+            taskGlobal = false;
+        }
+    }
+
+    private async Task HandleOverlayClick()
+    {
+        bool shouldClose = _overlayPointerDown && !IsBusy;
+        _overlayPointerDown = false;
+        if (shouldClose)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
 
     private async Task HandleSaveAsync()
     {

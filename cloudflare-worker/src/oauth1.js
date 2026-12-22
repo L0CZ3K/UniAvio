@@ -102,9 +102,8 @@ export async function generateOAuthHeader({
   }
 
   for (const [qKey, qValue] of parsedUrl.searchParams.entries()) {
-    if (qKey && !reservedKeys.has(qKey)) {
+    if (qKey && !qKey.startsWith('oauth_') && !reservedKeys.has(qKey)) {
       signatureParams.push([qKey, qValue]);
-      reservedKeys.add(qKey);
     }
   }
 

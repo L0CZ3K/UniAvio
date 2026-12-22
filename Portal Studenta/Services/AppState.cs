@@ -128,6 +128,22 @@ namespace Portal_Studenta.Services
         }
 
         public event Action? OnChange;
+        public event Action<string, string>? OnGroupCodeMigrated;
+
+        /// <summary>
+        /// Przenosi aktywny kod grupy podczas zmiany ID pokoju lub przekierowania aliasu,
+        /// powiadamiając subskrybentów przed zmianą <see cref="GroupCode"/>, aby zachować baseline powiadomień.
+        /// </summary>
+        public void MigrateGroupCode(string? oldCode, string? newCode)
+        {
+            var oldNorm = oldCode?.Trim().ToUpperInvariant() ?? string.Empty;
+            var newNorm = newCode?.Trim().ToUpperInvariant() ?? string.Empty;
+            if (!string.IsNullOrEmpty(oldNorm) && !string.IsNullOrEmpty(newNorm) && !string.Equals(oldNorm, newNorm, StringComparison.Ordinal))
+            {
+                OnGroupCodeMigrated?.Invoke(oldNorm, newNorm);
+            }
+            GroupCode = newNorm;
+        }
 
         public AppState()
         {

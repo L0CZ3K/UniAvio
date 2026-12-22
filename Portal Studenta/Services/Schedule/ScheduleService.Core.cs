@@ -25,10 +25,14 @@ namespace Portal_Studenta.Services
         private Dictionary<string, LessonModification> _modifications = new(StringComparer.OrdinalIgnoreCase);
 
         private const string KnownLessonNotificationsPrefKey = "known_lesson_notifications";
-        private const int MaxKnownLessonNotifications = 100;
+        internal const string ScheduleBaselineGroupPrefKey = "notif_baseline_group_schedule";
+        internal const string AnnouncementsBaselineGroupPrefKey = "notif_baseline_group_announcements";
+        internal const string PollsBaselineGroupPrefKey = "notif_baseline_group_polls";
+        private const int MaxKnownLessonNotifications = 500;
         private bool _knownLessonNotificationsLoaded;
         private readonly List<string> _knownLessonNotificationOrder = new();
         private readonly HashSet<string> _knownLessonNotificationSet = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _deferredColdStartEventKeys = new(StringComparer.OrdinalIgnoreCase);
 
         private static readonly ConcurrentDictionary<string, string> _lecturersCache = new();
         private bool _requiresTitleCacheRefresh;
@@ -121,6 +125,7 @@ namespace Portal_Studenta.Services
             {
                 _lastSyncedGroupCode = _appState.GroupCode;
                 _appState.OnChange += OnAppStateChanged;
+                _appState.OnGroupCodeMigrated += OnGroupCodeMigrated;
             }
 
             LoadModificationsFromDisk();
@@ -151,6 +156,7 @@ namespace Portal_Studenta.Services
             if (_appState != null)
             {
                 _appState.OnChange -= OnAppStateChanged;
+                _appState.OnGroupCodeMigrated -= OnGroupCodeMigrated;
             }
 
             lock (_pendingWritesLock)
@@ -212,12 +218,96 @@ namespace Portal_Studenta.Services
             }
         }
 
+        private void OnGroupCodeMigrated(string oldCode, string newCode)
+        {
+            MigrateActiveGroupCode(oldCode, newCode);
+        }
+
+        /// <summary>
+        /// Przenosi lokalny stan grupy i baseline powiadomień podczas zmiany ID pokoju (bez czyszczenia modyfikacji i bez wysypu powiadomień).
+        /// </summary>
+        public void MigrateActiveGroupCode(string? oldGroupCode, string? newGroupCode)
+        {
+            var normalizedOld = string.IsNullOrWhiteSpace(oldGroupCode)
+                ? string.Empty
+                : FirebaseService.SanitizeKey(oldGroupCode).ToUpperInvariant();
+            var normalizedNew = string.IsNullOrWhiteSpace(newGroupCode)
+                ? string.Empty
+                : FirebaseService.SanitizeKey(newGroupCode).ToUpperInvariant();
+
+            if (string.IsNullOrEmpty(normalizedNew) || string.Equals(normalizedOld, normalizedNew, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            lock (_collectionsLock)
+            {
+                _lastSyncedGroupCode = normalizedNew;
+                EnsureKnownLessonNotificationsLoadedLocked();
+                bool knownChanged = false;
+
+                foreach (var kvp in _modifications)
+                {
+                    var m = kvp.Value;
+                    if (m == null) continue;
+
+                    bool belongsToOldGroup = m.IsGroupModification
+                        || (!string.IsNullOrEmpty(normalizedOld) && string.Equals(m.GroupCode, normalizedOld, StringComparison.OrdinalIgnoreCase));
+                    if (!belongsToOldGroup) continue;
+
+                    m.GroupCode = normalizedNew;
+                    if (m.HasNonTaskModifications())
+                    {
+                        var sig = NotificationScheduleLogic.BuildLessonNotificationSignature(
+                            kvp.Key,
+                            m.IsCanceled,
+                            m.ModifiedStart ?? m.OriginalStart,
+                            m.ModifiedPlace);
+                        if (RecordKnownLessonNotificationSignatureLocked(sig, persist: false))
+                        {
+                            knownChanged = true;
+                        }
+                    }
+                }
+
+                if (knownChanged)
+                {
+                    SaveKnownLessonNotificationsLocked();
+                }
+            }
+
+            try
+            {
+                Preferences.Default.Set(ScheduleBaselineGroupPrefKey, normalizedNew);
+                Preferences.Default.Set(AnnouncementsBaselineGroupPrefKey, normalizedNew);
+                Preferences.Default.Set(PollsBaselineGroupPrefKey, normalizedNew);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ScheduleService] MigrateActiveGroupCode prefs error: {ex.Message}");
+            }
+
+            SaveModificationsToDisk();
+        }
+
         public void PurgeGroupScheduleData()
         {
             try
             {
+                try
+                {
+                    Preferences.Default.Remove(ScheduleBaselineGroupPrefKey);
+                    Preferences.Default.Remove(AnnouncementsBaselineGroupPrefKey);
+                    Preferences.Default.Remove(PollsBaselineGroupPrefKey);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[ScheduleService] Clear baseline prefs error: {ex.Message}");
+                }
+
                 lock (_collectionsLock)
                 {
+                    _deferredColdStartEventKeys.Clear();
                     // 1. Usuń wszystkie wydarzenia starosty z grupy (STAR) oraz modyfikacje grupowe
                     CustomEvents.RemoveAll(c => !c.IsPersonal || c.Type == "STAR");
 
@@ -230,7 +320,15 @@ namespace Portal_Studenta.Services
                     {
                         if (_modifications.TryGetValue(gk, out var m))
                         {
-                            if (!m.GetEffectiveIsTaskOrExamGlobal() && (m.HasExam || m.HasTask))
+                            if (m.HasExam && m.GetEffectiveIsExamGlobal())
+                            {
+                                m.ClearTaskOrExam(clearExamOnly: true);
+                            }
+                            if (m.HasTask && m.GetEffectiveIsTaskGlobal())
+                            {
+                                m.ClearTaskOrExam(clearExamOnly: false);
+                            }
+                            if (m.IsGroupModification)
                             {
                                 m.IsCanceled = false;
                                 m.CancelReason = null;
@@ -238,9 +336,10 @@ namespace Portal_Studenta.Services
                                 m.ModifiedEnd = null;
                                 m.ModifiedPlace = null;
                                 m.IsGroupModification = false;
-                                m.GroupCode = null;
                             }
-                            else
+                            m.GroupCode = null;
+
+                            if (!m.HasActiveModifications())
                             {
                                 _modifications.Remove(gk);
                             }
@@ -273,9 +372,12 @@ namespace Portal_Studenta.Services
                         if (l.OriginalEnd != default) l.End = l.OriginalEnd;
                         if (!string.IsNullOrEmpty(l.OriginalPlace)) l.Place = l.OriginalPlace;
                         l.HasExam = false;
+                        l.ExamDetails = string.Empty;
+                        l.IsExamGlobal = false;
+                        l.ExamAuthorId = string.Empty;
                         l.HasTask = false;
                         l.TaskDetails = string.Empty;
-                        l.IsTaskOrExamGlobal = false;
+                        l.IsTaskGlobal = false;
                         l.TaskAuthorId = string.Empty;
                         if (!l.IsPersonal && l.Type != "STAR" && l.Type != "WŁASNE")
                         {
@@ -328,6 +430,7 @@ namespace Portal_Studenta.Services
             try
             {
                 Preferences.Default.Remove(KnownLessonNotificationsPrefKey);
+                Preferences.Default.Remove(ScheduleBaselineGroupPrefKey);
             }
             catch (Exception ex)
             {
@@ -363,6 +466,7 @@ namespace Portal_Studenta.Services
 
             lock (_collectionsLock)
             {
+                _deferredColdStartEventKeys.Clear();
                 _lessons.Clear();
                 _godModeLessons.Clear();
                 CustomEvents.Clear();

@@ -209,5 +209,55 @@ namespace PortalStudenta.Tests
             Assert.Equal(expectedCode, uniCode);
             Assert.Equal(expectedBaseUrl, resolvedUrl);
         }
+
+        [Fact]
+        public void GenerateOAuthHeader_DuplicateQueryKeys_SortedPerRfc5849_AndMatchesWorkerVector()
+        {
+            var header1 = OAuth1Helper.GenerateOAuthHeader(
+                "GET",
+                "https://usosapi.polsl.pl/services/courses/course_edition?tag=z&tag=a&tag=m",
+                "ck_dup",
+                "cs_dup",
+                "tok_dup",
+                "sec_dup",
+                customNonce: "nonce_dup",
+                customTimestamp: 1700000999);
+
+            var header2 = OAuth1Helper.GenerateOAuthHeader(
+                "GET",
+                "https://usosapi.polsl.pl/services/courses/course_edition?tag=a&tag=m&tag=z",
+                "ck_dup",
+                "cs_dup",
+                "tok_dup",
+                "sec_dup",
+                customNonce: "nonce_dup",
+                customTimestamp: 1700000999);
+
+            var headerComma = OAuth1Helper.GenerateOAuthHeader(
+                "GET",
+                "https://usosapi.polsl.pl/services/courses/course_edition?tag=z,a,m",
+                "ck_dup",
+                "cs_dup",
+                "tok_dup",
+                "sec_dup",
+                customNonce: "nonce_dup",
+                customTimestamp: 1700000999);
+
+            var headerSingle = OAuth1Helper.GenerateOAuthHeader(
+                "GET",
+                "https://usosapi.polsl.pl/services/courses/course_edition?tag=z",
+                "ck_dup",
+                "cs_dup",
+                "tok_dup",
+                "sec_dup",
+                customNonce: "nonce_dup",
+                customTimestamp: 1700000999);
+
+            Assert.Equal(header1, header2);
+            Assert.Contains("oauth_signature=\"h8HFHsDaAct%2BNK6R6LueGSYtEF8%3D\"", header1);
+            Assert.NotEqual(header1, headerComma);
+            Assert.NotEqual(header1, headerSingle);
+            Assert.DoesNotContain("tag=", header1);
+        }
     }
 }

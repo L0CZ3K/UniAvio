@@ -136,5 +136,44 @@ namespace PortalStudenta.Tests
                 result.Select(a => a.Title).ToArray());
             Assert.DoesNotContain(result, a => a.IsSystem);
         }
+
+        [Fact]
+        public void FilterAndSort_SupportsUtcAndLegacyLocalExpireDatesConsistently()
+        {
+            var nowUtc = new DateTime(2026, 10, 10, 12, 0, 0, DateTimeKind.Utc);
+            var activeUtc = new AnnouncementItem { Title = "Aktywne UTC", CreatedAt = nowUtc.AddMinutes(-10), ExpireDate = nowUtc.AddMinutes(30) };
+            var expiredUtc = new AnnouncementItem { Title = "Wygasłe UTC", CreatedAt = nowUtc.AddMinutes(-20), ExpireDate = nowUtc.AddMinutes(-1) };
+            var legacyExpiredLocal = new AnnouncementItem
+            {
+                Title = "Legacy lokalne wygasłe",
+                CreatedAt = nowUtc.ToLocalTime().AddHours(-2),
+                ExpireDate = nowUtc.ToLocalTime().AddMinutes(-5)
+            };
+            var legacyActiveLocal = new AnnouncementItem
+            {
+                Title = "Legacy lokalne aktywne",
+                CreatedAt = nowUtc.ToLocalTime().AddHours(-1),
+                ExpireDate = nowUtc.ToLocalTime().AddHours(1)
+            };
+
+            var result = AnnouncementLogic.FilterAndSort(
+                new[] { activeUtc, expiredUtc, legacyExpiredLocal, legacyActiveLocal },
+                nowUtc);
+
+            Assert.Equal(new[] { "Aktywne UTC", "Legacy lokalne aktywne" }, result.Select(a => a.Title).ToArray());
+        }
+
+        [Fact]
+        public void FormatDisplayTime_ConvertsUtcCreatedAtToLocalTimeForDisplay()
+        {
+            var utcTime = new DateTime(2026, 10, 10, 12, 0, 0, DateTimeKind.Utc);
+            var expectedLocal = utcTime.ToLocalTime();
+
+            var formattedSameDay = AnnouncementLogic.FormatDisplayTime(utcTime, expectedLocal.Date);
+            Assert.Equal($"Dzisiaj {expectedLocal:HH:mm}", formattedSameDay);
+
+            var formattedOtherDay = AnnouncementLogic.FormatDisplayTime(utcTime, expectedLocal.Date.AddDays(1));
+            Assert.Equal($"{expectedLocal:dd.MM} {expectedLocal:HH:mm}", formattedOtherDay);
+        }
     }
 }

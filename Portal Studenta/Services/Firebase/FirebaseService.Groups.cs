@@ -65,12 +65,12 @@ namespace Portal_Studenta.Services
             string ResolvedCode,
             bool SucceededOnline);
 
-        private async Task<string> ResolveGroupCodeStrictOnlineAsync(string groupCode)
+        private async Task<(string ResolvedCode, FirebaseGroup? RawGroup)> ResolveAndFetchGroupOnlineAsync(string groupCode)
         {
-            if (string.IsNullOrWhiteSpace(groupCode)) return string.Empty;
+            if (string.IsNullOrWhiteSpace(groupCode)) return (string.Empty, null);
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string current = SanitizeKey(groupCode).ToUpperInvariant();
-            if (!IsValidGroupCode(current)) return current;
+            if (!IsValidGroupCode(current)) return (current, null);
 
             for (int depth = 0; depth < 10 && visited.Add(current); depth++)
             {
@@ -80,12 +80,12 @@ namespace Portal_Studenta.Services
                     group.RedirectTo.Equals(current, StringComparison.OrdinalIgnoreCase) ||
                     !IsValidGroupCode(group.RedirectTo))
                 {
-                    return current;
+                    return (current, group);
                 }
                 current = SanitizeKey(group.RedirectTo).ToUpperInvariant();
             }
 
-            return current;
+            return (current, null);
         }
 
         private async Task<GroupFetchStatus> FetchGroupStatusAsync(string groupCode)
@@ -103,13 +103,7 @@ namespace Portal_Studenta.Services
 
             try
             {
-                var resolvedCode = await ResolveGroupCodeStrictOnlineAsync(normalized);
-                if (!IsValidGroupCode(resolvedCode))
-                {
-                    return new GroupFetchStatus(null, resolvedCode, SucceededOnline: true);
-                }
-
-                var rawGroup = await _firebase.Child("groups").Child(resolvedCode).OnceSingleAsync<FirebaseGroup>();
+                var (resolvedCode, rawGroup) = await ResolveAndFetchGroupOnlineAsync(normalized);
                 return new GroupFetchStatus(rawGroup, resolvedCode, SucceededOnline: true);
             }
             catch (Exception ex)
@@ -178,7 +172,7 @@ namespace Portal_Studenta.Services
                 var verifiedRole = fetchStatus.RawGroup.GetVerifiedRole(uid);
                 if (!string.Equals(appState.GroupCode, fetchStatus.ResolvedCode, StringComparison.Ordinal))
                 {
-                    appState.SetGroupCode(fetchStatus.ResolvedCode);
+                    appState.MigrateGroupCode(appState.GroupCode, fetchStatus.ResolvedCode);
                 }
                 if (appState.Role != verifiedRole)
                 {
@@ -420,7 +414,16 @@ namespace Portal_Studenta.Services
                             await SaveUserMembershipAsync(uid, resolution.EffectiveGroupCode, membership.Role);
                         }
 
-                        appState.SetGroupCode(resolution.EffectiveGroupCode);
+                        var normalizedMemGroup = SanitizeKey(membership.GroupCode).ToUpperInvariant();
+                        if (!string.IsNullOrEmpty(appState.GroupCode)
+                            && !string.Equals(normalizedMemGroup, resolution.EffectiveGroupCode, StringComparison.OrdinalIgnoreCase))
+                        {
+                            appState.MigrateGroupCode(appState.GroupCode, resolution.EffectiveGroupCode);
+                        }
+                        else
+                        {
+                            appState.SetGroupCode(resolution.EffectiveGroupCode);
+                        }
                         appState.SetUserRole(resolution.VerifiedRole);
                     }
                 }
@@ -585,31 +588,19 @@ namespace Portal_Studenta.Services
         public async Task<string> ResolveGroupCodeAsync(string groupCode)
         {
             if (string.IsNullOrWhiteSpace(groupCode)) return groupCode;
-            // Ochrona przed zapętlonymi aliasami (A -> B -> A), wstrzykniętymi kodami i zbyt długimi łańcuchami
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string current = SanitizeKey(groupCode).ToUpperInvariant();
-            if (!IsValidGroupCode(current)) return current;
+            var fallback = SanitizeKey(groupCode).ToUpperInvariant();
+            if (!IsValidGroupCode(fallback)) return fallback;
 
             try
             {
-                for (int depth = 0; depth < 10 && visited.Add(current); depth++)
-                {
-                    var group = await _firebase.Child("groups").Child(current).OnceSingleAsync<FirebaseGroup>();
-                    if (group == null ||
-                        string.IsNullOrEmpty(group.RedirectTo) ||
-                        group.RedirectTo.Equals(current, StringComparison.OrdinalIgnoreCase) ||
-                        !IsValidGroupCode(group.RedirectTo))
-                    {
-                        return current;
-                    }
-                    current = SanitizeKey(group.RedirectTo).ToUpperInvariant();
-                }
+                var (resolvedCode, _) = await ResolveAndFetchGroupOnlineAsync(fallback);
+                return resolvedCode;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[FirebaseService] Błąd rozwiązywania aliasu grupy: {FormatFirebaseError(ex)}");
+                return fallback;
             }
-            return current;
         }
 
         public enum ChangeGroupResult
@@ -685,10 +676,7 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode)) return null;
             try
             {
-                var resolvedCode = await ResolveGroupCodeAsync(groupCode);
-                if (!IsValidGroupCode(resolvedCode)) return null;
-
-                var group = await _firebase.Child("groups").Child(resolvedCode).OnceSingleAsync<FirebaseGroup>();
+                var (_, group) = await ResolveAndFetchGroupOnlineAsync(groupCode);
                 group?.NormalizeRolesFromCloud();
                 return group;
             }
@@ -699,63 +687,39 @@ namespace Portal_Studenta.Services
             }
         }
 
-        public async Task<bool> AddGroupAdminAsync(string groupCode, string albumNumber)
+        public Task<bool> AddGroupAdminAsync(string groupCode, string albumNumber) =>
+            UpdateGroupAdminRoleAsync(groupCode, albumNumber, isAdding: true);
+
+        public Task<bool> RemoveGroupAdminAsync(string groupCode, string albumNumber) =>
+            UpdateGroupAdminRoleAsync(groupCode, albumNumber, isAdding: false);
+
+        private async Task<bool> UpdateGroupAdminRoleAsync(string groupCode, string albumNumber, bool isAdding)
         {
             try
             {
-                groupCode = await ResolveGroupCodeAsync(groupCode);
-                var group = await GetGroupAsync(groupCode);
-                if (group == null) return false;
+                var (resolvedCode, group) = await ResolveAndFetchGroupOnlineAsync(groupCode);
+                if (group == null || !IsValidGroupCode(resolvedCode)) return false;
 
-                if (group.AddAdmin(albumNumber))
+                group.NormalizeRolesFromCloud();
+                bool changed = isAdding ? group.AddAdmin(albumNumber) : group.RemoveAdmin(albumNumber);
+                if (changed)
                 {
-                    await _firebase.Child("groups").Child(groupCode).PatchAsync(group);
+                    await _firebase.Child("groups").Child(resolvedCode).PatchAsync(group);
+                    if (!isAdding) await DeleteEmptyRoleMapNodesAsync(resolvedCode, group);
                 }
 
                 // Zapis do users/{uid}/membership jest dozwolony wyłącznie dla własnego auth.uid;
                 // pozostali członkowie zsynchronizują rolę przy następnym SyncUserSessionAsync.
                 if (IsCurrentUserUid(albumNumber))
                 {
-                    bool isStarosta = (group.OwnerId != null && group.OwnerId.Trim().Equals(albumNumber, StringComparison.OrdinalIgnoreCase)) ||
-                                      group.HasStarosta(albumNumber);
-                    await SaveUserMembershipAsync(albumNumber, groupCode, isStarosta ? "Starosta" : "Admin");
+                    await SaveUserMembershipAsync(albumNumber, resolvedCode, group.GetVerifiedRole(albumNumber).ToString());
                 }
 
                 return true;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[FirebaseService] Błąd dodawania admina: {FormatFirebaseError(ex)}");
-                return false;
-            }
-        }
-
-        public async Task<bool> RemoveGroupAdminAsync(string groupCode, string albumNumber)
-        {
-            try
-            {
-                groupCode = await ResolveGroupCodeAsync(groupCode);
-                var group = await GetGroupAsync(groupCode);
-                if (group == null) return false;
-
-                if (group.RemoveAdmin(albumNumber))
-                {
-                    await _firebase.Child("groups").Child(groupCode).PatchAsync(group);
-                    await DeleteEmptyRoleMapNodesAsync(groupCode, group);
-                }
-
-                if (IsCurrentUserUid(albumNumber))
-                {
-                    bool isStarosta = (group.OwnerId != null && group.OwnerId.Trim().Equals(albumNumber, StringComparison.OrdinalIgnoreCase)) ||
-                                      group.HasStarosta(albumNumber);
-                    await SaveUserMembershipAsync(albumNumber, groupCode, isStarosta ? "Starosta" : "Student");
-                }
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[FirebaseService] Błąd usuwania admina: {FormatFirebaseError(ex)}");
+                Console.WriteLine($"[FirebaseService] Błąd {(isAdding ? "dodawania" : "usuwania")} admina: {FormatFirebaseError(ex)}");
                 return false;
             }
         }
@@ -765,11 +729,8 @@ namespace Portal_Studenta.Services
             if (string.IsNullOrWhiteSpace(groupCode) || string.IsNullOrWhiteSpace(newOwnerAlbum)) return false;
             try
             {
-                groupCode = await ResolveGroupCodeAsync(groupCode);
-                if (!IsValidGroupCode(groupCode)) return false;
-
-                var group = await GetGroupAsync(groupCode);
-                if (group == null) return false;
+                var (resolvedCode, group) = await ResolveAndFetchGroupOnlineAsync(groupCode);
+                if (group == null || !IsValidGroupCode(resolvedCode)) return false;
 
                 group.NormalizeRolesFromCloud();
                 newOwnerAlbum = newOwnerAlbum.Trim();
@@ -784,18 +745,18 @@ namespace Portal_Studenta.Services
                 group.AddAdmin(newOwnerAlbum);
                 group.AddStarosta(newOwnerAlbum);
 
-                await _firebase.Child("groups").Child(groupCode).PatchAsync(group);
-                await DeleteEmptyRoleMapNodesAsync(groupCode, group);
+                await _firebase.Child("groups").Child(resolvedCode).PatchAsync(group);
+                await DeleteEmptyRoleMapNodesAsync(resolvedCode, group);
 
                 if (IsCurrentUserUid(newOwnerAlbum))
                 {
-                    await SaveUserMembershipAsync(newOwnerAlbum, groupCode, "Starosta");
+                    await SaveUserMembershipAsync(newOwnerAlbum, resolvedCode, "Starosta");
                 }
                 if (!string.IsNullOrWhiteSpace(oldOwner)
                     && !oldOwner.Trim().Equals(newOwnerAlbum, StringComparison.OrdinalIgnoreCase)
                     && IsCurrentUserUid(oldOwner))
                 {
-                    await SaveUserMembershipAsync(oldOwner, groupCode, "Student");
+                    await SaveUserMembershipAsync(oldOwner, resolvedCode, "Student");
                 }
 
                 return true;
