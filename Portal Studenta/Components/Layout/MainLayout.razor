@@ -7,6 +7,7 @@
 @inject Portal_Studenta.Services.ScheduleService ScheduleService
 @inject Portal_Studenta.Services.NotificationService NotificationService
 @inject Portal_Studenta.Services.BackgroundSyncService BackgroundSyncService
+@inject Portal_Studenta.Services.GitHubReleaseService GitHubReleaseService
 @inject Portal_Studenta.Services.NoteService NoteService
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -638,18 +639,6 @@
     }
 
     private static bool _versionCheckPerformed = false;
-    private static readonly HttpClient VersionCheckHttpClient = CreateVersionCheckHttpClient();
-
-    private static HttpClient CreateVersionCheckHttpClient()
-    {
-        var handler = new System.Net.Http.SocketsHttpHandler
-        {
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
-        };
-        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
-        client.DefaultRequestHeaders.Add("User-Agent", "UniAvio");
-        return client;
-    }
 
     private async Task CheckAppVersionAsync()
     {
@@ -658,40 +647,31 @@
 
         try
         {
-            using var response = await VersionCheckHttpClient.GetAsync("https://api.github.com/repos/L0CZ3K/UniAvio/releases?per_page=1");
-            if (response.IsSuccessStatusCode)
+            var latestRelease = await GitHubReleaseService.GetLatestReleaseAsync();
+            var latestTag = latestRelease?.TagName ?? "";
+            if (!string.IsNullOrWhiteSpace(latestTag))
             {
-                var json = await response.Content.ReadAsStringAsync();
-                using var doc = System.Text.Json.JsonDocument.Parse(json);
-                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0)
+                string currentVersion;
+                try
                 {
-                    var latestRelease = doc.RootElement[0];
-                    if (latestRelease.TryGetProperty("tag_name", out var tagProp))
-                    {
-                        var latestTag = tagProp.GetString() ?? "";
-                        string currentVersion;
-                        try
-                        {
-                            currentVersion = AppInfo.Current.VersionString;
-                        }
-                        catch
-                        {
-                            currentVersion = "1.0.0-preview.6";
-                        }
+                    currentVersion = AppInfo.Current.VersionString;
+                }
+                catch
+                {
+                    currentVersion = "1.0.0-preview.6";
+                }
 
-                        if (IsVersionNewer(currentVersion, latestTag))
-                        {
-                            await InvokeAsync(() =>
-                            {
-                                ShowToast(
-                                    CurrentLang == "en-US"
-                                        ? $"UniAvio is outdated! New version available: {latestTag}"
-                                        : $"Aplikacja jest nieaktualna! Dostępna nowa wersja: {latestTag}",
-                                    ToastType.Warning
-                                );
-                            });
-                        }
-                    }
+                if (IsVersionNewer(currentVersion, latestTag))
+                {
+                    await InvokeAsync(() =>
+                    {
+                        ShowToast(
+                            CurrentLang == "en-US"
+                                ? $"UniAvio is outdated! New version available: {latestTag}"
+                                : $"Aplikacja jest nieaktualna! Dostępna nowa wersja: {latestTag}",
+                            ToastType.Warning
+                        );
+                    });
                 }
             }
         }

@@ -285,8 +285,11 @@ namespace PortalStudenta.Tests
             Assert.Contains("_usosRefreshLock.Dispose()", bgSync);
 
             var layout = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Components/Layout/MainLayout.razor"));
-            Assert.Contains("using var response", layout);
+            Assert.Contains("GitHubReleaseService.GetLatestReleaseAsync()", layout);
             Assert.DoesNotContain("using var client = new HttpClient", layout);
+            var ghRelease = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/GitHubReleaseService.cs"));
+            Assert.Contains("using var res", ghRelease);
+            Assert.Contains("_lock.Dispose()", ghRelease);
 
             var camServer = File.ReadAllText(Path.Combine(repoRoot!, "Portal Studenta/Services/LocalNetworkCameraServer.cs"));
             Assert.DoesNotContain("_lock.Wait()", camServer);

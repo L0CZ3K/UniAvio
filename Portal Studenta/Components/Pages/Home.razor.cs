@@ -18,6 +18,7 @@ public partial class Home : ComponentBase, IDisposable
     [Inject] public FirebaseService FirebaseService { get; set; } = default!;
     [Inject] public NotificationService NotificationService { get; set; } = default!;
     [Inject] public BackgroundSyncService BackgroundSyncService { get; set; } = default!;
+    [Inject] public GitHubReleaseService GitHubReleaseService { get; set; } = default!;
     [Inject] public IJSRuntime JS { get; set; } = default!;
 
     [CascadingParameter] public MainLayout? Layout { get; set; }
@@ -34,6 +35,10 @@ public partial class Home : ComponentBase, IDisposable
 
     // Aktywna ankieta grupy
     private GroupPoll? ActivePoll;
+
+    // Najnowsze wydanie z GitHub Releases
+    private GitHubReleaseSummary? LatestRelease;
+    private bool isReleaseLoading = true;
 
     private Lesson? SelectedLesson;
     private string? _selectedLessonKey;
@@ -74,8 +79,15 @@ public partial class Home : ComponentBase, IDisposable
             ApplyPolls(BackgroundSyncService.LatestPolls);
         }
 
-        // Asynchroniczne pobieranie danych i ankiet w tle bez blokowania pierwszego renderu
+        LatestRelease = GitHubReleaseService.TryGetCachedRelease();
+        if (LatestRelease != null)
+        {
+            isReleaseLoading = false;
+        }
+
+        // Asynchroniczne pobieranie danych, ankiet i changeloga w tle bez blokowania pierwszego renderu
         _ = LoadDataAsync();
+        _ = LoadLatestReleaseAsync();
         _ = BackgroundSyncService.RefreshPollsNowAsync();
 
         await Task.CompletedTask;
@@ -267,6 +279,36 @@ public partial class Home : ComponentBase, IDisposable
     private string GetTypePillClass(Lesson l) => ScheduleLogic.GetLessonTypePillClass(l.Type);
 
     private void NavigateToAnnouncements() => NavigationManager.NavigateTo("announcements");
+
+    private async Task LoadLatestReleaseAsync()
+    {
+        try
+        {
+            LatestRelease = await GitHubReleaseService.GetLatestReleaseAsync();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Home] LoadLatestReleaseAsync error: {ex.Message}");
+        }
+        finally
+        {
+            isReleaseLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task OpenGitHubReleaseAsync(string? url)
+    {
+        try
+        {
+            var safeUrl = GitHubReleaseService.SanitizeReleaseUrl(url);
+            await Launcher.Default.OpenAsync(new Uri(safeUrl));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Home] OpenGitHubReleaseAsync error: {ex.Message}");
+        }
+    }
 
     private void HandleNewsKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs e, AnnouncementItem news)
     {

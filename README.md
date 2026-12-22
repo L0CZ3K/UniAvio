@@ -3,7 +3,7 @@
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-.NET%20MAUI%20Blazor%20Hybrid-blue)](https://learn.microsoft.com/dotnet/maui/)
 [![Targets](https://img.shields.io/badge/Targets-macOS%20%7C%20iOS%20%7C%20Android%20%7C%20Windows-lightgrey)](https://dotnet.microsoft.com/en-us/apps/maui)
-[![Tests](https://img.shields.io/badge/Tests-652%20Passed-brightgreen?logo=xunit)](https://xunit.net/)
+[![Tests](https://img.shields.io/badge/Tests-704%20Passed-brightgreen?logo=xunit)](https://xunit.net/)
 [![License: All Rights Reserved](https://img.shields.io/badge/License-Showcase%20%7C%20All%20Rights%20Reserved-critical.svg)](LICENSE)
 
 > [!IMPORTANT]
@@ -25,7 +25,7 @@
 
 ## Pobieranie (wersje testowe Beta)
 
-Gotowe paczki instalacyjne (**Android `.apk`**, **iOS `.ipa`** do sideloadingu, **macOS `.zip`** oraz **Windows `.zip`**) udostępniane są w zakładce [**Releases**](https://github.com/L0CZ3K/PortalStudenta/releases).
+Gotowe paczki instalacyjne (**Android `.apk`**, **iOS `.ipa`** do sideloadingu, **macOS `.zip`** oraz **Windows `.zip`**) udostępniane są w zakładce [**Releases**](https://github.com/L0CZ3K/UniAvio/releases).
 
 ---
 
@@ -107,7 +107,7 @@ PortalStudenta/
 │   │   └── WebViewPermissionHelper.cs   # Walidacja originu BlazorWebView dla uprawnień multimediów
 │   ├── Platforms/                       # Natywny kod platformowy (Android, iOS, MacCatalyst, Windows)
 │   └── wwwroot/                         # Style CSS oraz obsługa edytora (notes-editor.js)
-├── PortalStudenta.Tests/                # 35 plików testowych — 652 testy jednostkowe i bezpieczeństwa (xUnit)
+├── PortalStudenta.Tests/                # 38 plików testowych — 704 testy jednostkowe i bezpieczeństwa (xUnit)
 ├── cloudflare-worker/                   # Bezstanowe proxy OAuth 1.0a i generator tokenów Firebase (RS256)
 ├── scripts/                             # Skrypty lokalnego budowania paczek Release (Android / iOS)
 └── .github/workflows/                   # Automatyzacja CI (ci.yml) oraz wydań wieloplatformowych (release.yml)
@@ -129,12 +129,12 @@ PortalStudenta/
 
 ### Zabezpieczenia i jakość kodu
 * **Trójwarstwowa ochrona przed XSS (Defense-in-Depth):**
-  1. Warstwa C# (`NoteService.StripHeavyDataUris` → `NoteHtmlSanitizer.Sanitize`) — wycinanie niebezpiecznych tagów (`<script>`, `<style>`, `<svg>`, `<math>`, `<template>`, `<iframe>`, `<object>`, `<embed>`, `<form>`), atrybutów `on*=` oraz zdekodowanych schematów `javascript:`, `vbscript:`, `data:text/html` i `data:image/svg+xml`.
+  1. Warstwa C# (`NoteService.StripHeavyDataUris` → `NoteHtmlSanitizer.Sanitize`) — sanitizacja oparta o bibliotekę **`HtmlSanitizer`** (`Ganss.Xss` / parser HTML5 **`AngleSharp`**) ze ścisłą białą listą dozwolonych tagów, atrybutów, klas CSS oraz schematów URI (`https`, `http`, bezpieczne `data:image/*` bez SVG).
   2. Warstwa JS (`notesEditor.sanitizeHtml`) — czyszczenie HTML przez izolowany `DOMParser` ze ścisłą białą listą tagów (`ALLOWED_TAGS`), atrybutów (`ALLOWED_ATTRS`) i bezpiecznych obrazów Base64.
   3. Warstwa eksportu (`PdfExportService.SanitizeNoteHtml`) — oczyszczanie treści przez `NoteHtmlSanitizer`, nagłówek CSP (`DocumentCspContent`), kodowanie metadanych (`WebUtility.HtmlEncode`) oraz walidacja ścieżek załączników (`ResolveVerifiedAttachmentPath`).
 * **Ochrona przed Path Traversal i SSRF:** walidacja identyfikatorów załączników, biała lista rozszerzeń (`.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.pdf`), walidacja originu w `WebViewPermissionHelper` oraz ukrycie szczegółów wyjątków w `ErrorBoundary` dla wydań Release.
 * **Szyfrowanie transportu (HTTPS/TLS):** ruch zewnętrzny wymusza HTTPS oraz TLS 1.2/1.3 z pełną weryfikacją certyfikatu (`SslPolicyErrors.None`). Na iOS domyślny Apple ATS blokuje nieszyfrowany ruch zewnętrzny przy włączonym `NSAllowsLocalNetworking = true` dla lokalnego Wi-Fi P2P; na Androidzie `usesCleartextTraffic="false"` i `network_security_config.xml` blokują zewnętrzny ruch HTTP.
-* **Pokrycie testami:** **652 testy jednostkowe i bezpieczeństwa xUnit** (w tym fuzzing XSS/NoSQL, kontrola dostępu, współbieżność, sygnatury OAuth, parser planu i cache, powiadomienia, SQLite oraz eksport `.ics`) oraz testy jednostkowe Workera (`node:test`).
+* **Pokrycie testami:** **704 testy jednostkowe i bezpieczeństwa xUnit** (w tym fuzzing XSS/NoSQL, kontrola dostępu, współbieżność, sygnatury OAuth, parser planu i cache, powiadomienia, SQLite, GitHub Releases changelog oraz eksport `.ics`) oraz testy jednostkowe Workera (`node:test`).
 
 ---
 

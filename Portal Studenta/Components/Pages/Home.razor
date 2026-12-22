@@ -89,8 +89,10 @@
                                   OnSelectAnnouncement="OpenNewsModal"
                                   OnViewAll="NavigateToAnnouncements" />
 
-        <HomeChangelogWidget CurrentLang="@CurrentLang"
-                             OnViewFullLog="NavigateToAnnouncements" />
+        <HomeChangelogWidget Release="LatestRelease"
+                             IsLoading="isReleaseLoading"
+                             CurrentLang="@CurrentLang"
+                             OnOpenRelease="OpenGitHubReleaseAsync" />
     }
 </div>
 

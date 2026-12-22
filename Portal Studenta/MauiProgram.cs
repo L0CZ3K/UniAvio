@@ -219,6 +219,7 @@ namespace Portal_Studenta
             builder.Services.AddSingleton<FirebaseService>();
             builder.Services.AddSingleton<NotificationService>();
             builder.Services.AddSingleton<CalendarExportService>();
+            builder.Services.AddSingleton<GitHubReleaseService>();
             builder.Services.AddSingleton<BackgroundSyncService>();
 #if MACCATALYST
             builder.Services.AddSingleton<Portal_Studenta.Platforms.MacCatalyst.MacMenuBarService>();

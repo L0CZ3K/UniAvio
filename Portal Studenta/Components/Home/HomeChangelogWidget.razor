@@ -1,29 +1,66 @@
-<!-- Sekcja „UniAvio Changelog” -->
-<div class="devlog-widget">
-    <div class="devlog-header">
-        <div style="display: flex; align-items: center; gap: 10px;">
-            <span class="devlog-tag">@(CurrentLang == "en-US" ? "Update" : "Aktualizacja")</span>
-            <h3 style="margin: 0; font-size: 1.05rem; font-weight: 600; color: var(--text-main);">@(CurrentLang == "en-US" ? "What's new in UniAvio?" : "Co nowego w UniAvio?")</h3>
+@using Portal_Studenta.Services
+
+@if (Release != null || !IsLoading)
+{
+    var versionLabel = FormatVersionLabel(Release?.TagName);
+    <div class="devlog-widget">
+        <div class="devlog-header">
+            <div style="display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap;">
+                <span class="devlog-tag">@versionLabel</span>
+                <h3 style="margin: 0; font-size: 1.05rem; font-weight: 600; color: var(--text-main);">
+                    @(CurrentLang == "en-US" ? "What's new in UniAvio?" : "Co nowego w UniAvio?")
+                </h3>
+            </div>
+            <button type="button" class="devlog-github-btn" @onclick="() => OnOpenRelease.InvokeAsync(Release?.HtmlUrl)">
+                @(CurrentLang == "en-US" ? "View on GitHub ↗" : "Zobacz na GitHubie ↗")
+            </button>
         </div>
-        <a href="#" class="section-action-link" @onclick:preventDefault @onclick="() => OnViewFullLog.InvokeAsync()">@(CurrentLang == "en-US" ? "Full log →" : "Pełna historia →")</a>
-    </div>
-    <ul class="devlog-list">
-        @if (CurrentLang == "en-US")
+
+        @if (Release is { SummaryItems.Count: > 0 })
         {
-            <li><span class="devlog-bullet"></span><span>Modern responsive interface designed natively for mobile and desktop screens.</span></li>
-            <li><span class="devlog-bullet"></span><span>Smooth bottom navigation tab bar with Dynamic Island and safe area awareness.</span></li>
-            <li><span class="devlog-bullet"></span><span>Unified course color scheme with live countdowns and room indicators.</span></li>
+            <ul class="devlog-list">
+                @foreach (var item in Release.SummaryItems)
+                {
+                    <li><span class="devlog-bullet"></span><span>@item</span></li>
+                }
+            </ul>
+        }
+        else if (Release != null)
+        {
+            <ul class="devlog-list">
+                <li>
+                    <span class="devlog-bullet"></span>
+                    <span>
+                        @(!string.IsNullOrWhiteSpace(Release.Name) && !string.Equals(Release.Name, Release.TagName, StringComparison.OrdinalIgnoreCase)
+                            ? Release.Name
+                            : (CurrentLang == "en-US"
+                                ? $"Release {versionLabel} is available on GitHub."
+                                : $"Wydanie {versionLabel} jest dostępne na GitHubie."))
+                    </span>
+                </li>
+            </ul>
         }
         else
         {
-            <li><span class="devlog-bullet"></span><span>Nowoczesny responsywny interfejs zaprojektowany z myślą o telefonach i komputerach.</span></li>
-            <li><span class="devlog-bullet"></span><span>Wygodny dolny pasek nawigacji z płynną obsługą safe area dla Dynamic Island.</span></li>
-            <li><span class="devlog-bullet"></span><span>Ujednolicona paleta barw zajęć i eleganckie karty z czasem do rozpoczęcia.</span></li>
+            <p class="devlog-fallback">
+                @(CurrentLang == "en-US"
+                    ? "Latest release notes and downloads are available on GitHub Releases."
+                    : "Lista zmian oraz najnowsze wydania są dostępne w GitHub Releases.")
+            </p>
         }
-    </ul>
-</div>
+    </div>
+}
 
 @code {
+    [Parameter] public GitHubReleaseSummary? Release { get; set; }
+    [Parameter] public bool IsLoading { get; set; }
     [Parameter] public string CurrentLang { get; set; } = "pl-PL";
-    [Parameter] public EventCallback OnViewFullLog { get; set; }
+    [Parameter] public EventCallback<string?> OnOpenRelease { get; set; }
+
+    private static string FormatVersionLabel(string? tagName)
+    {
+        if (string.IsNullOrWhiteSpace(tagName)) return "Releases";
+        var trimmed = tagName.Trim();
+        return char.IsDigit(trimmed[0]) ? $"v{trimmed}" : trimmed;
+    }
 }
