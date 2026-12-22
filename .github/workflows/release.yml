@@ -45,16 +45,139 @@ jobs:
 
       - name: Package macOS App into Zip
         run: |
-          cd "Portal Studenta/bin/Release/net10.0-maccatalyst/maccatalyst-arm64"
-          APP_NAME=$(find . -maxdepth 1 -name "*.app" -exec basename {} \;)
-          echo "Packaging application bundle: $APP_NAME"
-          zip -r -y "${{ github.workspace }}/UniAvio-macOS.zip" "$APP_NAME"
+          SEARCH_ROOT="Portal Studenta/bin/Release/net10.0-maccatalyst"
+          APP_BUNDLE=""
+          for candidate in \
+            "$SEARCH_ROOT"/*.app \
+            "$SEARCH_ROOT/maccatalyst-arm64/publish"/*.app \
+            "$SEARCH_ROOT/maccatalyst-arm64"/*.app; do
+            if [ -d "$candidate" ] && [ ! -L "$candidate" ] && [ -f "$candidate/Contents/Info.plist" ]; then
+              APP_BUNDLE="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$APP_BUNDLE" ]; then
+            while IFS= read -r candidate; do
+              if [ -f "$candidate/Contents/Info.plist" ]; then
+                APP_BUNDLE="$candidate"
+                break
+              fi
+            done < <(find "$SEARCH_ROOT" -type d -name "*.app" ! -name "*.app.dSYM" 2>/dev/null)
+          fi
+
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "::error::Could not find a valid macOS .app bundle containing Contents/Info.plist under $SEARCH_ROOT"
+            exit 1
+          fi
+
+          echo "Packaging macOS bundle: $APP_BUNDLE (as UniAvio.app)"
+          STAGING_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGING_DIR"' EXIT
+          cp -a "$APP_BUNDLE" "$STAGING_DIR/UniAvio.app"
+
+          ZIP_PATH="${{ github.workspace }}/UniAvio-macOS.zip"
+          rm -f "$ZIP_PATH"
+          (cd "$STAGING_DIR" && zip -qry -y "$ZIP_PATH" "UniAvio.app")
+
+          if [ ! -s "$ZIP_PATH" ] || ! unzip -l "$ZIP_PATH" "UniAvio.app/Contents/Info.plist" >/dev/null 2>&1; then
+            echo "::error::Generated macOS zip archive is missing UniAvio.app/Contents/Info.plist or is empty."
+            exit 1
+          fi
+          ls -lh "$ZIP_PATH"
 
       - name: Upload macOS Artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-build
           path: UniAvio-macOS.zip
+
+  build-ios:
+    name: Build iOS (Unsigned IPA)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install .NET MAUI iOS Workload
+        run: dotnet workload install maui-ios
+
+      - name: Select Newest Xcode
+        run: |
+          NEWEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$NEWEST_XCODE" ]; then
+            echo "Selecting newest Xcode: $NEWEST_XCODE"
+            sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Publish iOS (Unsigned)
+        run: |
+          dotnet publish "Portal Studenta/Portal Studenta.csproj" \
+            -f net10.0-ios \
+            -c Release \
+            -r ios-arm64 \
+            -p:EnableCodeSigning=false \
+            -p:CodesignRequireProvisioningProfile=false \
+            -p:ValidateXcodeVersion=false
+
+      - name: Package iOS App into Unsigned IPA
+        run: |
+          SEARCH_ROOT="Portal Studenta/bin/Release/net10.0-ios/ios-arm64"
+          APP_BUNDLE=""
+          for candidate in \
+            "$SEARCH_ROOT/publish"/*.app \
+            "$SEARCH_ROOT"/*.app; do
+            if [ -d "$candidate" ] && [ ! -L "$candidate" ] && [ -f "$candidate/Info.plist" ]; then
+              APP_BUNDLE="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$APP_BUNDLE" ]; then
+            while IFS= read -r candidate; do
+              if [ -f "$candidate/Info.plist" ]; then
+                APP_BUNDLE="$candidate"
+                break
+              fi
+            done < <(find "$SEARCH_ROOT" -type d -name "*.app" ! -name "*.app.dSYM" 2>/dev/null)
+          fi
+
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "::error::Could not find a valid iOS .app bundle containing Info.plist under $SEARCH_ROOT"
+            exit 1
+          fi
+
+          APP_BASENAME="$(basename "$APP_BUNDLE")"
+          echo "Packaging iOS bundle: $APP_BUNDLE (Payload/$APP_BASENAME)"
+
+          STAGING_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGING_DIR"' EXIT
+          mkdir -p "$STAGING_DIR/Payload"
+          cp -a "$APP_BUNDLE" "$STAGING_DIR/Payload/$APP_BASENAME"
+          rm -rf "$STAGING_DIR/Payload/$APP_BASENAME/_CodeSignature" \
+                 "$STAGING_DIR/Payload/$APP_BASENAME/embedded.mobileprovision"
+
+          IPA_PATH="${{ github.workspace }}/UniAvio-iOS-unsigned.ipa"
+          rm -f "$IPA_PATH"
+          (cd "$STAGING_DIR" && zip -qry -y "$IPA_PATH" "Payload")
+
+          if [ ! -s "$IPA_PATH" ] || ! unzip -l "$IPA_PATH" "Payload/$APP_BASENAME/Info.plist" >/dev/null 2>&1; then
+            echo "::error::Generated iOS IPA archive is missing Payload/$APP_BASENAME/Info.plist or is empty."
+            exit 1
+          fi
+          ls -lh "$IPA_PATH"
+
+      - name: Upload iOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build
+          path: UniAvio-iOS-unsigned.ipa
 
   build-android:
     name: Build Android (APK)
@@ -132,6 +255,10 @@ jobs:
           if [ -z "$APK_PATH" ]; then
             APK_PATH=$(find "Portal Studenta/bin/Release/net10.0-android" -name "*.apk" | head -n 1)
           fi
+          if [ -z "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
+            echo "::error::Could not find a non-empty APK under Portal Studenta/bin/Release/net10.0-android"
+            exit 1
+          fi
           echo "Found APK at: $APK_PATH"
           cp "$APK_PATH" UniAvio-Android.apk
 
@@ -167,6 +294,9 @@ jobs:
         shell: pwsh
         run: |
           $publishFolder = Get-ChildItem -Path "Portal Studenta\bin\Release\net10.0-windows10.0.19041.0" -Recurse -Directory -Filter "publish" | Select-Object -First 1
+          if (-not $publishFolder) {
+            throw "Could not find Windows publish folder under Portal Studenta\bin\Release\net10.0-windows10.0.19041.0"
+          }
           Write-Host "Publish folder found at: $($publishFolder.FullName)"
           Compress-Archive -Path "$($publishFolder.FullName)\*" -DestinationPath "UniAvio-Windows.zip"
 
@@ -178,13 +308,18 @@ jobs:
 
   create-release:
     name: Create GitHub Release
-    needs: [build-macos, build-android, build-windows]
+    needs: [build-macos, build-ios, build-android, build-windows]
     runs-on: ubuntu-latest
     steps:
       - name: Download macOS Build
         uses: actions/download-artifact@v4
         with:
           name: macos-build
+
+      - name: Download iOS Build
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-build
 
       - name: Download Android Build
         uses: actions/download-artifact@v4
@@ -202,6 +337,7 @@ jobs:
         with:
           files: |
             UniAvio-macOS.zip
+            UniAvio-iOS-unsigned.ipa
             UniAvio-Android.apk
             UniAvio-Windows.zip
           draft: false
